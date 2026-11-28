@@ -466,7 +466,8 @@ def drawing_page(assembly_number, version=None, principal_id="tech:demo",
     }
 
 
-def leader_preview(occurrence_id, version=None, principal_id="tech:demo"):
+def leader_preview(occurrence_id, version=None, principal_id="tech:demo",
+                   require_demo_permission=True):
     """Candidate leader overlay for ONE bound BOM occurrence. Read-only.
 
     PR-DRAWING-WORKBENCH: the browser asks for this AFTER selecting a BOM
@@ -477,6 +478,22 @@ def leader_preview(occurrence_id, version=None, principal_id="tech:demo"):
     gets an exception instead of an answer.
     """
     require_permission(principal_id, "case:observe")
+    # The overlay is drawn ON the original sheet, so it must pass the same
+    # public_demo gate that ``render_page`` uses. Acceptance found the preview
+    # returned matched geometry while the sheet itself was refused for the same
+    # identity -- the overlay leaked a page the user may not see.
+    if require_demo_permission:
+        try:
+            pdf = evidence_version_pdf(version)
+            sources.require_path(pdf, "public_demo", "workbench_leader_preview")
+        except PermissionError as exc:
+            return {
+                "status": "refused",
+                "reason": "public_demo_not_authorised: %s" % str(exc)[:160],
+                "leader": None,
+                "bbox": None,
+                "overlay_is": "candidate",
+            }
     try:
         return leader_preview_mod.preview(
             occurrence_id=occurrence_id, version=version)

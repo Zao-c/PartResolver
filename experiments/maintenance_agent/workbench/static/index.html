@@ -937,6 +937,8 @@ async function renderDrawing() {
                      token: SELECT_TOKEN, principal: S.principal,
                      occurrence: S.selected.occurrence_id };
   window.__sheet = sheet;
+  // A new sheet invalidates any overlay drawn for the previous one.
+  if (typeof clearLeaderPreview === "function") clearLeaderPreview();
   box.querySelectorAll("[data-sheet]").forEach(el => {
     el.onclick = () => {
       SHOW_BOM_PAGE = el.dataset.sheet === "bom";
@@ -1046,13 +1048,45 @@ function clearLeaderPreview() {
   if (status) { status.textContent = ""; status.hidden = true; }
 }
 
+// The key must describe what is ACTUALLY on screen. `S.drawing.page` is the
+// page that was FETCHED; the sheet the user sees is `window.__sheet`, and its
+// `mode` says whether it is the BOM table or the assembly drawing. Using the
+// fetched page painted drawing-480 geometry onto the default BOM-481 view.
+function currentSheet() {
+  return window.__sheet || null;
+}
+
 function leaderKey(c) {
-  return [c && c.occurrence_id, effectiveVersion(), S.drawing && S.drawing.page].join("|");
+  const sheet = currentSheet();
+  return [c && c.occurrence_id, effectiveVersion(),
+          sheet ? sheet.page : null, sheet ? sheet.mode : null].join("|");
+}
+
+// A candidate overlay is only meaningful on the assembly drawing of the row
+// it belongs to. Returns null when the current view can carry it, else a
+// human-readable reason why not.
+function leaderBlockedReason(c) {
+  const sheet = currentSheet();
+  if (!sheet) return "请先打开装配图";
+  if (sheet.mode !== "drawing") return "当前显示的是 BOM 表（第 " + sheet.page + " 页），请先切到装配图";
+  if (c && c.occurrence_id && sheet.occurrence && sheet.occurrence !== c.occurrence_id) {
+    return "图面属于另一条记录，请重新选择";
+  }
+  return null;
 }
 
 async function previewLeader() {
   const c = S.selected;
   if (!c || !c.occurrence_id) { toast("请先选择一条 BOM 记录", "bad"); return; }
+  // Only draw on the assembly drawing of THIS row. The default view is the
+  // BOM table, so say so plainly instead of painting the wrong page.
+  const blocked = leaderBlockedReason(c);
+  if (blocked) {
+    clearLeaderPreview();
+    const s = $("leaderPreviewStatus");
+    if (s) { s.textContent = blocked; s.hidden = false; }
+    return;
+  }
   const token = SELECT_TOKEN;
   const key = leaderKey(c);
   const version = effectiveVersion();
@@ -1060,8 +1094,12 @@ async function previewLeader() {
   if (status) { status.textContent = "正在追踪引线…"; status.hidden = false; }
   let result;
   try {
+    // Carry the CURRENT principal, exactly as the original page requests do.
+    // Without it the server falls back to tech:demo and the public_demo gate
+    // that protects the original sheet never applies to this overlay.
     const r = await api("/api/leader-preview?occurrence=" + encodeURIComponent(c.occurrence_id)
-      + "&version=" + encodeURIComponent(version));
+      + "&version=" + encodeURIComponent(version)
+      + "&principal=" + encodeURIComponent(S.principal));
     result = r.result;
   } catch (e) {
     if (token === SELECT_TOKEN) { clearLeaderPreview(); toast("引线预览失败：" + e.message, "bad"); }
@@ -1078,6 +1116,8 @@ function paintLeaderPreview() {
   const result = S.leaderPreview;
   const status = $("leaderPreviewStatus");
   if (!result) return;
+  // At most ONE overlay, ever: repeated clicks must replace, not stack.
+  document.querySelectorAll("#leaderPreviewHost, svg.leader-preview").forEach((el) => el.remove());
   const host = document.querySelector(".pgasset") || document.querySelector(".pgwrap");
   if (status) {
     status.hidden = false;

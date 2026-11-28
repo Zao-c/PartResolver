@@ -263,6 +263,51 @@ class TestWorkbenchAdapter(unittest.TestCase):
         self.assertTrue(r.get("reason"))
 
 
+class TestWorkbenchDemoPermission(unittest.TestCase):
+    """The overlay must obey the SAME public_demo gate as the sheet itself."""
+
+    def test_revoked_public_demo_refuses_the_overlay(self):
+        from workbench import adapters
+
+        registry = sources.load_registry()
+        for entry in registry["entries"]:
+            if entry.get("path") and "issue-B.pdf" in entry["path"]:
+                entry["permissions"]["read_local"] = "authorized"
+                entry["permissions"]["public_demo"] = "revoked"
+        sources.ActiveRegistry.set(registry)
+        try:
+            r = adapters.leader_preview(P01_OCCURRENCE, "issue-B", "eng:demo")
+        finally:
+            sources.ActiveRegistry.clear()
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+        self.assertIsNone(r["bbox"])
+        self.assertIn("public_demo_not_authorised", r["reason"])
+
+    def test_revoked_public_demo_also_refuses_the_sheet(self):
+        """Same identity, same gate: the two answers must agree."""
+        from workbench import adapters
+
+        registry = sources.load_registry()
+        for entry in registry["entries"]:
+            if entry.get("path") and "issue-B.pdf" in entry["path"]:
+                entry["permissions"]["read_local"] = "authorized"
+                entry["permissions"]["public_demo"] = "revoked"
+        sources.ActiveRegistry.set(registry)
+        try:
+            with self.assertRaises(Exception):
+                adapters.render_page("issue-B", 480, 72, "eng:demo")
+        finally:
+            sources.ActiveRegistry.clear()
+
+    def test_authorised_public_demo_still_matches(self):
+        from workbench import adapters
+
+        r = adapters.leader_preview(P01_OCCURRENCE, "issue-B", "eng:demo")
+        self.assertEqual(r["status"], "matched")
+        self.assertIsNotNone(r["leader"])
+
+
 class TestRollerIsolation(unittest.TestCase):
     def test_two_occurrences_keep_separate_bom_evidence(self):
         a = leader_preview.preview(occurrence_id=ROLLER_A)

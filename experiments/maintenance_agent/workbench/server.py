@@ -238,7 +238,8 @@ class Handler(BaseHTTPRequestHandler):
             # browser has selected. Read-only; the occurrence must already be
             # bound, and every refusal comes back as a reason plus zero overlay.
             return self._send(200, {"ok": True, "result": adapters.leader_preview(
-                query.get("occurrence", ""), query.get("version"), principal)})
+                query.get("occurrence", ""), query.get("version"), principal,
+                require_demo_permission=True)})
 
         if path == "/api/evidence":
             return self._send(200, {"ok": True, "result": adapters.occurrence_evidence(
