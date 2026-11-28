@@ -9,7 +9,7 @@
 | 合入后 `main` | `43eccd1de86b70b3de3d4a1d34f9124fe5eb5163`（`--ff-only`） |
 | 阶段 3 分支 | `feat/pr-mcp-spare-parts` |
 | **阶段 3 代码提交** | **`3290fc8235af32073a088c53061047202fa6d7e5`** |
-| 阶段 3 分支 | `feat/pr-mcp-spare-parts`（交接提交即本文件所在提交，以 `git log -1` 为准） |
+| 交接提交 | 本文件所在提交，以 `git log -1` 为准 |
 | 真实浏览器冒烟 | **通过**（真实 Chrome 158 + CDP） |
 | 阶段 3 定向回归 | **13 passed**（新增） |
 | 工作台定向回归 | **54 passed**（沿用） |
