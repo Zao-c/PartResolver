@@ -20,6 +20,7 @@ import json
 import os
 import sqlite3
 import sys
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)                    # experiments/maintenance_agent
@@ -137,7 +138,7 @@ def check_mock_inventory(part_number, quantity=1):
 def draft_part_request(store, *, text, position, quantity=1, configuration=None,
                        document_version='issue-B', occurrence_id=None,
                        evidence_id=None, principal_id='eng:demo',
-                       confirmed_by='eng:demo'):
+                       confirmed_by='eng:demo', thread=None):
     """Create a PENDING-REVIEW draft bound to ONE BOM row.
 
     THE ONE RULE (this is the blocker the acceptance found): the engineering
@@ -203,6 +204,16 @@ def draft_part_request(store, *, text, position, quantity=1, configuration=None,
                        % stock.get('status'),
                        part_number=cited['part_number'], inventory=stock)
 
+    # --- one independent request, one maintenance case --------------------
+    # A hard-coded thread made every call a REVISION of the same case: the
+    # second request bumped the case to revision 2, and the first draft then
+    # failed its pre-approval check with `revision_superseded_at_write`.
+    # The thread IS the case identity here (case_by_thread looks a case up by
+    # it), so a fresh one per independent request is what keeps two requests
+    # two cases. Callers that genuinely continue an existing case may pass
+    # `thread` explicitly; the tool never invents a shared one.
+    thread = thread or _new_thread()
+
     # --- write through the SAME accepted adapter the workbench uses --------
     # adapters.run_request pins the graph to the submitted occurrence, refuses
     # a row it cannot prove will be confirmed, and rolls the draft back when
@@ -211,7 +222,7 @@ def draft_part_request(store, *, text, position, quantity=1, configuration=None,
     from workbench import adapters as _adapters
     try:
         result = _adapters.run_request(
-            store, text=text, thread='MCP', principal_id=principal_id,
+            store, text=text, thread=thread, principal_id=principal_id,
             confirmed_by=confirmed_by, configuration=configuration or cited.get('configuration_id'),
             version=document_version, position=cited['bom_position'],
             quantity=quantity, occurrence_id=occurrence_id,
@@ -232,6 +243,7 @@ def draft_part_request(store, *, text, position, quantity=1, configuration=None,
                        stored_evidence=written.get('evidence_id'))
 
     return {'ok': bool(result.get('request')), 'store': store,
+            'thread': thread,
             'cited': {'part_number': cited['part_number'],
                       'bom_position': cited['bom_position'],
                       'assembly_number': cited['assembly_number'],
@@ -240,6 +252,16 @@ def draft_part_request(store, *, text, position, quantity=1, configuration=None,
                       'evidence_id': cited['evidence_id'],
                       'pdf_page': cited['pdf_page']},
             'result': result, 'external_delivery': False}
+
+
+def _new_thread():
+    """A fresh case identity for ONE independent request.
+
+    Mirrors the product's own id convention (`<prefix>:<uuid4 hex[:16]>`, see
+    case.py) instead of inventing a second scheme. Deliberately NOT a fixed
+    string: two independent requests must not share a case.
+    """
+    return 'THR:' + uuid.uuid4().hex[:16]
 
 
 def _refuse(code, message, **extra):

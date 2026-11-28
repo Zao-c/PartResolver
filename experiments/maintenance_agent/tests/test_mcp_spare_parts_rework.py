@@ -173,5 +173,9 @@ class TestDemoStoreGuard:
         assert proc.returncode == 0, (proc.stderr or '')[-600:]
         report = json.load(open(out_json, encoding='utf-8'))
         assert report['checks']['passed'] is True
-        assert report['isolation']['counts']['part_request'] == 1
+        # The demo now submits TWO independent requests (1 and 2 units), so the
+        # store holds two drafts in two cases -- and still nothing delivered.
+        assert report['isolation']['counts']['part_request'] == 2
+        assert len(report['isolation']['cases']) == 2
         assert report['isolation']['counts']['outbox_event'] == 0
+        assert report['isolation']['counts']['dispatch_receipt'] == 0

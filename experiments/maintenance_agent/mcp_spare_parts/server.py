@@ -69,12 +69,13 @@ def build_tools(store):
     def _draft(text, position, quantity=1, configuration=None,
                document_version='issue-B', occurrence_id=None,
                evidence_id=None, principal_id='eng:demo',
-               confirmed_by='eng:demo'):
+               confirmed_by='eng:demo', thread=None):
         return impl.draft_part_request(
             store, text=text, position=position, quantity=quantity,
             configuration=configuration, document_version=document_version,
             occurrence_id=occurrence_id, evidence_id=evidence_id,
-            principal_id=principal_id, confirmed_by=confirmed_by)
+            principal_id=principal_id, confirmed_by=confirmed_by,
+            thread=thread)
 
     return [
         Tool(
@@ -148,6 +149,9 @@ def build_tools(store):
             title='Draft a PENDING-REVIEW part request',
             description=(
                 'Create ONE local part-request draft that stops at PENDING REVIEW. '
+                'Each independent call opens its OWN maintenance case (fresh thread), '
+                'so a later request never turns an earlier draft into a superseded '
+                'revision. Pass `thread` only to continue an existing case. '
                 'Requires the occurrence_id AND evidence_id of the BOM row the caller '
                 'actually saw; a position alone is refused. Refuses when the synthetic '
                 'inventory does not satisfy the quantity. Never approves, never '
@@ -165,6 +169,12 @@ def build_tools(store):
                     'evidence_id': {'type': 'string'},
                     'principal_id': {'type': 'string', 'default': 'eng:demo'},
                     'confirmed_by': {'type': 'string', 'default': 'eng:demo'},
+                    'thread': {'type': 'string',
+                               'description': ('Optional case identity when CONTINUING an'
+                                               ' existing case. Omit for an independent'
+                                               ' request: each call then gets its own'
+                                               ' maintenance case, so one draft cannot'
+                                               ' supersede another.')},
                 },
                 'required': ['text', 'position', 'occurrence_id', 'evidence_id'],
                 'additionalProperties': False,

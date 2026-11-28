@@ -27,6 +27,13 @@ APP = os.path.dirname(HERE)
 PROJECT = os.path.dirname(os.path.dirname(APP))
 W6_ROOT = os.path.join(PROJECT, 'experiments', 'w6_finalization')
 
+# The readback calls the product's own pre-approval verification in-process,
+# so the product package has to be importable here too (same order as
+# core.py: the product partresolver wins over the legacy src/ copy).
+for _p in (APP, W6_ROOT, PROJECT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 P01_TEXT = '进料机构更换垫圈 495765-0000 位号 100'
 
 # Distinct exit code: "I refused, and nothing was written."
@@ -163,6 +170,8 @@ def main(argv=None):
         'inventory': stock,
         'draft': {'ok': draft.get('ok'),
                   'status': (draft.get('result') or {}).get('status'),
+                  'case_id': (draft.get('result') or {}).get('case_id'),
+                  'thread': draft.get('thread'),
                   'request_id': ((draft.get('result') or {}).get('request') or {}).get('request_id'),
                   'external_delivery': draft.get('external_delivery')},
     })
@@ -255,9 +264,36 @@ def main(argv=None):
                                'draft_created': drift.get('draft_created')},
     })
 
+    # ---------------- 5. two independent requests, two cases ---------------
+    # A fixed thread used to make the second request a REVISION of the first
+    # case, so the first draft failed its pre-approval check with
+    # `revision_superseded_at_write`. Each independent request must now open
+    # its own case and leave the earlier draft reviewable.
+    second = client.call('draft_part_request', {
+        'text': P01_TEXT, 'position': cand.get('bom_position'), 'quantity': 2,
+        'configuration': '630451-0200', 'document_version': 'issue-B',
+        'occurrence_id': cand.get('occurrence_id'),
+        'evidence_id': (cand.get('evidence') or {}).get('evidence_id')})
+    first_res = draft.get('result') or {}
+    second_res = second.get('result') or {}
+    first_req = (first_res.get('request') or {}).get('request_id')
+    second_req = (second_res.get('request') or {}).get('request_id')
+    report['steps'].append({
+        'step': '两单隔离：独立申请各自成单',
+        'first': {'case': first_res.get('case_id'), 'thread': draft.get('thread'),
+                  'request': first_req, 'quantity': 1,
+                  'revision': first_res.get('revision')},
+        'second': {'case': second_res.get('case_id'), 'thread': second.get('thread'),
+                   'request': second_req, 'quantity': 2,
+                   'revision': second_res.get('revision')},
+        'distinct_cases': first_res.get('case_id') != second_res.get('case_id'),
+        'distinct_threads': draft.get('thread') != second.get('thread'),
+        'distinct_requests': first_req != second_req,
+    })
+
     client.close()
 
-    # ---------------- 5. isolation readback ----------------
+    # ---------------- 6. isolation readback ----------------
     report['isolation'] = _readback(store)
     report['checks'] = _checks(report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -272,6 +308,7 @@ def _checks(report):
     steps = report['steps']
     main = steps[0]
     cx = steps[3]
+    iso_pair = steps[4]
     iso = report['isolation']
     line = (iso.get('lines') or [{}])[0]
     cited = main.get('evidence') or {}
@@ -288,8 +325,9 @@ def _checks(report):
             and float(line.get('request_quantity') or 0) == 1.0,
         # inventory is simulated and says so
         'inventory_is_synthetic': (main.get('inventory') or {}).get('synthetic') is True,
-        # the draft stops at review and nothing left the machine
-        'draft_stops_at_pending_review': iso.get('request_statuses') == ['DRAFT'],
+        # every draft stops at review and nothing left the machine
+        'draft_stops_at_pending_review': bool(iso.get('request_statuses'))
+            and all(s == 'DRAFT' for s in iso['request_statuses']),
         'zero_external_delivery': (iso.get('counts') or {}).get('outbox_event', 0) == 0
             and (iso.get('counts') or {}).get('dispatch_receipt', 0) == 0
             and (iso.get('counts') or {}).get('work_order', 0) == 0,
@@ -302,8 +340,18 @@ def _checks(report):
             and cx['swapped_record']['draft_created'] is False,
         'row_position_drift_refused': bool(cx['row_position_drift']['refused'])
             and cx['row_position_drift']['draft_created'] is False,
-        # exactly ONE draft exists: only the main path may write
-        'exactly_one_draft': (iso.get('counts') or {}).get('part_request', 0) == 1,
+        # two independent requests => two cases, two drafts, both reviewable
+        'two_independent_requests_two_cases': iso_pair.get('distinct_cases') is True,
+        'two_cases_have_distinct_threads': iso_pair.get('distinct_threads') is True,
+        'two_drafts_keep_their_own_quantities':
+            sorted(float(l.get('request_quantity') or 0)
+                   for l in (iso.get('lines') or [])) == [1.0, 2.0],
+        'both_drafts_stop_at_pending_review': len(iso.get('request_statuses') or []) == 2
+            and all(s == 'DRAFT' for s in iso['request_statuses']),
+        'both_drafts_pass_pre_approval_check':
+            all(p is None for p in (iso.get('pre_approval_problems') or [None])),
+        'two_cases_two_drafts_exactly': (iso.get('counts') or {}).get('part_request', 0) == 2
+            and len(iso.get('cases') or []) == 2,
     }
     return {'passed': all(checks.values()), 'checks': checks}
 
@@ -332,8 +380,31 @@ def _readback(store):
                 'evidence_id, occurrence_id, pdf_page FROM part_request_line')
             cols = [c[0] for c in cur.description]
             lines = [dict(zip(cols, row)) for row in cur.fetchall()]
+        cases = []
+        if 'maintenance_case' in tables:
+            cur = conn.execute(
+                'SELECT case_id, thread_id, case_revision FROM maintenance_case')
+            cols = [c[0] for c in cur.description]
+            cases = [dict(zip(cols, row)) for row in cur.fetchall()]
+        # The acceptance's check: after a SECOND draft exists, the FIRST must
+        # still pass the pre-approval read-only verification. This is the
+        # question a fixed thread used to fail with revision_superseded_at_write.
+        pre_approval = []
+        try:
+            from partresolver import approval as _approval
+            conn.row_factory = sqlite3.Row
+            for row in conn.execute('SELECT * FROM part_request ORDER BY created_at'):
+                row = dict(row)
+                line_rows = [dict(r) for r in conn.execute(
+                    'SELECT * FROM part_request_line WHERE request_id=?',
+                    (row['request_id'],))]
+                pre_approval.append(_approval.current_request_problem(
+                    conn, row, line_rows))
+        except Exception as exc:  # never let the demo die on a probe
+            pre_approval = [{'code': 'probe_failed', 'detail': str(exc)[:200]}]
         return {'store_exists': True, 'counts': counts, 'request_statuses': statuses,
-                'lines': lines,
+                'lines': lines, 'cases': cases,
+                'pre_approval_problems': pre_approval,
                 'external_delivery': counts.get('outbox_event', 0) > 0
                 or counts.get('dispatch_receipt', 0) > 0}
     finally:
