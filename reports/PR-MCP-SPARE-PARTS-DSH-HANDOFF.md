@@ -8,10 +8,11 @@
 | 工作台候选（已快进合入） | `43eccd1de86b70b3de3d4a1d34f9124fe5eb5163` |
 | 合入后 `main` | `43eccd1de86b70b3de3d4a1d34f9124fe5eb5163`（`--ff-only`） |
 | 阶段 3 分支 | `feat/pr-mcp-spare-parts` |
-| **阶段 3 代码提交** | **`3290fc8235af32073a088c53061047202fa6d7e5`** |
+| 阶段 3 首版代码提交 | `3290fc8235af32073a088c53061047202fa6d7e5` |
+| **集中返工代码提交** | **`4f433f4dc0ce45e6e0f7271fb241742ca405cfc7`** |
 | 交接提交 | 本文件所在提交，以 `git log -1` 为准 |
 | 真实浏览器冒烟 | **通过**（真实 Chrome 158 + CDP） |
-| 阶段 3 定向回归 | **13 passed**（新增） |
+| 阶段 3 定向回归 | **21 passed**（13 首版 + 8 返工） |
 | 工作台定向回归 | **54 passed**（沿用） |
 | W6 MCP 既有套件 | **37/37** |
 
@@ -287,3 +288,158 @@ $store = ".artifacts\pr-drawing-workbench\store-$(Get-Date -Format yyyyMMddHHmms
 | `.artifacts/pr-drawing-workbench/smoke-log.json` | 浏览器冒烟逐步状态 |
 | `.artifacts/pr-drawing-workbench/smoke-0*.png` | 五张真实浏览器截图 |
 | `.artifacts/pr-drawing-workbench/_cdp_smoke.py` | CDP 驱动脚本 |
+| `.artifacts/pr-mcp-spare-parts/_repro.py` | 返工前缺陷复现 |
+| `.artifacts/pr-mcp-spare-parts/_fix1.py` | 证据冲突三反例 |
+| `.artifacts/pr-mcp-spare-parts/_guard.py` | 已有库拒绝与字节保全 |
+| `.artifacts/pr-mcp-spare-parts/stage3.out` | 阶段 3 定向 21/21 |
+| `.artifacts/pr-mcp-spare-parts/workbench.out` | 工作台定向 54/54 |
+| `.artifacts/pr-mcp-spare-parts/w6.out` | W6 既有 37/37 |
+---
+
+## 11. 集中返工（2026-11-29）
+
+**状态 `READY_FOR_REVIEW`** · 关闭[验收报告的两处合入阻断](../reports/PR-MCP-SPARE-PARTS-ACCEPTANCE.md#两处合入阻断)。
+**代码提交 `4f433f4dc0ce45e6e0f7271fb241742ca405cfc7`**，基于 `9f38840`。
+
+### 11.1 阻断一：证据、库存与草稿没有绑定到同一行
+
+**验收复现的事实**：P01 请求只把 `evidence_id` 换成 F01 的，仍返回 `REQUEST_DRAFTED`；把两个 ID 都换成 F01 组合也一样。源码只判断 ID 非空、按 occurrence 查库存，随后调 CLI 时**两个 ID 都没传**，CLI 按自由文本重新决定写入哪一行。
+
+**先复现，再修**（`.artifacts/pr-mcp-spare-parts/_repro.py`）：
+
+```
+P01 495765-0000 位号 100  OCCV:14a9a04489879fe06e0d  EVV:062a85ca63e33785ed8c
+F01 2562330-0100 位号 030  OCCV:98b81084beeb75a73616  EVV:b64984ee3cd1a93bbc9d
+
+P01 请求 + F01 evidence_id  →  {"ok": true, "status": "REQUEST_DRAFTED"}   ← 缺陷
+落库：495765-0000 / 位号 100 / EVV:062a85ca…                                ← 与提交证据不符
+```
+
+**修法**：不再自己拼参数调 CLI，改为复用产品已有的 `workbench.adapters.run_request`（工作台同一张图、同一套证据约束），并在调用前后各做一次身份校验：
+
+| # | 校验 | 失败码 |
+|---|---|---|
+| 1 | `occurrence_id` 与 `evidence_id` 必须解析到**同一行** | `citation_identity_mismatch` |
+| 2 | 该行必须属于声明版次 | `citation_not_in_claimed_version` |
+| 3 | 该行位号/配置必须与提交一致 | `citation_position_mismatch` |
+| 4 | 库存按**该行料号**判定 | `mock_inventory_insufficient` |
+| 5 | 写库后回读，存下的行必须仍是该行 | `server_citation_diverged`（草稿已撤回） |
+
+同时修正 `search_spare_parts`：occurrence 改为**由 evidence 反查**，不再按「料号+位号+装配」取第一条匹配。同一手册里位号会跨装配复用，两条路线一旦不一致，就会出现「查件报告一行、草稿写入另一行」。
+
+**修复后实测**（真实 stdio，`.artifacts/pr-mcp-spare-parts/_fix1.py`）：
+
+| 场景 | 结果 | 草稿 | 投递 |
+|---|---|---|---|
+| P01 请求 + F01 `evidence_id` | `citation_identity_mismatch` | 0 | 0 |
+| P01 请求 + 完整 F01 记录 | `mock_inventory_insufficient` | 0 | 0 |
+| F01 occurrence + P01 位号 | `citation_position_mismatch` | 0 | 0 |
+
+另测「P01 文本 + 有库存的滚轮证据」这一更隐蔽的组合：被 `citation_row_unresolved` 拦下，零草稿。
+
+**正例仍然通过**，且存下的行与提交的证据逐字段相同：
+
+```
+495765-0000 / 位号 100 / BOM 用量 4 / 申请 1
+EVV:062a85ca63e33785ed8c / OCCV:14a9a04489879fe06e0d / PDF 481
+```
+
+### 11.2 阻断二：演示会删除已有的库
+
+**验收复现的事实**：`demo.py` 在启动 MCP 进程**之前**就删除 `--store` 指向的路径。
+
+**修法**：显式 `--store` 指向已存在文件时直接拒绝，退出码 `3`，不创建、不截断、不启动 MCP 进程；默认路径仍在自己的临时目录里新建。
+
+**修复后实测**（`.artifacts/pr-mcp-spare-parts/_guard.py`，自建标记文件）：
+
+| 项 | 值 |
+|---|---|
+| 退出码 | `3` |
+| 文件仍存在 | `True` |
+| 字节数 before / after | `87 / 87` |
+| SHA-256 before / after | `ee125ea1…e77da4e` / **相同** |
+| stdout | 空（未输出报告，证明未运行主链） |
+| stderr | `refusing to run: --store already exists and will not be overwritten` |
+
+### 11.3 复跑（一次跑完）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 真实 stdio 主链 + 集中反例 | `demo.py` | **13/13 断言通过** |
+| 阶段 3 定向 | 两个测试文件 | **21 passed** |
+| 工作台定向 | 四个测试文件 | **54 passed** |
+| W6 既有 stdio | `tests/test_mcp.py` | **37/37** |
+
+demo 的 13 项断言（`report.checks`）：
+
+```
+cited_evidence_matches_stored_line        cited_occurrence_matches_stored_line
+stored_part_matches_cited_part            bom_quantity_and_request_quantity_kept_apart
+inventory_is_synthetic                    draft_stops_at_pending_review
+zero_external_delivery                    ambiguous_query_zero_draft
+insufficient_stock_zero_draft             mixed_identity_refused
+swapped_record_refused                    row_position_drift_refused
+exactly_one_draft
+```
+
+### 11.4 测试是否真的能抓到缺陷
+
+把上一提交 `9f38840` 的 `core.py` / `demo.py` 取到临时目录，用**同一份**新测试跑：
+
+```
+4 failed, 4 passed
+  FAILED test_mixed_identity_is_refused
+  FAILED test_row_position_drift_is_refused
+  FAILED test_main_path_stores_the_cited_row
+  FAILED test_search_occurrence_matches_its_evidence
+```
+
+新代码 **8/8 通过**。说明这些测试针对的是缺陷本身，而不是修复后的实现细节。
+
+### 11.5 隔离库回查
+
+| 表 | 行数 |
+|---|---|
+| `part_request` | 1（`DRAFT`） |
+| `part_request_line` | 1 |
+| `outbox_event` / `dispatch_receipt` / `work_order` / `submission_review_task` | **0 / 0 / 0 / 0** |
+
+三个集中反例与两个业务反例**都没有写库**：全程只有主路径那 1 条草稿。
+
+### 11.6 复跑命令（项目根目录）
+
+```powershell
+$PY = ".artifacts\pr-mainline-candidate\r5-install\venv\Scripts\python.exe"
+$env:PYTHONPATH = "experiments\maintenance_agent;experiments\w6_finalization;."
+$env:PYTHONIOENCODING = "utf-8"
+
+# 主链 + 集中反例 + 13 项断言
+& $PY -B experiments/maintenance_agent/mcp_spare_parts/demo.py
+
+# 阶段 3 定向 21
+& $PY -B -m pytest -q -p no:cacheprovider `
+    experiments/maintenance_agent/tests/test_mcp_spare_parts.py `
+    experiments/maintenance_agent/tests/test_mcp_spare_parts_rework.py
+
+# 工作台定向 54
+& $PY -B -m pytest -q -p no:cacheprovider `
+    experiments/maintenance_agent/tests/test_leader_preview.py `
+    experiments/maintenance_agent/tests/test_drawing_hotspots.py `
+    experiments/maintenance_agent/tests/test_bom_page.py `
+    experiments/maintenance_agent/tests/test_bom_page_snapshot.py
+
+# W6 既有 37/37
+Push-Location experiments\w6_finalization; & $PY -B tests/test_mcp.py; Pop-Location
+```
+
+### 11.7 边界
+
+| 项 | 状态 |
+|---|---|
+| `main` | 未移动，仍 `43eccd1`（阶段 3 待复验合入） |
+| 阶段 3 分支 | `feat/pr-mcp-spare-parts` @ `4f433f4` |
+| 工作台 | 沿用 `main` 已合入版本，本轮未改 |
+| 库存 | 全程模拟，每条带 `synthetic: true` |
+| 外部投递 | 0 |
+| 审批 / 提报 | 未执行 |
+| 演示删除行为 | 已移除；已有库拒绝并保全字节 |

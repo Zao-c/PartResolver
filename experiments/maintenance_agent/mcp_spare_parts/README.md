@@ -7,24 +7,40 @@
 一条完整业务链：自然语言查备件 → 走真实本地 MCP stdio 工具 → 回看 BOM 行证据 →
 查模拟库存 → 生成**待审核**需求草稿。
 
+## 核心约束：一条 BOM 行
+
+工程确认、库存判定与草稿写入必须指向**同一版次的同一条 BOM 行**。工具在写库前后各校验一次：
+
+| 校验 | 不一致时 |
+|---|---|
+| `occurrence_id` 与 `evidence_id` 指向同一行 | `citation_identity_mismatch` |
+| 该行属于声明版次 | `citation_not_in_claimed_version` |
+| 该行位号/配置与提交一致 | `citation_position_mismatch` |
+| 库存按**该行料号**判定 | `mock_inventory_insufficient` |
+| 写库后回读的行仍是该行 | `server_citation_diverged`（草稿已撤回） |
+
+任一项失败：返回明确原因、**零草稿、零外部投递**。
+
 ## 边界（写进代码，不只是文档）
 
 | 项 | 约束 |
 |---|---|
 | 库存 | 只来自 `fixtures/mock_inventory.json`，每条返回带 `synthetic: true`，绝不称真实库存 |
-| 草稿 | 停在 `REVIEW_PENDING`，不审批、不提报、不对外投递 |
+| 草稿 | 停在 `DRAFT`，不审批、不提报、不对外投递 |
 | 资料 | 只读已冻结版次；跨版次不外泄 |
+| 演示 | `--store` 指向已存在文件时**拒绝并以退出码 3 退出**，原文件字节不变 |
 | 外部系统 | 不依赖 ERP/MES/在线模型 |
 
 ## 入口
 
 ```powershell
 $PY = ".artifacts\pr-mainline-candidate\r5-install\venv\Scripts\python.exe"
+$env:PYTHONPATH = "experiments\maintenance_agent;experiments\w6_finalization;."
 
 # 1) MCP stdio 服务（真实 JSON-RPC：initialize / tools/list / tools/call）
-& $PY -B experiments/maintenance_agent/mcp_spare_parts/server.py
+& $PY -B experiments/maintenance_agent/mcp_spare_parts/server.py --store <新路径>
 
-# 2) 业务链演示（默认 P01：495765-0000 / 位号 100 / BOM 481）
+# 2) 业务链演示（默认自建临时库）
 & $PY -B experiments/maintenance_agent/mcp_spare_parts/demo.py
 ```
 
@@ -32,10 +48,10 @@ $PY = ".artifacts\pr-mainline-candidate\r5-install\venv\Scripts\python.exe"
 
 | 工具 | 作用 | 写？ |
 |---|---|---|
-| `search_spare_parts` | 自然语言查件，返回候选 + 证据 | 否 |
+| `search_spare_parts` | 自然语言查件，返回候选 + 证据（occurrence 由 evidence 反查，同源） | 否 |
 | `get_bom_evidence` | 某装配的完整 BOM 行 + 证据 | 否 |
 | `check_mock_inventory` | 模拟库存判定（显式 synthetic） | 否 |
-| `draft_part_request` | 生成**待审核**需求草稿 | 是（仅本地库，停在待审） |
+| `draft_part_request` | 生成**待审核**需求草稿，严格绑定一条 BOM 行 | 是（仅本地库，停在待审） |
 
 草稿工具的 `annotations.readOnlyHint` 为 false，`destructiveHint` 为 false，
 并在返回体里带 `external_delivery: false`。
