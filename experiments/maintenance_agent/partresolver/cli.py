@@ -1108,12 +1108,12 @@ def cmd_leader_preview(args) -> int:
     Read-only and explicitly candidate. The occurrence must already be bound by
     the BOM/evidence layer; this command only traces the reviewed position box.
     """
+    # No annotation SHA parameter: the expectation is the product constant.
+    # Acceptance showed a caller-supplied hash let an edited box through.
     payload = leader_preview.preview(
         occurrence_id=args.occurrence,
         position=args.position,
         version=args.version,
-        annotation_path=args.annotation,
-        annotation_sha=args.annotation_sha,
         pdf_path=args.pdf,
     )
     return _emit(payload)
@@ -1273,9 +1273,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--occurrence", default=None, help="bound BOM occurrence id")
     p.add_argument("--position", default=None, help="BOM position (does not identify an occurrence alone)")
     p.add_argument("--version", default="issue-B")
-    p.add_argument("--annotation", default=None, help="override the reviewed annotation path")
-    p.add_argument("--annotation-sha", dest="annotation_sha", default=None,
-                   help="expected annotation SHA-256 (defaults to the pinned value)")
+    # The reviewed annotation and its expected SHA are owned by the product.
+    # Neither is exposed here on purpose: an override would move the trust
+    # anchor to the caller.
     p.add_argument("--pdf", default=None, help="override the mapped PDF path")
     p.set_defaults(func=cmd_leader_preview)
 

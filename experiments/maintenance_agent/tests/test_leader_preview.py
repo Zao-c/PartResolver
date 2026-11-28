@@ -19,7 +19,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 
-from partresolver import leader_preview  # noqa: E402
+from partresolver import leader_preview, sources  # noqa: E402
 
 P01_OCCURRENCE = "OCCV:14a9a04489879fe06e0d"
 F01_OCCURRENCE = "OCCV:7673cc94024fd49b2157"
@@ -101,6 +101,43 @@ class TestCounterExamples(unittest.TestCase):
         self.assertIsNone(r["leader"])
 
 
+class TestAuthorizationBoundary(unittest.TestCase):
+    """Blocker 3: refusals are structured and no PDF is read without permission."""
+
+    def test_unregistered_pdf_is_refused_without_reading(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "unregistered.pdf"
+            outside.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, pdf_path=outside)
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+        self.assertIn("source_not_authorized", r["reason"])
+        # The gate runs before any read, so the counter never advances.
+        self.assertEqual(r.get("reads"), 0)
+
+    def test_revoked_permission_is_refused_without_reading(self):
+        registry = sources.load_registry()
+        for entry in registry["entries"]:
+            if entry.get("path") and "issue-B.pdf" in entry["path"]:
+                entry["permissions"]["read_local"] = "revoked"
+        sources.ActiveRegistry.set(registry)
+        try:
+            r = leader_preview.preview(occurrence_id=P01_OCCURRENCE)
+        finally:
+            sources.ActiveRegistry.clear()
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+        self.assertEqual(r.get("reads"), 0)
+
+    def test_authorised_call_reports_exactly_one_read(self):
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE)
+        self.assertEqual(r["status"], "matched")
+        # Location and trace share ONE snapshot, so the counter is 1.
+        self.assertEqual(r.get("reads"), 1)
+
+
 class TestRollerIsolation(unittest.TestCase):
     def test_two_occurrences_keep_separate_bom_evidence(self):
         a = leader_preview.preview(occurrence_id=ROLLER_A)
@@ -128,6 +165,13 @@ class TestAnnotationGate(unittest.TestCase):
         actual = hashlib.sha256(self.original).hexdigest()
         self.assertEqual(actual, leader_preview.ANNOTATION_SHA256)
 
+    def test_annotation_ships_inside_the_application(self):
+        """A clean checkout must carry its own annotation (blocker 1)."""
+        path = leader_preview.ANNOTATION_PATH
+        self.assertTrue(path.is_file(), "annotation fixture missing: %s" % path)
+        self.assertEqual(path.parent.name, "fixtures")
+        self.assertNotIn("pr_pdf_leader", str(path))
+
     def test_appended_byte_is_refused_before_parsing(self):
         tampered = self.tmpdir / "cases-appended.json"
         tampered.write_bytes(self.original + b"\n")
@@ -145,10 +189,17 @@ class TestAnnotationGate(unittest.TestCase):
         self.assertEqual(r["status"], "refused")
         self.assertIsNone(r["leader"])
 
-    def test_wrong_expected_sha_is_refused(self):
-        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, annotation_sha="0" * 64)
-        self.assertEqual(r["status"], "refused")
-        self.assertIsNone(r["leader"])
+    def test_caller_cannot_supply_an_expected_sha(self):
+        """The expectation is a product constant, not a parameter.
+
+        LEADER-02 acceptance showed a caller could pair an edited box with its
+        own recomputed hash and still get ``matched``. The override is gone.
+        """
+        import inspect
+
+        self.assertNotIn("annotation_sha", inspect.signature(leader_preview.preview).parameters)
+        self.assertNotIn("expected_sha",
+                         inspect.signature(leader_preview.load_annotation).parameters)
 
     def test_missing_annotation_file_is_refused(self):
         r = leader_preview.preview(occurrence_id=P01_OCCURRENCE,

@@ -1,0 +1,13 @@
+{
+  "source": "issue-B",
+  "pdf_sha256": "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0",
+  "document_version_id": "DV:34102060932f22cc3714",
+  "annotation": "Reviewed position boxes carried by the product so the default CLI works from a clean checkout. Derived from the prototype pilot records in experiments/pr_pdf_leader/cases.json (local vector readback, no independent human gold). Coordinates are unrotated PDF points.",
+  "scope": "Minimum set the live preview needs: P01 positive, F01 table cell, and the two roller occurrences that share sheet geometry.",
+  "cases": [
+    {"id":"P01","page":480,"assembly":"1349775-0101","position":"100","part_numbers":["495765-0000"],"bom_page":481,"style":"bubble","bbox":[440.37,76.67,464.58,100.51],"status":"matched","path":[[446.48,99.11],[368.82,237.28]]},
+    {"id":"F01","page":468,"assembly":"2562330-0100","position":"A022.1","part_numbers":["359241-0228"],"bom_page":469,"style":"table","bbox":[90.75,113.35,94.05,123.85],"status":"label_only","note":"The front-view cell contains A022 and A022.1. The outline arrow at right refers to the grid."},
+    {"id":"ROLLER-A","page":182,"assembly":"2523930-0100","position":"130","part_numbers":["2523928-0000"],"bom_page":183,"style":"bare","bbox":[446.25,94.58,456.47,101.09],"status":"matched","path":[[462.7,97.95],[463.40,97.95],[498.18,131.56]]},
+    {"id":"ROLLER-B","page":182,"assembly":"2523930-0100","position":"130","part_numbers":["2543086-0000"],"bom_page":183,"style":"bare","bbox":[446.25,94.58,456.47,101.09],"status":"matched","path":[[462.7,97.95],[463.40,97.95],[498.18,131.56]]}
+  ]
+}

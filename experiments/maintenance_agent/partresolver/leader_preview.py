@@ -28,13 +28,20 @@ from pathlib import Path
 
 from . import bom, evidence, leader, sources
 
-# The reviewed annotation is an artefact of the prototype pilot. Its SHA is
-# pinned here so a silently edited box cannot change a product answer.
-# __file__ is <root>/experiments/maintenance_agent/partresolver/leader_preview.py,
-# so parents[3] is the repository root.
-ANNOTATION_PATH = (Path(__file__).resolve().parents[3] / "experiments"
-                   / "pr_pdf_leader" / "cases.json")
-ANNOTATION_SHA256 = "8ea30ff7d5c326850050b8e1b6ce3a0406c8a47aa79b1e0ab3fd56e51a8637d7"
+# The reviewed boxes the LIVE preview needs travel WITH the product.
+#
+# PR-DRAWING-LEADER-02 acceptance found the default path pointed into the
+# prototype directory, which is git-ignored: a clean checkout could not read
+# its own annotation, so every default call returned ``refused``. The fixture
+# below is committed with the application, so the checkout carries it.
+ANNOTATION_PATH = (Path(__file__).resolve().parents[1]
+                   / "fixtures" / "leader_positions.reviewed.json")
+
+# Pinned expectation, owned by the product. The caller CANNOT supply its own:
+# acceptance showed a caller could pair an edited box with its own recomputed
+# hash and still get ``matched``. Trust for the live entry point is this
+# constant, and nothing else.
+ANNOTATION_SHA256 = "d0f8aa630195ec4d523b8831607b556712d253fc42b9f81bcc794707e7ddbca0"
 
 ISSUE_B_SHA = "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0"
 ISSUE_B_VERSION = "DV:34102060932f22cc3714"
@@ -44,16 +51,20 @@ class AnnotationRefused(RuntimeError):
     """The reviewed annotation file is missing or its bytes changed."""
 
 
-def load_annotation(path=None, expected_sha=None) -> dict:
-    """Verify the annotation bytes BEFORE parsing them.
+def load_annotation(path=None) -> dict:
+    """Verify the annotation bytes against the PRODUCT pin, then parse.
 
-    PR-DRAWING-LEADER-01 acceptance found that the comparison runner only
-    recomputed this SHA and never compared it to a pinned value, so an edited
-    annotation still ran. The check is now a gate, and it happens on the same
-    bytes that are then parsed.
+    The expected hash is a module constant and is deliberately NOT a
+    parameter. PR-DRAWING-LEADER-02 acceptance showed that a caller-supplied
+    expectation let an edited box plus its own recomputed hash still return
+    ``matched``: the caller became the trust anchor. There is no override
+    here for the same reason a lock does not ship with a spare key.
+
+    Offline experiments that need a different expectation keep their own
+    loader in the comparison tool; this one belongs to the live entry point.
     """
     target = Path(path) if path else ANNOTATION_PATH
-    expected = (expected_sha or ANNOTATION_SHA256).strip().lower()
+    expected = ANNOTATION_SHA256
     try:
         raw = target.read_bytes()
     except OSError as exc:
@@ -93,6 +104,53 @@ def _row_for_occurrence(occurrence_id: str, version: str):
     return bom.record_by_occurrence(occurrence_id, version)
 
 
+def _locate_in_snapshot(snapshot: bytes, assembly_number: str, version: str) -> dict:
+    """Locate the drawing page INSIDE the verified snapshot.
+
+    ``evidence.locate_drawing_page`` re-reads the PDF by path, which would be
+    a second read of a file that may have changed since it was verified. This
+    helper applies the same three rules (whole-token reference match, BOM page
+    excluded, exactly one candidate) to the bytes already in hand.
+    """
+    meta = evidence.bom_page_metadata(assembly_number, version)
+    if not meta:
+        return {"assembly_number": assembly_number, "found": False,
+                "reason": "assembly has no BOM page in this version"}
+    reference = meta[0]["drawing_reference"]
+    bom_page = meta[0]["pdf_page"]
+    base = {"assembly_number": assembly_number, "drawing_reference": reference,
+            "bom_pdf_page": bom_page}
+
+    try:
+        import fitz
+    except ImportError:
+        return dict(base, found=False, drawing_pdf_page=None, candidates=[],
+                    verification="unverified", reason="PyMuPDF not available")
+
+    candidates, rejected = [], []
+    with fitz.open(stream=snapshot, filetype="pdf") as doc:
+        lo = max(1, bom_page - 4)
+        hi = min(doc.page_count, bom_page + 4)
+        for number in range(lo, hi + 1):
+            text = doc[number - 1].get_text()
+            verdict = evidence._drawing_sheet_verdict(text, reference)
+            if verdict["reference_in_drawing_field"] and not verdict["is_bom_page"]:
+                candidates.append(number)
+            elif reference in text and verdict["is_bom_page"]:
+                rejected.append({"pdf_page": number, "why": "bom_page_not_drawing"})
+
+    found = len(candidates) == 1
+    return dict(base,
+                drawing_pdf_page=candidates[0] if found else None,
+                candidates=candidates,
+                rejected=rejected,
+                found=found,
+                verification="verified" if found else "pending",
+                reason=None if found else (
+                    "no drawing sheet prints this reference" if not candidates
+                    else "several pages print this reference; needs human pick"))
+
+
 def _base(version: str) -> dict:
     return {
         "document_version_id": version,
@@ -105,12 +163,15 @@ def _base(version: str) -> dict:
 
 
 def preview(occurrence_id=None, position=None, version=None, annotation_path=None,
-            annotation_sha=None, pdf_path=None, db_path=None) -> dict:
+            pdf_path=None, db_path=None) -> dict:
     """Trace the leader for one bound occurrence. Read-only.
 
-    ``occurrence_id`` is the primary key. ``position`` is accepted as a
-    secondary selector for callers that hold a BOM position rather than an
-    occurrence id, but the answer is still bound to a single occurrence.
+    ``occurrence_id`` is the primary key. ``position`` alone is refused: a BOM
+    position is not unique across assemblies.
+
+    There is deliberately NO ``annotation_sha`` parameter. The expected hash
+    is the product constant; letting a caller supply it would make the caller
+    the trust anchor (see ``load_annotation``).
     """
     resolved = evidence.resolve_version(version or "issue-B")
     base = _base(resolved)
@@ -120,7 +181,7 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
 
     # Gate 1: annotation bytes must match the pinned SHA before parsing.
     try:
-        annotation = load_annotation(annotation_path, annotation_sha)
+        annotation = load_annotation(annotation_path)
     except AnnotationRefused as exc:
         return dict(base, status="refused", reason=str(exc))
 
@@ -149,17 +210,41 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
                     reason="position %s alone does not identify an occurrence; "
                            "pass the bound occurrence id" % position)
 
-    located = evidence.locate_drawing_page(row.get("assembly_number"), resolved,
-                                           pdf_path=pdf_path)
-    page_number = located.get("drawing_pdf_page")
     base = dict(base,
                 assembly_number=row.get("assembly_number"),
                 position=row.get("bom_position"),
                 part_number=row.get("part_number"),
                 bom_pdf_page=row.get("pdf_page"),
-                drawing_pdf_page=page_number,
                 occurrence_id=row.get("occurrence_id"),
-                evidence_id=row.get("evidence_id"),
+                evidence_id=row.get("evidence_id"))
+
+    pdf = Path(pdf_path) if pdf_path else Path(evidence.config.W3_PDF_ISSUE_B)
+
+    # Gate 2: authorise BEFORE any read. Acceptance found an unregistered path
+    # escaped as an uncaught SourceNotAuthorized (exit 1, no JSON) because the
+    # locator ran first. The gate is now the first thing that touches the path,
+    # and its refusal is structured like every other answer.
+    try:
+        sources.require_path(pdf, "read_local", "leader_preview")
+    except sources.SourceNotAuthorized as exc:
+        return dict(base, status="refused",
+                    reason="source_not_authorized: %s" % exc,
+                    pdf_sha256=None, expected_pdf_sha256=ISSUE_B_SHA,
+                    reads=0)
+
+    # Gate 3: ONE snapshot. Hash it, then use those same bytes for BOTH the
+    # drawing-page location and the leader trace. Reading the path twice would
+    # let a swapped file describe one document and be parsed as another.
+    snapshot = pdf.read_bytes()
+    digest = hashlib.sha256(snapshot).hexdigest()
+    base = dict(base, pdf_sha256=digest, expected_pdf_sha256=ISSUE_B_SHA, reads=1)
+    if digest != ISSUE_B_SHA:
+        return dict(base, status="page_fallback",
+                    reason="pdf_sha256 does not match the recorded version sha")
+
+    located = _locate_in_snapshot(snapshot, row.get("assembly_number"), resolved)
+    page_number = located.get("drawing_pdf_page")
+    base = dict(base, drawing_pdf_page=page_number,
                 drawing_reference=located.get("drawing_reference"))
 
     if not located.get("found"):
@@ -168,20 +253,6 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
     if located.get("verification") != "verified":
         return dict(base, status="page_fallback",
                     reason="drawing page verification is %s" % located.get("verification"))
-
-    pdf = Path(pdf_path) if pdf_path else Path(evidence.config.W3_PDF_ISSUE_B)
-    try:
-        sources.require_path(pdf, "read_local", "leader_preview")
-    except sources.SourceNotAuthorized as exc:
-        return dict(base, status="refused", reason="source_not_authorized: %s" % exc)
-
-    # Gate 3: one snapshot, hashed once, then parsed.
-    snapshot = pdf.read_bytes()
-    digest = hashlib.sha256(snapshot).hexdigest()
-    base = dict(base, pdf_sha256=digest, expected_pdf_sha256=ISSUE_B_SHA)
-    if digest != ISSUE_B_SHA:
-        return dict(base, status="page_fallback",
-                    reason="pdf_sha256 does not match the recorded version sha")
 
     case = _find_case(annotation, row, page_number)
     if case is None:
