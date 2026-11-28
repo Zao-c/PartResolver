@@ -1115,6 +1115,7 @@ def cmd_leader_preview(args) -> int:
         position=args.position,
         version=args.version,
         pdf_path=args.pdf,
+        db_path=args.db,
     )
     return _emit(payload)
 
@@ -1277,6 +1278,11 @@ def build_parser() -> argparse.ArgumentParser:
     # Neither is exposed here on purpose: an override would move the trust
     # anchor to the caller.
     p.add_argument("--pdf", default=None, help="override the mapped PDF path")
+    # --db exists so a reviewer can point the version check at an isolated
+    # database (a shifted W3 registration is the documented counter-example).
+    # It does NOT weaken the gate: the path must already be a registered
+    # source, so an arbitrary file cannot be substituted.
+    p.add_argument("--db", default=None, help="override the W3 database path (must be a registered source)")
     p.set_defaults(func=cmd_leader_preview)
 
     p = sub.add_parser("trace-request", help="R04: full audit chain for a case")

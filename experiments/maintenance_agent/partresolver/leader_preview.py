@@ -237,10 +237,29 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
     # let a swapped file describe one document and be parsed as another.
     snapshot = pdf.read_bytes()
     digest = hashlib.sha256(snapshot).hexdigest()
-    base = dict(base, pdf_sha256=digest, expected_pdf_sha256=ISSUE_B_SHA, reads=1)
+
+    # Gate 4: the CURRENT W3 registration must agree with the snapshot too.
+    #
+    # Until this was added the preview compared the bytes only against the
+    # product constant, so a W3 row re-pointed at different bytes would still
+    # have produced a confident overlay: the database that the BOM evidence was
+    # read from never got a vote on which document this is. The recorded value
+    # comes from the SAME database the BOM row came from (db_path), so a
+    # swapped registry cannot hide behind a stale constant.
+    registered = evidence.version_sha(resolved, db_path)
+    base = dict(base, pdf_sha256=digest,
+                expected_pdf_sha256=ISSUE_B_SHA,
+                registered_version_sha=registered, reads=1)
+
+    if not registered:
+        return dict(base, status="page_fallback",
+                    reason="no source_sha256 registered for this version in W3")
+    if digest != registered:
+        return dict(base, status="page_fallback",
+                    reason="pdf_sha256 does not match the W3 registered version sha")
     if digest != ISSUE_B_SHA:
         return dict(base, status="page_fallback",
-                    reason="pdf_sha256 does not match the recorded version sha")
+                    reason="pdf_sha256 does not match the reviewed drawing sha")
 
     located = _locate_in_snapshot(snapshot, row.get("assembly_number"), resolved)
     page_number = located.get("drawing_pdf_page")

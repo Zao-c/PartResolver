@@ -19,7 +19,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 
-from partresolver import leader_preview, sources  # noqa: E402
+from partresolver import evidence, leader_preview, sources  # noqa: E402
 
 P01_OCCURRENCE = "OCCV:14a9a04489879fe06e0d"
 F01_OCCURRENCE = "OCCV:7673cc94024fd49b2157"
@@ -136,6 +136,85 @@ class TestAuthorizationBoundary(unittest.TestCase):
         self.assertEqual(r["status"], "matched")
         # Location and trace share ONE snapshot, so the counter is 1.
         self.assertEqual(r.get("reads"), 1)
+
+
+class TestW3VersionRegistration(unittest.TestCase):
+    """The W3 registration must also agree, not just the product constant."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmpdir = Path(self._tmp.name)
+        self.iso = self.tmpdir / "w3_versions_shifted.sqlite"
+        shutil.copyfile(evidence.config.W3_VERSIONS_DB, self.iso)
+        registry = sources.load_registry()
+        registry["entries"].append({
+            "source_id": "ISO:W3",
+            "title": "isolated W3 copy",
+            "path": str(self.iso),
+            "kind": "derived_sqlite",
+            "synthetic": True,
+            "permissions": {"read_local": "authorized", "public_demo": "authorized"},
+        })
+        sources.ActiveRegistry.set(registry)
+
+    def tearDown(self):
+        sources.ActiveRegistry.clear()
+        self._tmp.cleanup()
+
+    def _shift(self, value):
+        import sqlite3
+
+        conn = sqlite3.connect(str(self.iso))
+        try:
+            conn.execute(
+                "UPDATE source_document_version SET source_sha256=? "
+                "WHERE document_version_id=?",
+                (value, leader_preview.ISSUE_B_VERSION),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_shifted_w3_registration_yields_zero_leader(self):
+        self._shift("deadbeef" * 8)
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, db_path=self.iso)
+        self.assertEqual(r["status"], "page_fallback")
+        self.assertIsNone(r["leader"])
+        self.assertIn("W3 registered version sha", r["reason"])
+        self.assertEqual(r["registered_version_sha"], "deadbeef" * 8)
+        # The PDF is untouched and still read exactly once.
+        self.assertEqual(r["pdf_sha256"], leader_preview.ISSUE_B_SHA)
+        self.assertEqual(r["reads"], 1)
+
+    def test_unmodified_copy_restores_matched(self):
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, db_path=self.iso)
+        self.assertEqual(r["status"], "matched")
+        self.assertIsNotNone(r["leader"])
+        self.assertEqual(r["drawing_pdf_page"], 480)
+        self.assertEqual(r["bom_pdf_page"], 481)
+        self.assertEqual(r["registered_version_sha"], leader_preview.ISSUE_B_SHA)
+
+    def test_missing_registration_is_reported(self):
+        import sqlite3
+
+        # source_sha256 is NOT NULL, so "missing registration" is modelled by
+        # removing the version row itself, not by nulling the column.
+        conn = sqlite3.connect(str(self.iso))
+        try:
+            conn.execute(
+                "DELETE FROM source_document_version WHERE document_version_id=?",
+                (leader_preview.ISSUE_B_VERSION,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, db_path=self.iso)
+        self.assertEqual(r["status"], "page_fallback")
+        self.assertIsNone(r["leader"])
+        self.assertIn("no source_sha256 registered", r["reason"])
 
 
 class TestRollerIsolation(unittest.TestCase):
