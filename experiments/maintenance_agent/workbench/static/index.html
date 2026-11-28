@@ -1050,6 +1050,11 @@ function paintDrawingHotspot(img, hotspots, data, sheet) {
 //   * a late response is dropped unless it still matches the CURRENT
 //     selection token AND occurrence AND version. Without the second check a
 //     slow answer for row A could paint onto row B.
+// Monotonic id for preview REQUESTS. The sheet key changes when the page or
+// record changes, but two clicks on the same sheet share a key -- this counter
+// is what makes the older of two same-sheet responses stale.
+let LEADER_REQUEST = 0;
+
 function clearLeaderPreview() {
   S.leaderPreview = null;
   S.leaderPreviewKey = null;
@@ -1112,9 +1117,19 @@ async function previewLeader() {
   }
   const token = SELECT_TOKEN;
   const key = leaderKey(c);
+  // A per-request id: two clicks on the SAME sheet produce the same `key`, so
+  // the key alone cannot tell the newer request from the older one.
+  const requestId = ++LEADER_REQUEST;
   const version = effectiveVersion();
   const status = $("leaderPreviewStatus");
   if (status) { status.textContent = "正在追踪引线…"; status.hidden = false; }
+  // ONE predicate for success AND failure. A response -- of either kind -- may
+  // only touch the UI if the sheet is still the one it was asked for and no
+  // newer request has been issued since. Previously only the success path
+  // checked this, so a late ERROR cleared a fresh overlay.
+  const isCurrent = () => token === SELECT_TOKEN
+    && key === leaderKey(S.selected)
+    && requestId === LEADER_REQUEST;
   let result;
   try {
     // Carry the CURRENT principal, exactly as the original page requests do.
@@ -1125,11 +1140,16 @@ async function previewLeader() {
       + "&principal=" + encodeURIComponent(S.principal));
     result = r.result;
   } catch (e) {
-    if (token === SELECT_TOKEN) { clearLeaderPreview(); toast("引线预览失败：" + e.message, "bad"); }
+    // Same predicate as the success path: a stale error leaves the current
+    // overlay, status line and toast untouched.
+    if (!isCurrent()) return;
+    clearLeaderPreview();
+    if (status) { status.textContent = "引线预览失败：" + e.message; status.hidden = false; }
+    toast("引线预览失败：" + e.message, "bad");
     return;
   }
-  // Late-response guard: the selection, edition or page may have moved on.
-  if (token !== SELECT_TOKEN || key !== leaderKey(S.selected)) return;
+  // Same predicate again: the selection, edition, sheet or request moved on.
+  if (!isCurrent()) return;
   S.leaderPreview = result;
   S.leaderPreviewKey = key;
   paintLeaderPreview();
