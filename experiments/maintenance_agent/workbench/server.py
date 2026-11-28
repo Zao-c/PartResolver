@@ -233,6 +233,13 @@ class Handler(BaseHTTPRequestHandler):
                 query.get("assembly", ""), query.get("version"), principal,
                 occurrence_id=query.get("occurrence"))})
 
+        if path == "/api/leader-preview":
+            # PR-DRAWING-WORKBENCH: candidate leader overlay for the BOM row the
+            # browser has selected. Read-only; the occurrence must already be
+            # bound, and every refusal comes back as a reason plus zero overlay.
+            return self._send(200, {"ok": True, "result": adapters.leader_preview(
+                query.get("occurrence", ""), query.get("version"), principal)})
+
         if path == "/api/evidence":
             return self._send(200, {"ok": True, "result": adapters.occurrence_evidence(
                 query.get("occurrence", ""), query.get("version"), principal)})

@@ -36,6 +36,7 @@ if str(APP_DIR) not in sys.path:
 from partresolver import asset_context, bom, case, config, evidence, policy, replay, retrieve, sources  # noqa: E402
 from . import drawing_hotspots
 from partresolver import approval as approval_mod  # noqa: E402
+from partresolver import leader_preview as leader_preview_mod  # noqa: E402
 from partresolver import dispatch as dispatch_mod  # noqa: E402
 from partresolver import request as request_mod  # noqa: E402
 from runtime import graph as rgraph  # noqa: E402
@@ -463,6 +464,30 @@ def drawing_page(assembly_number, version=None, principal_id="tech:demo",
         "hotspots": hotspots,
         "hotspot_status": ("LEADER" if hotspots[0]["leader"] else "LABEL_ONLY") if hotspots else "UNVERIFIED",
     }
+
+
+def leader_preview(occurrence_id, version=None, principal_id="tech:demo"):
+    """Candidate leader overlay for ONE bound BOM occurrence. Read-only.
+
+    PR-DRAWING-WORKBENCH: the browser asks for this AFTER selecting a BOM
+    record, so the occurrence is already bound. The server-side rules are not
+    duplicated here -- permission, source gating, the annotation pin and the
+    W3 version check all live in ``partresolver.leader_preview``. This wrapper
+    only adds the workbench permission check and guarantees the caller never
+    gets an exception instead of an answer.
+    """
+    require_permission(principal_id, "case:observe")
+    try:
+        return leader_preview_mod.preview(
+            occurrence_id=occurrence_id, version=version)
+    except Exception as exc:  # the UI must get a reason, not a stack trace
+        return {
+            "status": "refused",
+            "reason": "preview_error: %s" % str(exc)[:200],
+            "leader": None,
+            "bbox": None,
+            "overlay_is": "candidate",
+        }
 
 
 def _page_render_gate(version=None):

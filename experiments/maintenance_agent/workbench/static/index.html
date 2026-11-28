@@ -196,7 +196,10 @@
 
   <!-- ================= MIDDLE ================= -->
   <section>
-    <div class="colhead">图纸与 BOM<span class="spacer"></span><span id="sheetPill" class="pill">—</span></div>
+    <div class="colhead">图纸与 BOM<span class="spacer"></span>
+      <button id="btnLeaderPreview" class="sheet-btn" type="button" title="为当前选中的 BOM 记录追踪候选引线（只读）">预览引线</button>
+      <span id="sheetPill" class="pill">—</span></div>
+    <div id="leaderPreviewStatus" class="sheetcap" hidden></div>
     <div class="split">
       <div class="drawing" id="drawingBox">
         <div class="empty">尚未选择候选</div>
@@ -767,6 +770,8 @@ async function selectRow(c, opts) {
   // response can replace under the click.
   S.selected = c;
   const token = ++SELECT_TOKEN;
+  // A new record invalidates any overlay drawn for the previous one.
+  clearLeaderPreview();
   if (opts && typeof opts.onSelectToken === "function") {
     opts.onSelectToken(token);
   }
@@ -779,6 +784,7 @@ async function selectRow(c, opts) {
   }
   S.drawing = null;
   S.bom = null;
+  clearLeaderPreview();
   renderLeft(); renderMiddle();
   // Draw the "locating" state FIRST. Previously the drawing area was only
   // rendered after both HTTP calls resolved, so any screenshot or assertion
@@ -1018,6 +1024,96 @@ function paintDrawingHotspot(img, hotspots, data, sheet) {
     zoom.textContent = enlarged ? "恢复显示" : "放大热点";
     zoom.setAttribute("aria-pressed", String(enlarged));
   };
+}
+
+// ---------------------------------------------------------------- leader preview
+// PR-DRAWING-WORKBENCH: an explicit, read-only "preview leader" action for the
+// BOM record currently selected. It is NOT automatic: the user asks for it,
+// and the existing hotspot behaviour is untouched.
+//
+// Two guards matter more than the drawing itself:
+//   * the preview is cleared whenever the selected row, page or edition
+//     changes, so an old overlay can never sit on a new record;
+//   * a late response is dropped unless it still matches the CURRENT
+//     selection token AND occurrence AND version. Without the second check a
+//     slow answer for row A could paint onto row B.
+function clearLeaderPreview() {
+  S.leaderPreview = null;
+  S.leaderPreviewKey = null;
+  const host = $("leaderPreviewHost");
+  if (host) host.remove();
+  const status = $("leaderPreviewStatus");
+  if (status) { status.textContent = ""; status.hidden = true; }
+}
+
+function leaderKey(c) {
+  return [c && c.occurrence_id, effectiveVersion(), S.drawing && S.drawing.page].join("|");
+}
+
+async function previewLeader() {
+  const c = S.selected;
+  if (!c || !c.occurrence_id) { toast("请先选择一条 BOM 记录", "bad"); return; }
+  const token = SELECT_TOKEN;
+  const key = leaderKey(c);
+  const version = effectiveVersion();
+  const status = $("leaderPreviewStatus");
+  if (status) { status.textContent = "正在追踪引线…"; status.hidden = false; }
+  let result;
+  try {
+    const r = await api("/api/leader-preview?occurrence=" + encodeURIComponent(c.occurrence_id)
+      + "&version=" + encodeURIComponent(version));
+    result = r.result;
+  } catch (e) {
+    if (token === SELECT_TOKEN) { clearLeaderPreview(); toast("引线预览失败：" + e.message, "bad"); }
+    return;
+  }
+  // Late-response guard: the selection, edition or page may have moved on.
+  if (token !== SELECT_TOKEN || key !== leaderKey(S.selected)) return;
+  S.leaderPreview = result;
+  S.leaderPreviewKey = key;
+  paintLeaderPreview();
+}
+
+function paintLeaderPreview() {
+  const result = S.leaderPreview;
+  const status = $("leaderPreviewStatus");
+  if (!result) return;
+  const host = document.querySelector(".pgasset") || document.querySelector(".pgwrap");
+  if (status) {
+    status.hidden = false;
+    if (result.status === "matched" && result.leader) {
+      status.textContent = "候选引线 · 位号 " + (result.position || "")
+        + " · 落点 (" + result.leader.landing.map(v => v.toFixed(1)).join(", ") + ")"
+        + " · 证据 " + (result.evidence_id || "—");
+    } else {
+      status.textContent = "无候选引线 · " + (result.reason || result.status || "未返回原因");
+    }
+  }
+  if (!host || result.status !== "matched" || !result.leader) return;
+  // Same page-rect viewBox the hotspot layer uses, so coordinates line up.
+  const rect = result.page_rect || [0, 0, 842, 595];
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", [rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]].join(" "));
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.classList.add("drawing-hotspot", "leader-preview");
+  svg.id = "leaderPreviewHost";
+  svg.setAttribute("aria-hidden", "true");
+  const add = (tag, attrs) => {
+    const el = document.createElementNS(ns, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+    svg.append(el);
+  };
+  if (result.bbox) {
+    const [l, t, r, b] = result.bbox;
+    add("rect", { x: l, y: t, width: r - l, height: b - t });
+  }
+  const path = result.leader.path || [];
+  if (path.length > 1) {
+    add("polyline", { points: path.map(p => p.join(",")).join(" ") });
+    add("circle", { cx: path[path.length - 1][0], cy: path[path.length - 1][1], r: 3 });
+  }
+  host.append(svg);
 }
 
 function sheetFooter(page, bomPage, okFound, verified, d) {
@@ -1557,6 +1653,9 @@ async function doAudit() {
 
 // ------------------------------------------------------------------ boot
 $("btnSearch").onclick = doSearch;
+// PR-DRAWING-WORKBENCH: explicit, read-only leader preview for the current row.
+const leaderBtn = $("btnLeaderPreview");
+if (leaderBtn) leaderBtn.onclick = () => { previewLeader(); };
 $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
 // Switching edition or configuration invalidates EVERYTHING derived from the
 // old ones. R09 rework bug #1: the UI kept an issue-B selection while the user
@@ -1571,6 +1670,8 @@ function invalidateForVersionChange() {
   S.selected = null;
   S.drawing = null;
   S.bom = null;
+  // An overlay for the previous edition must not survive the switch.
+  clearLeaderPreview();
   S.search = null;
   S.caseResult = null;
   S.requestId = null;

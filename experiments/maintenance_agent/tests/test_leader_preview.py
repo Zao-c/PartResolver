@@ -224,6 +224,45 @@ class TestW3VersionRegistration(unittest.TestCase):
         self.assertIn("no source_sha256 registered", r["reason"])
 
 
+class TestWorkbenchAdapter(unittest.TestCase):
+    """PR-DRAWING-WORKBENCH: the browser path must answer, never throw."""
+
+    def test_adapter_returns_the_same_verdict_as_the_core(self):
+        from workbench import adapters
+
+        core = leader_preview.preview(occurrence_id=P01_OCCURRENCE)
+        via = adapters.leader_preview(P01_OCCURRENCE, "issue-B")
+        self.assertEqual(via["status"], core["status"])
+        self.assertEqual(via["leader"], core["leader"])
+        self.assertEqual(via["drawing_pdf_page"], 480)
+        self.assertEqual(via["bom_pdf_page"], 481)
+
+    def test_table_cell_stays_a_page_fallback_through_the_adapter(self):
+        from workbench import adapters
+
+        r = adapters.leader_preview(F01_OCCURRENCE, "issue-B")
+        self.assertEqual(r["status"], "page_fallback")
+        self.assertIsNone(r["leader"])
+        self.assertEqual(r["drawing_pdf_page"], 468)
+        self.assertEqual(r["bom_pdf_page"], 469)
+
+    def test_rollers_keep_separate_evidence_through_the_adapter(self):
+        from workbench import adapters
+
+        a = adapters.leader_preview(ROLLER_A, "issue-B")
+        b = adapters.leader_preview(ROLLER_B, "issue-B")
+        self.assertNotEqual(a["evidence_id"], b["evidence_id"])
+        self.assertEqual(a["drawing_pdf_page"], b["drawing_pdf_page"])
+
+    def test_unknown_occurrence_returns_a_reason_not_an_exception(self):
+        from workbench import adapters
+
+        r = adapters.leader_preview("OCCV:0000000000000000000f", "issue-B")
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+        self.assertTrue(r.get("reason"))
+
+
 class TestRollerIsolation(unittest.TestCase):
     def test_two_occurrences_keep_separate_bom_evidence(self):
         a = leader_preview.preview(occurrence_id=ROLLER_A)
