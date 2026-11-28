@@ -1,0 +1,29 @@
+[project]
+name = "partresolver-maintenance-agent"
+version = "0.1.0-r01"
+description = "PartResolver maintenance & spare-part decision agent (R01 baseline slice)"
+requires-python = ">=3.9"
+
+# R01 runtime: standard library + SQLite only.
+# The read-only evidence path deliberately has NO third-party requirement, so a
+# clean interpreter can still answer "what page is this washer on?".
+dependencies = []
+
+[project.optional-dependencies]
+# Needed to verify that a drawing page actually prints a drawing reference.
+# Without it the check reports unverified instead of guessing a page number.
+pdf = ["PyMuPDF>=1.24"]
+# Needed only for the self-check's optional-dependency probe and the test run.
+test = ["pytest>=7"]
+
+# Target environment for R03+. NOT installed on this machine (see M20 report):
+# no PostgreSQL server, no psql, no outbound network.
+agent = [
+    "langgraph>=0.5,<0.6",
+    "langgraph-checkpoint-sqlite>=2.0",
+    "langgraph-checkpoint-postgres>=2.0",
+    "psycopg[binary]>=3.2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,193 @@
+{
+  "_schema": "partresolver.source_registry/1",
+  "_note": "R01 authorization registry. status values: authorized | pending | denied. Nothing outside this file may be read or quoted by the application.",
+  "as_of": "2026-11-21",
+  "entries": [
+    {
+      "source_id": "DOC:TP-A1-SPC-85603-0106:issue-B",
+      "kind": "industrial_manual_pdf",
+      "title": "A1 spare parts catalogue, issue-B (experimental edition)",
+      "path": "experiments/w3_document_versioning/data/testdocs/TP-A1-SPC-85603-0106-issue-B.pdf",
+      "sha256": "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0",
+      "synthetic": false,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "quote_in_report": "authorized",
+        "model_processing": "pending",
+        "public_demo": "authorized",
+        "redistribution": "denied"
+      },
+      "notes": "Real industrial material under the owner's read/quote authorization. R09 (2026-11-23): the owner explicitly authorised public_demo for the R09 browser workbench and its screenshots ('批准 这些手册图纸我都授权'). Model processing remains pending, so no page text is sent to any remote model. Redistribution stays denied."
+    },
+    {
+      "source_id": "DOC:TP-A1-SPC-85603-0106:2003",
+      "kind": "industrial_manual_pdf",
+      "title": "A1 spare parts catalogue, 2003 historical edition (replay anchor)",
+      "path": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "sha256": "5360c5c1f26c80c2ad57d800e5ceb21b5cdd2893648bd80726dc320e0eea0831",
+      "synthetic": false,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "quote_in_report": "authorized",
+        "model_processing": "pending",
+        "public_demo": "authorized",
+        "redistribution": "denied"
+      },
+      "notes": "Historical edition used only for replay/regression. Covered by eval_005 anchor verification. R09 (2026-11-23): public_demo authorised by the owner alongside issue-B."
+    },
+    {
+      "source_id": "DERIVED:W3-VERSIONS",
+      "kind": "derived_sqlite",
+      "title": "W3 versioned BOM/evidence projection",
+      "path": "experiments/w3_document_versioning/data/w3_versions.sqlite",
+      "sha256": null,
+      "synthetic": false,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "quote_in_report": "authorized",
+        "model_processing": "pending",
+        "public_demo": "pending",
+        "redistribution": "denied"
+      },
+      "notes": "Derived from the manuals above. Opened mode=ro&immutable=1 only; hash recorded per run instead of being pinned here because it is a working artefact."
+    },
+    {
+      "source_id": "DERIVED:D003-CATALOGUE",
+      "kind": "derived_sqlite",
+      "title": "D003 joint catalogue (equipment/configuration/document)",
+      "path": "experiments/d_003/artifacts/d003_joint.sqlite",
+      "sha256_prefix": "8f805b73",
+      "synthetic": false,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "quote_in_report": "authorized",
+        "model_processing": "pending",
+        "public_demo": "pending",
+        "redistribution": "denied"
+      }
+    },
+    {
+      "source_id": "SYN:KNOWLEDGE:WASHER@1",
+      "kind": "synthetic_knowledge",
+      "title": "SYN-FK-WASHER@1 -- washer missing/damaged triage procedure",
+      "path": "experiments/maintenance_agent/fixtures/knowledge_synthetic.jsonl",
+      "sha256": null,
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "quote_in_report": "authorized",
+        "model_processing": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized"
+      },
+      "notes": "Authored for this project. Contains no real repair SOP and no real diagnosis. Must be labelled synthetic wherever it appears."
+    },
+    {
+      "source_id": "SYN:KNOWLEDGE:SIGN@1",
+      "kind": "synthetic_knowledge",
+      "title": "SYN-FK-SIGN@1 -- unreadable nameplate triage procedure",
+      "path": "experiments/maintenance_agent/fixtures/knowledge_synthetic.jsonl",
+      "sha256": null,
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "quote_in_report": "authorized",
+        "model_processing": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized"
+      },
+      "notes": "Authored for this project; the procedure is a decision checklist, not a maintenance instruction."
+    },
+    {
+      "source_id": "SYN:INVENTORY:SNAPSHOT-01",
+      "kind": "synthetic_inventory",
+      "title": "Mock inventory snapshot for demo requests",
+      "path": "experiments/maintenance_agent/fixtures/mock_inventory.json",
+      "sha256": null,
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "quote_in_report": "authorized",
+        "model_processing": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized"
+      },
+      "notes": "Entirely simulated stock. Never describe it as a real ERP/inventory reading."
+    },
+    {
+      "source_id": "EVAL:W5-GOLD-36",
+      "kind": "evaluation_set",
+      "title": "W5 frozen 36 AI Silver cases",
+      "path": "experiments/w5_business_evaluation/data/gold_cases.jsonl",
+      "sha256": null,
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "denied",
+        "quote_in_report": "authorized",
+        "model_processing": "denied",
+        "public_demo": "pending",
+        "redistribution": "denied"
+      },
+      "notes": "AI-assisted labels (AI Silver), not human gold. Must never be used as a tuning corpus for the retrieval under test."
+    },
+    {
+      "source_id": "EVAL:W6-HELDOUT-14",
+      "kind": "evaluation_set",
+      "title": "W6 14 hand-designed regression queries",
+      "path": "experiments/w6_finalization/data/heldout_queries.jsonl",
+      "sha256": null,
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "denied",
+        "quote_in_report": "authorized",
+        "model_processing": "denied",
+        "public_demo": "pending",
+        "redistribution": "denied"
+      },
+      "notes": "Already exposed during W6 debugging and label repair; regression only, never a fresh blind set."
+    },
+    {
+      "source_id": "PENDING:BRACKET-AUTHORIZATION",
+      "kind": "authorization_gap",
+      "title": "Bracket case (A1 0200 bracket) -- not yet authorised",
+      "path": null,
+      "sha256": null,
+      "synthetic": false,
+      "permissions": {
+        "read_local": "denied",
+        "index": "denied",
+        "quote_in_report": "denied",
+        "model_processing": "denied",
+        "public_demo": "denied",
+        "redistribution": "denied"
+      },
+      "notes": "Task book requires the owner or an engineering verifier to confirm equipment configuration, assembly and position, then independently verify an authorised original drawing page and BOM row. Until that exists, the bracket scenario stays BLOCKED and this application refuses to serve it."
+    },
+    {
+      "source_id": "SYN:ASSET:BINDINGS@1",
+      "kind": "synthetic_asset_bindings",
+      "title": "Synthetic A1 asset installation & retrofit bindings for R10 demo",
+      "path": "experiments/maintenance_agent/fixtures/asset_bindings.synthetic.json",
+      "sha256": null,
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "quote_in_report": "authorized",
+        "model_processing": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized"
+      },
+      "notes": "Authored for R10 synthetic dual-asset option/retrofit demonstration. Maps synthetic A1 asset ids and retrofit histories onto real W3 BOM assemblies/positions; real industrial PDF rows remain under existing authorisation."
+    }
+  ]
+}

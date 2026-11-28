@@ -1,0 +1,60 @@
+{
+  "_synthetic": true,
+  "_note": "Entirely simulated stock for the interview demo. Not a real ERP or warehouse reading.",
+  "snapshot_id": "SYN-INV-01",
+  "as_of": "2026-11-21",
+  "unit_convention": {
+    "unit": "件",
+    "note": "BOM rows in the manual carry no unit; the request unit comes from the technician's sentence and must be confirmed by the engineer."
+  },
+  "items": [
+    {
+      "part_number": "495765-0000",
+      "description": "WASHER",
+      "on_hand": 12,
+      "unit": "件",
+      "warehouse": "SYN-WH-A",
+      "synthetic": true
+    },
+    {
+      "part_number": "359241-0228",
+      "description": "SIGN KYLT",
+      "on_hand": 2,
+      "unit": "件",
+      "warehouse": "SYN-WH-A",
+      "synthetic": true
+    },
+    {
+      "part_number": "90430-0335",
+      "description": "O-RING",
+      "on_hand": 0,
+      "unit": "件",
+      "warehouse": "SYN-WH-B",
+      "synthetic": true
+    },
+    {
+      "part_number": "2523928-0000",
+      "description": "ROLLER",
+      "on_hand": 6,
+      "unit": "件",
+      "warehouse": "SYN-WH-A",
+      "synthetic": true
+    },
+    {
+      "part_number": "2543086-0000",
+      "description": "ROLLER",
+      "on_hand": 4,
+      "unit": "件",
+      "warehouse": "SYN-WH-A",
+      "synthetic": true
+    },
+    {
+      "part_number": "2543074-0000",
+      "description": "ROLLER",
+      "on_hand": 3,
+      "unit": "件",
+      "warehouse": "SYN-WH-A",
+      "synthetic": true
+    }
+  ]
+}
