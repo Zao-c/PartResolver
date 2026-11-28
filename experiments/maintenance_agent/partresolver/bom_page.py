@@ -27,6 +27,7 @@ which column a span belongs to. That is what makes the row box meaningful.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -214,14 +215,29 @@ def extract_page(document_version=None, page=None, pdf_path=None, db_path=None) 
         return dict(base, status="refused", pdf_sha256=None, page_count=None,
                     reason="source_not_authorized: %s" % exc, notes=[str(exc)])
 
-    identity = evidence._pdf_identity(pdf)
+    # L2: ONE read. The bytes we hash are the bytes we parse.
+    #
+    # The earlier version hashed the file by path and then let fitz.open() read
+    # the path again. A file replaced between those two reads let the payload
+    # name the OLD sha while returning rows parsed from the NEW bytes -- the
+    # evidence identity and the content did not close. The snapshot below is
+    # taken once, verified against the recorded version sha, and then handed to
+    # the parser as a stream, so no second read of the path can occur.
     expected = evidence.version_sha(version, db_path)
-    base = dict(base, pdf_sha256=identity.get("sha256"), expected_pdf_sha256=expected)
+    try:
+        snapshot = pdf.read_bytes()
+    except OSError as exc:
+        return dict(base, status="needs_review", pdf_sha256=None,
+                    expected_pdf_sha256=expected, page_count=None, notes=[],
+                    reason="pdf could not be read: %s" % exc)
+    digest = hashlib.sha256(snapshot).hexdigest()
+    base = dict(base, pdf_sha256=digest, expected_pdf_sha256=expected,
+                pdf_bytes=len(snapshot))
 
     if expected is None:
         return dict(base, status="needs_review", page_count=None, notes=[],
                     reason="no expected sha256 recorded for this version")
-    if identity.get("sha256") != expected:
+    if digest != expected:
         return dict(base, status="needs_review", page_count=None, notes=[],
                     reason="pdf_sha256 does not match the recorded version sha")
 
@@ -231,7 +247,8 @@ def extract_page(document_version=None, page=None, pdf_path=None, db_path=None) 
         return dict(base, status="needs_review", page_count=None, notes=[],
                     reason="PyMuPDF not available")
 
-    with fitz.open(str(pdf)) as doc:
+    # Parsing the verified snapshot itself: stream= consumes these exact bytes.
+    with fitz.open(stream=snapshot, filetype="pdf") as doc:
         page_count = doc.page_count
         base = dict(base, page_count=page_count)
         if not isinstance(page, int) or isinstance(page, bool):
