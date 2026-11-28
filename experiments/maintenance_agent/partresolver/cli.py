@@ -20,7 +20,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import config, evidence, policy, relations, replay, retrieve, selfcheck, sources
+from . import bom_page, config, evidence, policy, relations, replay, retrieve, selfcheck, sources
 
 P01 = {
     "case_id": "SYN-CASE-P01",
@@ -1083,6 +1083,25 @@ def cmd_correction(args) -> int:
     return _emit(out)
 
 
+def cmd_extract_bom_page(args) -> int:
+    """PR-BOM-PAGE-01: candidate BOM lines from ONE original PDF page.
+
+    Read-only and explicitly candidate: the payload names the version, the PDF
+    byte identity and the physical page, and every row keeps the page box it was
+    read from so a reviewer can walk it back to the sheet.
+    """
+    try:
+        payload = bom_page.extract_page(
+            document_version=args.version,
+            page=args.page,
+            pdf_path=args.pdf,
+        )
+    except ValueError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
+    return _emit(payload)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="partresolver", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1224,6 +1243,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--operation-id", dest="operation_id", default=None)
     p.add_argument("--budget", type=int, default=8)
     p.set_defaults(func=cmd_request)
+
+    p = sub.add_parser("extract-bom-page",
+                       help="PR-BOM-PAGE-01: candidate BOM lines from one PDF page")
+    p.add_argument("--version", default="issue-B", help="document version label or id")
+    p.add_argument("--page", type=int, required=True, help="physical page number")
+    p.add_argument("--pdf", default=None, help="override the mapped PDF path")
+    p.set_defaults(func=cmd_extract_bom_page)
 
     p = sub.add_parser("trace-request", help="R04: full audit chain for a case")
     p.add_argument("--store", required=True)
