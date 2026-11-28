@@ -1,0 +1,161 @@
+# -*- coding: utf-8 -*-
+"""PR-DRAWING-LEADER-02: read-only leader preview bound to one BOM occurrence.
+
+The positive case is the reviewed P01 geometry: drawing page 480, BOM page 481,
+position 100, part 495765-0000, leader from the bubble to the arrow head.
+The counter-examples matter more: a table cell keeps its page-level fallback,
+a foreign identity is refused, and an EDITED annotation is rejected before it
+is parsed -- the gap PR-DRAWING-LEADER-01 acceptance found in the runner.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP))
+
+from partresolver import leader_preview  # noqa: E402
+
+P01_OCCURRENCE = "OCCV:14a9a04489879fe06e0d"
+F01_OCCURRENCE = "OCCV:7673cc94024fd49b2157"
+ROLLER_A = "OCCV:c8a8af1e54e6f690fde6"
+ROLLER_B = "OCCV:e42eb7544ba22affb596"
+
+
+class TestPositivePreview(unittest.TestCase):
+    def setUp(self):
+        self.result = leader_preview.preview(occurrence_id=P01_OCCURRENCE)
+
+    def test_status_is_matched_and_marked_candidate(self):
+        self.assertEqual(self.result["status"], "matched")
+        self.assertEqual(self.result["overlay_is"], "candidate")
+        self.assertEqual(self.result["trace_status"], "matched")
+
+    def test_identity_matches_the_approved_anchor(self):
+        r = self.result
+        self.assertEqual(r["assembly_number"], "1349775-0101")
+        self.assertEqual(r["position"], "100")
+        self.assertEqual(r["part_number"], "495765-0000")
+        self.assertEqual(r["drawing_pdf_page"], 480)
+        self.assertEqual(r["bom_pdf_page"], 481)
+        self.assertEqual(r["occurrence_id"], P01_OCCURRENCE)
+        self.assertEqual(r["evidence_id"], "EVV:062a85ca63e33785ed8c")
+
+    def test_leader_reaches_the_reviewed_landing(self):
+        leader = self.result["leader"]
+        self.assertIsNotNone(leader)
+        path = leader["path"]
+        self.assertGreaterEqual(len(path), 2)
+        # Reviewed landing from the prototype pilot (2 pt tolerance).
+        self.assertLess(abs(path[-1][0] - 368.817), 2)
+        self.assertLess(abs(path[-1][1] - 237.276), 2)
+        self.assertEqual(leader["landing"], path[-1])
+
+    def test_box_and_page_rect_are_reported(self):
+        self.assertEqual(self.result["bbox"], [440.37, 76.67, 464.58, 100.51])
+        self.assertEqual(self.result["page_rect"], [0.0, 0.0, 842.0, 595.0])
+
+    def test_pdf_identity_is_verified(self):
+        r = self.result
+        self.assertEqual(r["pdf_sha256"], leader_preview.ISSUE_B_SHA)
+        self.assertEqual(r["expected_pdf_sha256"], leader_preview.ISSUE_B_SHA)
+
+
+class TestCounterExamples(unittest.TestCase):
+    def test_table_cell_falls_back_to_the_page(self):
+        r = leader_preview.preview(occurrence_id=F01_OCCURRENCE)
+        self.assertEqual(r["status"], "page_fallback")
+        self.assertIsNone(r["leader"])
+        self.assertEqual(r["reason"], "table_cell")
+        # The page-level answer survives, which is what the workbench shows.
+        self.assertEqual(r["drawing_pdf_page"], 468)
+        self.assertEqual(r["bom_pdf_page"], 469)
+
+    def test_unbound_occurrence_is_refused(self):
+        r = leader_preview.preview(occurrence_id="OCCV:0000000000000000000f")
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+
+    def test_position_alone_does_not_identify_an_occurrence(self):
+        r = leader_preview.preview(position="100")
+        self.assertEqual(r["status"], "input_missing")
+        self.assertIn("occurrence id", r["reason"])
+
+    def test_missing_input_is_reported(self):
+        r = leader_preview.preview()
+        self.assertEqual(r["status"], "input_missing")
+
+    def test_other_version_is_refused(self):
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, version="2003")
+        self.assertEqual(r["status"], "refused")
+        self.assertIn("version_not_supported", r["reason"])
+
+    def test_mismatched_position_is_an_identity_mismatch(self):
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, position="999")
+        self.assertEqual(r["status"], "identity_mismatch")
+        self.assertIsNone(r["leader"])
+
+
+class TestRollerIsolation(unittest.TestCase):
+    def test_two_occurrences_keep_separate_bom_evidence(self):
+        a = leader_preview.preview(occurrence_id=ROLLER_A)
+        b = leader_preview.preview(occurrence_id=ROLLER_B)
+        self.assertEqual(a["status"], "matched")
+        self.assertEqual(b["status"], "matched")
+        self.assertNotEqual(a["occurrence_id"], b["occurrence_id"])
+        self.assertNotEqual(a["evidence_id"], b["evidence_id"])
+        self.assertNotEqual(a["part_number"], b["part_number"])
+        # Shared sheet, separate BOM evidence.
+        self.assertEqual(a["drawing_pdf_page"], b["drawing_pdf_page"])
+        self.assertEqual(a["bom_pdf_page"], b["bom_pdf_page"])
+
+
+class TestAnnotationGate(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmpdir = Path(self._tmp.name)
+        self.original = leader_preview.ANNOTATION_PATH.read_bytes()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_pinned_sha_matches_the_shipped_annotation(self):
+        actual = hashlib.sha256(self.original).hexdigest()
+        self.assertEqual(actual, leader_preview.ANNOTATION_SHA256)
+
+    def test_appended_byte_is_refused_before_parsing(self):
+        tampered = self.tmpdir / "cases-appended.json"
+        tampered.write_bytes(self.original + b"\n")
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, annotation_path=tampered)
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+        self.assertIn("sha256 mismatch", r["reason"])
+
+    def test_edited_box_is_refused(self):
+        data = json.loads(self.original.decode("utf-8"))
+        data["cases"][0]["bbox"] = [0, 0, 10, 10]
+        edited = self.tmpdir / "cases-edited.json"
+        edited.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, annotation_path=edited)
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+
+    def test_wrong_expected_sha_is_refused(self):
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, annotation_sha="0" * 64)
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+
+    def test_missing_annotation_file_is_refused(self):
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE,
+                                  annotation_path=self.tmpdir / "nope.json")
+        self.assertEqual(r["status"], "refused")
+        self.assertIsNone(r["leader"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

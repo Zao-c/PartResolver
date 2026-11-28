@@ -20,7 +20,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import bom_page, config, evidence, policy, relations, replay, retrieve, selfcheck, sources
+from . import bom_page, config, evidence, leader_preview, policy, relations, replay, retrieve, selfcheck, sources
 
 P01 = {
     "case_id": "SYN-CASE-P01",
@@ -1102,6 +1102,23 @@ def cmd_extract_bom_page(args) -> int:
     return _emit(payload)
 
 
+def cmd_leader_preview(args) -> int:
+    """PR-DRAWING-LEADER-02: candidate leader overlay for one bound occurrence.
+
+    Read-only and explicitly candidate. The occurrence must already be bound by
+    the BOM/evidence layer; this command only traces the reviewed position box.
+    """
+    payload = leader_preview.preview(
+        occurrence_id=args.occurrence,
+        position=args.position,
+        version=args.version,
+        annotation_path=args.annotation,
+        annotation_sha=args.annotation_sha,
+        pdf_path=args.pdf,
+    )
+    return _emit(payload)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="partresolver", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1250,6 +1267,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--page", type=int, required=True, help="physical page number")
     p.add_argument("--pdf", default=None, help="override the mapped PDF path")
     p.set_defaults(func=cmd_extract_bom_page)
+
+    p = sub.add_parser("leader-preview",
+                       help="PR-DRAWING-LEADER-02: candidate leader overlay for one occurrence")
+    p.add_argument("--occurrence", default=None, help="bound BOM occurrence id")
+    p.add_argument("--position", default=None, help="BOM position (does not identify an occurrence alone)")
+    p.add_argument("--version", default="issue-B")
+    p.add_argument("--annotation", default=None, help="override the reviewed annotation path")
+    p.add_argument("--annotation-sha", dest="annotation_sha", default=None,
+                   help="expected annotation SHA-256 (defaults to the pinned value)")
+    p.add_argument("--pdf", default=None, help="override the mapped PDF path")
+    p.set_defaults(func=cmd_leader_preview)
 
     p = sub.add_parser("trace-request", help="R04: full audit chain for a case")
     p.add_argument("--store", required=True)
