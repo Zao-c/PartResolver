@@ -932,10 +932,18 @@ async function renderDrawing() {
 
   // Expose which page is on screen so acceptance can assert the ACTUAL rendered
   // page, not just the label. Also used to reject stale image responses.
+  // `renderSeq` identifies THIS render call. A preview request is bound to the
+  // render that produced the sheet it was asked for, so leaving the sheet and
+  // coming back -- even to the very same page -- makes the old request stale.
   const sheet = { page: page, mode: SHOW_BOM_PAGE ? "bom" : "drawing",
                      drawing: drawPage, bom: bomPage, version: S.version,
                      token: SELECT_TOKEN, principal: S.principal,
-                     occurrence: S.selected.occurrence_id };
+                     occurrence: S.selected.occurrence_id,
+                     renderSeq: generation,
+                     // Set true only after the ORIGINAL image decoded, is on
+                     // screen, and its bytes matched the edition. A preview may
+                     // only be drawn on top of a sheet in this state.
+                     imageVerified: false };
   window.__sheet = sheet;
   // A new sheet invalidates any overlay drawn for the previous one.
   if (typeof clearLeaderPreview === "function") clearLeaderPreview();
@@ -972,6 +980,9 @@ async function renderDrawing() {
       img.style.display = "block";
       if (load) load.style.display = "none";
       $("sourcePageTag").hidden = false;
+      // The image is decoded AND on screen. Only a byte-verified original may
+      // carry a candidate overlay; a mismatched edition stays unverified.
+      sheet.imageVerified = !!data.sha_matches;
       if (sheet.mode === "drawing") paintDrawingHotspot(img, d.hotspots, data, sheet);
       const style = $("pgsha");
       style.textContent = (data.sha_matches ? "✓ 字节与版次一致 " : "⚠ 字节与版次不一致 ")
@@ -1056,10 +1067,18 @@ function currentSheet() {
   return window.__sheet || null;
 }
 
+// The key must include the RENDER SEQUENCE, not just page+mode.
+//
+// Acceptance reproduced this: hold a preview response, switch 480 -> 481 ->
+// 480, then release it. Page and mode are identical again, so a key built from
+// them alone matched and the stale overlay was painted. The render sequence
+// advances on every renderDrawing(), so leaving the sheet and returning always
+// produces a different key.
 function leaderKey(c) {
   const sheet = currentSheet();
   return [c && c.occurrence_id, effectiveVersion(),
-          sheet ? sheet.page : null, sheet ? sheet.mode : null].join("|");
+          sheet ? sheet.page : null, sheet ? sheet.mode : null,
+          sheet ? sheet.renderSeq : null].join("|");
 }
 
 // A candidate overlay is only meaningful on the assembly drawing of the row
@@ -1072,6 +1091,10 @@ function leaderBlockedReason(c) {
   if (c && c.occurrence_id && sheet.occurrence && sheet.occurrence !== c.occurrence_id) {
     return "图面属于另一条记录，请重新选择";
   }
+  // No overlay without a successfully decoded, on-screen, byte-verified
+  // original. A 503 fallback or a decode failure shows a synthetic sheet, and
+  // drawing candidate geometry on top of a schematic would be a false claim.
+  if (!sheet.imageVerified) return "原厂图未成功显示或未通过版次核验，暂不能叠加候选引线";
   return null;
 }
 
