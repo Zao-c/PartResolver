@@ -21,6 +21,17 @@
 
 任一项失败：返回明确原因、**零草稿、零外部投递**。
 
+## 独立申请 = 独立维修单
+
+每次独立调用 `draft_part_request` 都会新建自己的维修单（新 `thread`，`THR:<uuid>`）。
+同一库里连续提交 1 件、2 件，得到**两个 Case、两个草稿**，两单都停在 `DRAFT`，
+第二单创建后第一单仍通过审批前核验。
+
+需要**续办同一单**时才显式传 `thread`（上一单返回里带该值）。
+
+> 早先固定 `thread='MCP'`，导致每次申请都变成同一 Case 的新修订：第二单把 Case 推到 revision 2，
+> 第一单随即核验失败（`revision_superseded_at_write`）。
+
 ## 边界（写进代码，不只是文档）
 
 | 项 | 约束 |
@@ -51,7 +62,7 @@ $env:PYTHONPATH = "experiments\maintenance_agent;experiments\w6_finalization;."
 | `search_spare_parts` | 自然语言查件，返回候选 + 证据（occurrence 由 evidence 反查，同源） | 否 |
 | `get_bom_evidence` | 某装配的完整 BOM 行 + 证据 | 否 |
 | `check_mock_inventory` | 模拟库存判定（显式 synthetic） | 否 |
-| `draft_part_request` | 生成**待审核**需求草稿，严格绑定一条 BOM 行 | 是（仅本地库，停在待审） |
+| `draft_part_request` | 生成**待审核**需求草稿，严格绑定一条 BOM 行；每次独立申请自成一单 | 是（仅本地库，停在待审） |
 
 草稿工具的 `annotations.readOnlyHint` 为 false，`destructiveHint` 为 false，
 并在返回体里带 `external_delivery: false`。

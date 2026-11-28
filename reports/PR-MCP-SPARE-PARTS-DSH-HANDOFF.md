@@ -9,12 +9,14 @@
 | 合入后 `main` | `43eccd1de86b70b3de3d4a1d34f9124fe5eb5163`（`--ff-only`） |
 | 阶段 3 分支 | `feat/pr-mcp-spare-parts` |
 | 阶段 3 首版代码提交 | `3290fc8235af32073a088c53061047202fa6d7e5` |
-| **集中返工代码提交** | **`4f433f4dc0ce45e6e0f7271fb241742ca405cfc7`** |
+| 集中返工代码提交 | `4f433f4dc0ce45e6e0f7271fb241742ca405cfc7` |
+| **维修单隔离代码提交** | **`ad0db64fcb427cbdf1e94e4251e574e2c5dbc317`** |
 | 交接提交 | 本文件所在提交，以 `git log -1` 为准 |
 | 真实浏览器冒烟 | **通过**（真实 Chrome 158 + CDP） |
-| 阶段 3 定向回归 | **21 passed**（13 首版 + 8 返工） |
+| 阶段 3 定向回归 | **27 passed**（13 首版 + 8 返工 + 6 隔离） |
 | 工作台定向回归 | **54 passed**（沿用） |
 | W6 MCP 既有套件 | **37/37** |
+| 真实 stdio 演示断言 | **18/18** |
 
 > 任务书：[docs/PR-MCP-SPARE-PARTS-DSH.md](../docs/PR-MCP-SPARE-PARTS-DSH.md)
 
@@ -294,6 +296,8 @@ $store = ".artifacts\pr-drawing-workbench\store-$(Get-Date -Format yyyyMMddHHmms
 | `.artifacts/pr-mcp-spare-parts/stage3.out` | 阶段 3 定向 21/21 |
 | `.artifacts/pr-mcp-spare-parts/workbench.out` | 工作台定向 54/54 |
 | `.artifacts/pr-mcp-spare-parts/w6.out` | W6 既有 37/37 |
+| `.artifacts/pr-mcp-spare-parts/_iso_repro.py` | 维修单复用缺陷复现 |
+| `.artifacts/pr-mcp-spare-parts/_iso_fix.py` | 两单隔离与审批前核验 |
 ---
 
 ## 11. 集中返工（2026-11-29）
@@ -443,3 +447,139 @@ Push-Location experiments\w6_finalization; & $PY -B tests/test_mcp.py; Pop-Locat
 | 外部投递 | 0 |
 | 审批 / 提报 | 未执行 |
 | 演示删除行为 | 已移除；已有库拒绝并保全字节 |
+---
+
+## 12. 维修单隔离收尾（2026-11-29）
+
+**状态 `READY_FOR_REVIEW`** · 关闭[复验发现的第三处阻断](../reports/PR-MCP-SPARE-PARTS-ACCEPTANCE.md#集中返工复验)：
+「新的独立申请会让上一单失去审批资格」。接续 `08815e9`。
+
+### 12.1 缺陷：独立申请被当成同一单的修订
+
+`draft_part_request` 把 `thread` 写死成 `'MCP'`。而 `thread` 在这里**就是 Case 的身份**
+（`case.case_by_thread` 按它找单），于是每次调用都落在同一个 Case 上，只是 revision 递增。
+
+**先复现**（`.artifacts/pr-mcp-spare-parts/_iso_repro.py`，真实 stdio，隔离库）：
+
+```
+REQ1 qty=1 → CASE:6809d3a678b84061  REQ:cf5c969498f74833  rev 1
+REQ2 qty=2 → CASE:6809d3a678b84061  REQ:e14d22d4984c40e9  rev 2   ← 同一个 Case
+```
+
+第二单入库后，用产品自己的审批前只读核验（`approval.current_request_problem`）复查第一单：
+
+```
+REQ:cf5c969498f74833 rev 1 → {"code": "revision_superseded_at_write", "store_revision": 2}
+REQ:e14d22d4984c40e9 rev 2 → null
+```
+
+第一单确实失去了审批资格。
+
+### 12.2 修法
+
+每次独立申请生成自己的 `thread`，沿用产品既有的 id 约定（`case.py` 的 `<prefix>:<uuid4 hex[:16]>`）：
+
+```python
+def _new_thread():
+    return 'THR:' + uuid.uuid4().hex[:16]
+```
+
+`thread = thread or _new_thread()` —— 显式传入仍可**续办同一单**，工具不会自己发明共享值。
+MCP 工具 schema 同步暴露 `thread`（可选），并在描述里写明「省略即为独立申请」。
+
+保留不变：BOM 证据绑定五项校验、库存判定、演示已有库拒绝与字节保全。
+
+### 12.3 修复后实测（同一真实 stdio 会话 + 隔离库）
+
+| 项 | 第一单 | 第二单 |
+|---|---|---|
+| Case | `CASE:364fd2b751884867` | `CASE:77fa4dd6be2c43f8` |
+| Thread | `THR:0e60134d15164e91` | `THR:c0e00fdbb9044ffc` |
+| 草稿 | `REQ:68945af516064abe` | `REQ:0db75c4cdbf9461e` |
+| 申请量 | **1** | **2** |
+| BOM 用量 | 4 | 4 |
+| 状态 | `DRAFT` | `DRAFT` |
+| 审批前核验 | **`null`（通过）** | **`null`（通过）** |
+
+两个 Case 各自 revision 为 1，互不为修订。投递相关表：`outbox_event` / `dispatch_receipt` /
+`work_order` / `submission_review_task` **全部为 0**。
+
+> 关键点：第一单的核验是在**第二单已入库之后**跑的，这正是原先失败的那一步。
+
+### 12.4 演示与断言
+
+`demo.py` 现在主链之后追加第 5 步「两单隔离」：再提交一次 P01 申请 2 件，
+并把产品自己的审批前核验结果写进报告（`isolation.pre_approval_problems`）。
+
+断言从 13 项增至 **18 项**，新增：
+
+```
+two_independent_requests_two_cases      two_cases_have_distinct_threads
+two_drafts_keep_their_own_quantities    both_drafts_stop_at_pending_review
+both_drafts_pass_pre_approval_check     two_cases_two_drafts_exactly
+```
+
+实测 **18/18 通过**。
+
+### 12.5 复跑
+
+| 项 | 结果 |
+|---|---|
+| 真实 stdio 演示（含两单隔离） | **18/18 断言** |
+| 阶段 3 定向（13 + 8 + **6 新增**） | **27 passed** |
+| 工作台定向 | **54 passed** |
+| W6 既有 stdio | **37/37** |
+
+### 12.6 测试是否真能抓到缺陷
+
+用上一提交 `08815e9` 的代码跑同一份隔离测试：
+
+```
+5 failed, 1 passed
+  FAILED test_each_request_gets_its_own_thread_and_case
+  FAILED test_two_cases_two_drafts_in_the_store
+  FAILED test_first_draft_still_passes_pre_approval_after_the_second
+  FAILED test_explicit_thread_continues_one_case
+  FAILED test_thread_ids_are_unique_across_many_requests
+```
+
+新代码 **6/6 通过**。其中 `test_first_draft_still_passes_pre_approval_after_the_second`
+正是验收描述的场景。
+
+### 12.7 复跑命令（项目根目录）
+
+```powershell
+$PY = ".artifacts\pr-mainline-candidate\r5-install\venv\Scripts\python.exe"
+$env:PYTHONPATH = "experiments\maintenance_agent;experiments\w6_finalization;."
+$env:PYTHONIOENCODING = "utf-8"
+
+# 主链 + 集中反例 + 两单隔离（18 项断言）
+& $PY -B experiments/maintenance_agent/mcp_spare_parts/demo.py
+
+# 阶段 3 定向 27
+& $PY -B -m pytest -q -p no:cacheprovider `
+    experiments/maintenance_agent/tests/test_mcp_spare_parts.py `
+    experiments/maintenance_agent/tests/test_mcp_spare_parts_rework.py `
+    experiments/maintenance_agent/tests/test_mcp_spare_parts_isolation.py
+
+# 工作台定向 54
+& $PY -B -m pytest -q -p no:cacheprovider `
+    experiments/maintenance_agent/tests/test_leader_preview.py `
+    experiments/maintenance_agent/tests/test_drawing_hotspots.py `
+    experiments/maintenance_agent/tests/test_bom_page.py `
+    experiments/maintenance_agent/tests/test_bom_page_snapshot.py
+
+# W6 既有 37/37
+Push-Location experiments\w6_finalization; & $PY -B tests/test_mcp.py; Pop-Location
+```
+
+### 12.8 边界
+
+| 项 | 状态 |
+|---|---|
+| `main` | 未移动，仍 `43eccd1`（阶段 3 待复验合入） |
+| 阶段 3 分支 | `feat/pr-mcp-spare-parts` @ `ad0db64` |
+| 工作台 | 沿用 `main` 已合入版本，本轮未改 |
+| 范围 | 仅同库单单隔离；未改审批、投递与跨库行为 |
+| 库存 | 全程模拟，带 `synthetic: true` |
+| 外部投递 | 0 |
