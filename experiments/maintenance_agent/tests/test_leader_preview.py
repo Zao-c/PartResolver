@@ -147,8 +147,14 @@ class TestW3VersionRegistration(unittest.TestCase):
 
         self._tmp = tempfile.TemporaryDirectory()
         self.tmpdir = Path(self._tmp.name)
-        self.iso = self.tmpdir / "w3_versions_shifted.sqlite"
+        # The preview has ONE database entry point, so the isolation is done by
+        # pointing that entry point at a copy -- not by threading a second path
+        # through a parameter. This is the same wiring a clean checkout uses:
+        # copy the authorised W3 database into the isolated data directory.
+        self.iso = self.tmpdir / "w3_versions.sqlite"
         shutil.copyfile(evidence.config.W3_VERSIONS_DB, self.iso)
+        self._orig_db = evidence.config.W3_VERSIONS_DB
+        evidence.config.W3_VERSIONS_DB = self.iso
         registry = sources.load_registry()
         registry["entries"].append({
             "source_id": "ISO:W3",
@@ -162,6 +168,7 @@ class TestW3VersionRegistration(unittest.TestCase):
 
     def tearDown(self):
         sources.ActiveRegistry.clear()
+        evidence.config.W3_VERSIONS_DB = self._orig_db
         self._tmp.cleanup()
 
     def _shift(self, value):
@@ -180,7 +187,7 @@ class TestW3VersionRegistration(unittest.TestCase):
 
     def test_shifted_w3_registration_yields_zero_leader(self):
         self._shift("deadbeef" * 8)
-        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, db_path=self.iso)
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE)
         self.assertEqual(r["status"], "page_fallback")
         self.assertIsNone(r["leader"])
         self.assertIn("W3 registered version sha", r["reason"])
@@ -190,7 +197,7 @@ class TestW3VersionRegistration(unittest.TestCase):
         self.assertEqual(r["reads"], 1)
 
     def test_unmodified_copy_restores_matched(self):
-        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, db_path=self.iso)
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE)
         self.assertEqual(r["status"], "matched")
         self.assertIsNotNone(r["leader"])
         self.assertEqual(r["drawing_pdf_page"], 480)
@@ -211,7 +218,7 @@ class TestW3VersionRegistration(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
-        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE, db_path=self.iso)
+        r = leader_preview.preview(occurrence_id=P01_OCCURRENCE)
         self.assertEqual(r["status"], "page_fallback")
         self.assertIsNone(r["leader"])
         self.assertIn("no source_sha256 registered", r["reason"])

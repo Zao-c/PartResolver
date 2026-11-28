@@ -163,7 +163,7 @@ def _base(version: str) -> dict:
 
 
 def preview(occurrence_id=None, position=None, version=None, annotation_path=None,
-            pdf_path=None, db_path=None) -> dict:
+            pdf_path=None) -> dict:
     """Trace the leader for one bound occurrence. Read-only.
 
     ``occurrence_id`` is the primary key. ``position`` alone is refused: a BOM
@@ -243,10 +243,15 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
     # Until this was added the preview compared the bytes only against the
     # product constant, so a W3 row re-pointed at different bytes would still
     # have produced a confident overlay: the database that the BOM evidence was
-    # read from never got a vote on which document this is. The recorded value
-    # comes from the SAME database the BOM row came from (db_path), so a
-    # swapped registry cannot hide behind a stale constant.
-    registered = evidence.version_sha(resolved, db_path)
+    # read from never got a vote on which document this is.
+    #
+    # This deliberately uses the SAME configured database as the BOM row and
+    # the page metadata above. There is no ``db_path`` parameter: acceptance
+    # showed that letting a caller point the version check at one database
+    # while the BOM row still came from another produced a ``matched`` answer
+    # stitched together from two different registries. One entry point, one
+    # database, no mixing.
+    registered = evidence.version_sha(resolved)
     base = dict(base, pdf_sha256=digest,
                 expected_pdf_sha256=ISSUE_B_SHA,
                 registered_version_sha=registered, reads=1)
