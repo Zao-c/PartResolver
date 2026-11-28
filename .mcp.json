@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "partresolver": {
+      "type": "stdio",
+      "command": ".artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe",
+      "args": [
+        "experiments/maintenance_agent/mcp_spare_parts/server.py",
+        "--store",
+        ".artifacts/pr-mcp-spare-parts/store.sqlite"
+      ],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONPATH": "experiments/maintenance_agent;experiments/w6_finalization;."
+      }
+    }
+  }
+}
