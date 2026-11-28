@@ -16,8 +16,6 @@ DESIGN RULES (the task book's constraints, enforced in code)
 """
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import os
 import sqlite3
@@ -71,20 +69,27 @@ def search_spare_parts(description='', configuration='', part_number='',
         limit=limit,
     )
     cands = payload.get('candidates') or []
-    # W6's candidate view carries the evidence but NOT the occurrence id, and
-    # a draft must cite the exact BOM row the engineer saw. Resolve it from the
-    # same versioned index (part + assembly + BOM position) and attach it, so
-    # search and draft share one evidence identity instead of guessing.
-    index = _retriever.get_index(_version(document_version))
+    # W6's candidate view carries the evidence id but NOT the occurrence id, and
+    # a draft must cite the exact BOM row the engineer saw. The evidence id IS
+    # the authoritative key -- one evidence row, one occurrence -- so the
+    # occurrence is resolved THROUGH it rather than by matching part+position+
+    # assembly and taking the first hit. Those two routes disagree whenever a
+    # manual reuses a position inside an assembly, and the disagreement is
+    # exactly what lets search report one row while the draft writes another.
+    version = _version(document_version)
     for c in cands:
         ev = c.get('evidence') or {}
+        ev_id = ev.get('evidence_id')
         occ = None
-        for r in index.rows:
-            if (str(r.get('part_number') or '').upper() == str(c.get('part_number') or '').upper()
-                    and str(r.get('bom_pos')) == str(c.get('bom_position'))
-                    and str(r.get('assembly_number') or '') == str(c.get('assembly_number') or '')):
-                occ = r.get('occurrence_id')
-                break
+        if ev_id:
+            record = _record_by_evidence(ev_id, version)
+            if record:
+                occ = record['occurrence_id']
+                # Keep the caller-facing fields on the SAME row as the evidence.
+                c['part_number'] = record['part_number']
+                c['bom_position'] = record['bom_position']
+                c['assembly_number'] = record['assembly_number']
+                c['quantity'] = record['quantity']
         c['occurrence_id'] = occ
         ev['occurrence_id'] = occ
     return {
@@ -133,62 +138,163 @@ def draft_part_request(store, *, text, position, quantity=1, configuration=None,
                        document_version='issue-B', occurrence_id=None,
                        evidence_id=None, principal_id='eng:demo',
                        confirmed_by='eng:demo'):
-    """Create a PENDING-REVIEW draft through the accepted request graph.
+    """Create a PENDING-REVIEW draft bound to ONE BOM row.
 
-    Refuses before any write when the occurrence/evidence id is missing (a
-    confirmation must name the row it saw) or when inventory does not satisfy
-    the request. Returns the readback so a caller can verify the stored record.
+    THE ONE RULE (this is the blocker the acceptance found): the engineering
+    confirmation, the inventory check and the row that is actually written must
+    all be the SAME BOM row of the SAME edition. The earlier version checked
+    stock by occurrence, then handed only text+position to the CLI, which
+    re-decided which row to write -- so a P01 request carrying F01 evidence was
+    accepted and the store recorded P01. Three separate comparisons now run,
+    and any disagreement returns a reason with ZERO draft:
+
+      1. occurrence_id and evidence_id must resolve to the same record;
+      2. that record must match the claimed edition and the claimed position;
+      3. after the write, the stored line must still BE that record.
     """
     if not (occurrence_id and evidence_id):
-        return {'ok': False, 'code': 'evidence_binding_required',
-                'error': '草稿必须绑定所选 BOM 行与证据身份，拒绝出单',
-                'draft_created': False, 'external_delivery': False}
+        return _refuse('evidence_binding_required',
+                       '草稿必须绑定所选 BOM 行与证据身份，拒绝出单')
 
-    # The part is decided by the CITED occurrence, not by the position string:
-    # the same manual reuses position 100 across assemblies, so checking stock
-    # for whatever part happens to sit at that position would approve a request
-    # for a different part than the one the engineer selected.
-    cited_part = _part_of(occurrence_id, document_version)
-    if not cited_part:
-        return {'ok': False, 'code': 'occurrence_not_found',
-                'error': '提交的 occurrence 在本次版次中不存在，拒绝出单',
-                'draft_created': False, 'external_delivery': False}
-    stock = check_mock_inventory(cited_part, quantity)
+    version = _version(document_version)
+
+    # --- 1. the two identifiers must name the SAME row ---------------------
+    by_occ = _record_by_occurrence(occurrence_id, version)
+    by_ev = _record_by_evidence(evidence_id, version)
+    if by_occ is None or by_ev is None:
+        return _refuse('citation_not_in_claimed_version',
+                       '提交的证据在声明的版次里不存在，拒绝出单',
+                       occurrence_id=occurrence_id, evidence_id=evidence_id,
+                       document_version_id=version)
+    if str(by_occ['occurrence_id']) != str(by_ev['occurrence_id']):
+        return _refuse('citation_identity_mismatch',
+                       'occurrence 与 evidence 指向不同的 BOM 行，拒绝出单',
+                       occurrence=by_occ['occurrence_id'],
+                       evidence_occurrence=by_ev['occurrence_id'],
+                       occurrence_part=by_occ['part_number'],
+                       evidence_part=by_ev['part_number'])
+    cited = by_occ
+
+    # --- 2. the row must be the claimed edition and position --------------
+    problems = []
+    if str(cited.get('document_version_id')) != str(version):
+        problems.append({'field': 'document_version_id',
+                         'expected': version,
+                         'found': cited.get('document_version_id')})
+    if position is not None and str(cited.get('bom_position')).strip() != str(position).strip():
+        problems.append({'field': 'bom_position', 'expected': position,
+                         'found': cited.get('bom_position')})
+    if configuration and str(cited.get('configuration_id') or '') != str(configuration):
+        problems.append({'field': 'configuration_id', 'expected': configuration,
+                         'found': cited.get('configuration_id')})
+    if problems:
+        return _refuse('citation_position_mismatch',
+                       '提交的位号/配置与证据所在行不一致，拒绝出单',
+                       problems=problems,
+                       cited={'part_number': cited['part_number'],
+                              'bom_position': cited['bom_position'],
+                              'assembly_number': cited['assembly_number']})
+
+    # --- 3. stock is checked for the CITED row's part ---------------------
+    stock = check_mock_inventory(cited['part_number'], quantity)
     if stock.get('status') != 'available':
-        return {'ok': False, 'code': 'mock_inventory_insufficient',
-                'error': '模拟库存不满足本次申请（%s），保持零草稿与零外部投递'
-                         % stock.get('status'),
-                'part_number': cited_part, 'inventory': stock,
-                'draft_created': False, 'external_delivery': False}
+        return _refuse('mock_inventory_insufficient',
+                       '模拟库存不满足本次申请（%s），保持零草稿与零外部投递'
+                       % stock.get('status'),
+                       part_number=cited['part_number'], inventory=stock)
 
-    from partresolver import cli as _cli
-    argv = ['request', '--store', store, '--text', text, '--position', str(position),
-            '--quantity', str(quantity), '--principal', principal_id,
-            '--confirmed-by', confirmed_by, '--version', document_version]
-    if configuration:
-        argv += ['--configuration', configuration]
-    # The CLI prints its JSON result to stdout. Under the MCP stdio transport
-    # stdout carries protocol frames ONLY, so the CLI's own output is captured
-    # here and returned as the tool payload instead of corrupting the stream.
-    buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):
-        rc = _cli.main(argv)
-    raw = buffer.getvalue().strip()
+    # --- write through the SAME accepted adapter the workbench uses --------
+    # adapters.run_request pins the graph to the submitted occurrence, refuses
+    # a row it cannot prove will be confirmed, and rolls the draft back when
+    # the stored line is not the submitted citation. Re-implementing that here
+    # is how the two paths drifted apart in the first place.
+    from workbench import adapters as _adapters
     try:
-        emitted = json.loads(raw) if raw else {}
-    except ValueError:
-        emitted = {'raw': raw[:2000]}
-    return {'ok': rc == 0, 'exit_code': rc, 'store': store,
-            'result': emitted, 'external_delivery': False}
+        result = _adapters.run_request(
+            store, text=text, thread='MCP', principal_id=principal_id,
+            confirmed_by=confirmed_by, configuration=configuration or cited.get('configuration_id'),
+            version=document_version, position=cited['bom_position'],
+            quantity=quantity, occurrence_id=occurrence_id,
+            evidence_id=evidence_id)
+    except _adapters.WorkbenchRefused as exc:
+        return _refuse(getattr(exc, 'code', 'refused'), str(exc),
+                       detail=dict(getattr(exc, 'detail', None) or {}))
+
+    # --- 4. the stored line must still be the cited row -------------------
+    written = _stored_line(store, (result.get('request') or {}).get('request_id'))
+    if written and (str(written.get('occurrence_id')) != str(occurrence_id)
+                    or str(written.get('evidence_id')) != str(evidence_id)):
+        _discard(store, (result.get('request') or {}).get('request_id'))
+        return _refuse('server_citation_diverged',
+                       '服务端写出的 BOM 行与提交的证据不一致，草稿已撤回',
+                       submitted_occurrence=occurrence_id,
+                       stored_occurrence=written.get('occurrence_id'),
+                       stored_evidence=written.get('evidence_id'))
+
+    return {'ok': bool(result.get('request')), 'store': store,
+            'cited': {'part_number': cited['part_number'],
+                      'bom_position': cited['bom_position'],
+                      'assembly_number': cited['assembly_number'],
+                      'bom_quantity': cited['quantity'],
+                      'occurrence_id': cited['occurrence_id'],
+                      'evidence_id': cited['evidence_id'],
+                      'pdf_page': cited['pdf_page']},
+            'result': result, 'external_delivery': False}
 
 
-def _part_of(occurrence_id, document_version):
-    """The part number behind an occurrence id, inside one edition."""
-    index = _retriever.get_index(_version(document_version))
-    for r in index.rows:
-        if str(r.get('occurrence_id')) == str(occurrence_id):
-            return r.get('part_number')
-    return None
+def _refuse(code, message, **extra):
+    """One refusal shape: a reason, zero draft, zero external delivery."""
+    payload = {'ok': False, 'code': code, 'error': message,
+               'draft_created': False, 'external_delivery': False}
+    payload.update(extra)
+    return payload
+
+
+def _record_by_occurrence(occurrence_id, version):
+    from partresolver import bom as _bom
+    return _bom.record_by_occurrence(occurrence_id, version)
+
+
+def _record_by_evidence(evidence_id, version):
+    from partresolver import bom as _bom
+    return _bom.record_by_evidence(evidence_id, version)
+
+
+def _stored_line(store, request_id):
+    """The first stored line of a draft, read back from the database."""
+    if not request_id:
+        return None
+    import sqlite3 as _sqlite3
+    try:
+        conn = _sqlite3.connect(store)
+        conn.row_factory = _sqlite3.Row
+        try:
+            row = conn.execute(
+                'SELECT occurrence_id, evidence_id, part_number, bom_position, '
+                'bom_quantity, request_quantity FROM part_request_line '
+                'WHERE request_id=? ORDER BY line_no LIMIT 1', (request_id,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
+def _discard(store, request_id):
+    """Roll back a draft whose stored line diverged from the citation."""
+    if not request_id:
+        return
+    import sqlite3 as _sqlite3
+    try:
+        conn = _sqlite3.connect(store)
+        try:
+            conn.execute('DELETE FROM part_request_line WHERE request_id=?', (request_id,))
+            conn.execute('DELETE FROM part_request WHERE request_id=?', (request_id,))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
 
 
 def read_draft(store, request_id=None):

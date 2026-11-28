@@ -29,6 +29,9 @@ W6_ROOT = os.path.join(PROJECT, 'experiments', 'w6_finalization')
 
 P01_TEXT = '进料机构更换垫圈 495765-0000 位号 100'
 
+# Distinct exit code: "I refused, and nothing was written."
+EXIT_STORE_EXISTS = 3
+
 
 class McpClient:
     """Minimal real MCP stdio client: one JSON-RPC message per line."""
@@ -96,11 +99,28 @@ def main(argv=None):
     parser.add_argument('--json', default=None, help='write the report here')
     args = parser.parse_args(argv)
 
-    store = args.store or os.path.join(
-        tempfile.mkdtemp(prefix='pr-stage3-'), 'stage3.sqlite')
-    os.makedirs(os.path.dirname(os.path.abspath(store)), exist_ok=True)
-    if os.path.exists(store):
-        os.remove(store)
+    # THE DEMO MUST NEVER OVERWRITE A STORE.
+    # The acceptance caught the previous version deleting whatever --store
+    # pointed at, BEFORE the MCP process even started: pointing the demo at a
+    # real business database destroyed it. An explicit --store that already
+    # exists is now refused outright, and the file is left byte-for-byte
+    # untouched. Only the default path is created fresh, in its own temporary
+    # directory.
+    if args.store:
+        store = os.path.abspath(args.store)
+        if os.path.exists(store):
+            sys.stderr.write(
+                'refusing to run: --store already exists and will not be '
+                'overwritten\n  path: %s\n  bytes: %d\n'
+                'Pass a NEW path, or move/delete the existing file yourself.\n'
+                % (store, os.path.getsize(store)))
+            return EXIT_STORE_EXISTS
+        parent = os.path.dirname(store)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+    else:
+        store = os.path.join(tempfile.mkdtemp(prefix='pr-stage3-'), 'stage3.sqlite')
+        os.makedirs(os.path.dirname(os.path.abspath(store)), exist_ok=True)
 
     python = sys.executable
     server = os.path.join(HERE, 'server.py')
@@ -192,15 +212,100 @@ def main(argv=None):
         'external_delivery': zero_draft.get('external_delivery'),
     })
 
+    # ---------------- 4. the central rework: evidence vs stored row ---------
+    # The acceptance found that a P01 request carrying F01 evidence was still
+    # drafted, and the store recorded P01. Both shapes are re-run here and must
+    # now return a reason with ZERO draft.
+    f01_ev = client.call('search_spare_parts', {'part_number': '2562330-0100',
+                                                'document_version': 'issue-B',
+                                                'limit': 3})
+    f01 = (f01_ev.get('candidates') or [{}])[0]
+    f01_eid = (f01.get('evidence') or {}).get('evidence_id')
+
+    # 4a: P01 occurrence + F01 evidence id (mixed identity)
+    mix = client.call('draft_part_request', {
+        'text': P01_TEXT, 'position': cand.get('bom_position'), 'quantity': 1,
+        'configuration': '630451-0200', 'document_version': 'issue-B',
+        'occurrence_id': cand.get('occurrence_id'), 'evidence_id': f01_eid})
+    # 4b: the complete F01 record submitted against a P01 request
+    swap = client.call('draft_part_request', {
+        'text': P01_TEXT, 'position': f01.get('bom_position'), 'quantity': 1,
+        'configuration': '630451-0200', 'document_version': 'issue-B',
+        'occurrence_id': f01.get('occurrence_id'), 'evidence_id': f01_eid})
+    # 4c: F01 occurrence but the P01 position (row vs position disagreement)
+    drift = client.call('draft_part_request', {
+        'text': P01_TEXT, 'position': cand.get('bom_position'), 'quantity': 1,
+        'document_version': 'issue-B',
+        'occurrence_id': f01.get('occurrence_id'), 'evidence_id': f01_eid})
+    report['steps'].append({
+        'step': '集中反例：证据与草稿必须同一条 BOM 行',
+        'p01_row': {'part': cand.get('part_number'),
+                    'position': cand.get('bom_position'),
+                    'occurrence': cand.get('occurrence_id'),
+                    'evidence': (cand.get('evidence') or {}).get('evidence_id')},
+        'f01_row': {'part': f01.get('part_number'),
+                    'position': f01.get('bom_position'),
+                    'occurrence': f01.get('occurrence_id'),
+                    'evidence': f01_eid},
+        'mixed_identity': {'refused': mix.get('code'), 'draft_created': mix.get('draft_created'),
+                           'external_delivery': mix.get('external_delivery')},
+        'swapped_record': {'refused': swap.get('code'), 'draft_created': swap.get('draft_created'),
+                           'external_delivery': swap.get('external_delivery')},
+        'row_position_drift': {'refused': drift.get('code'),
+                               'draft_created': drift.get('draft_created')},
+    })
+
     client.close()
 
-    # ---------------- 4. isolation readback ----------------
+    # ---------------- 5. isolation readback ----------------
     report['isolation'] = _readback(store)
+    report['checks'] = _checks(report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.json:
         with open(args.json, 'w', encoding='utf-8') as fh:
             json.dump(report, fh, ensure_ascii=False, indent=2)
     return 0
+
+
+def _checks(report):
+    """Assert the business promises instead of leaving them to the reader."""
+    steps = report['steps']
+    main = steps[0]
+    cx = steps[3]
+    iso = report['isolation']
+    line = (iso.get('lines') or [{}])[0]
+    cited = main.get('evidence') or {}
+    checks = {
+        # the confirmation, the stock check and the stored line are one row
+        'cited_evidence_matches_stored_line':
+            str(line.get('evidence_id')) == str(cited.get('evidence_id')),
+        'cited_occurrence_matches_stored_line':
+            str(line.get('occurrence_id')) == str(cited.get('occurrence_id')),
+        'stored_part_matches_cited_part':
+            str(line.get('part_number')) == str(main.get('part_number')),
+        'bom_quantity_and_request_quantity_kept_apart':
+            float(line.get('bom_quantity') or 0) == 4.0
+            and float(line.get('request_quantity') or 0) == 1.0,
+        # inventory is simulated and says so
+        'inventory_is_synthetic': (main.get('inventory') or {}).get('synthetic') is True,
+        # the draft stops at review and nothing left the machine
+        'draft_stops_at_pending_review': iso.get('request_statuses') == ['DRAFT'],
+        'zero_external_delivery': (iso.get('counts') or {}).get('outbox_event', 0) == 0
+            and (iso.get('counts') or {}).get('dispatch_receipt', 0) == 0
+            and (iso.get('counts') or {}).get('work_order', 0) == 0,
+        # every counter-example refused and wrote nothing
+        'ambiguous_query_zero_draft': steps[1].get('draft_created') is False,
+        'insufficient_stock_zero_draft': steps[2].get('draft_created') is False,
+        'mixed_identity_refused': bool(cx['mixed_identity']['refused'])
+            and cx['mixed_identity']['draft_created'] is False,
+        'swapped_record_refused': bool(cx['swapped_record']['refused'])
+            and cx['swapped_record']['draft_created'] is False,
+        'row_position_drift_refused': bool(cx['row_position_drift']['refused'])
+            and cx['row_position_drift']['draft_created'] is False,
+        # exactly ONE draft exists: only the main path may write
+        'exactly_one_draft': (iso.get('counts') or {}).get('part_request', 0) == 1,
+    }
+    return {'passed': all(checks.values()), 'checks': checks}
 
 
 def _readback(store):
