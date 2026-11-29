@@ -19,6 +19,7 @@ Nothing here writes. The SQLite handle is mode=ro&immutable=1.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -280,7 +281,6 @@ def _drawing_sheet_verdict(text, ref) -> dict:
     a decoy sheet can print "Drawing file: OTHER" and mention the target in prose.
     The reference must appear as the value of the "Drawing file" field itself.
     """
-    import re
     # the real field reads "Drawing file:  1349775-1_1_AE.hpgl", so the token is
     # followed by a dotted extension. Allow "." after, forbid more digits/letters.
     token = r"(?<![0-9A-Za-z_])" + re.escape(ref) + r"(?![w-]*[0-9A-Za-z])"
@@ -299,6 +299,105 @@ def _drawing_sheet_verdict(text, ref) -> dict:
     }
 
 
+def _sheets_are_duplicates(texts) -> bool:
+    """True when several candidate pages print the same sheet content.
+
+    Every candidate already prints the SAME reference in its Drawing-file
+    field, so several hits are expected to be repeat printings of one drawing
+    (issue-B pages 462/464 are pixel-identical except the printed page number
+    8-6 vs 8-8). Digit-stripped, whitespace-free text equality is the cheap
+    observable proxy: the printed page number is digits, the sheet content is
+    not. Any letter-level difference keeps the multiple-candidate case pending
+    for a human pick.
+    """
+    def norm(text):
+        return re.sub(r"\s+", "", re.sub(r"[0-9]", "", text))
+    normalized = [norm(t) for t in texts]
+    return len(normalized) > 1 and all(t == normalized[0] for t in normalized[1:])
+
+
+# A drawing reference token: <part>-<rev>_<sheet>_<size> (e.g. 207637-3_1_AA).
+# This is the same token the sheet header prints in its "Drawing file" field,
+# so header recovery and sheet matching agree on one shape.
+DRAWING_REF_RE = re.compile(r"(?<![\w-])(\d{4,7}-\d{1,2}_\d{1,2}_[A-Z0-9]{2,3})(?![\w])")
+
+
+def _recover_drawing_reference(bom_page_text, assembly_number):
+    """One drawing-reference token from the BOM page's Assembly Drawing block.
+
+    The block prints the ECM date, the assembly number and the drawing
+    reference on consecutive short lines. The reference token cannot be the
+    assembly number (different shape) and cannot be the ECM date (its hyphen
+    is spaced), so the regex picks exactly the drawing reference -- or
+    nothing, and the caller stays honest about not knowing.
+    """
+    lines = [line.strip() for line in bom_page_text.splitlines() if line.strip()]
+    for i, line in enumerate(lines):
+        if not re.match(r"(?i)assembly\s+drawing", line):
+            continue
+        for candidate in lines[i:i + 6]:
+            m = DRAWING_REF_RE.search(candidate)
+            if m and m.group(1) != assembly_number:
+                return m.group(1)
+        return None
+    return None
+
+
+def _locate_drawing_core(meta, doc, search_radius=4) -> dict:
+    """Shared drawing-page locator over an already-open, already-verified PDF.
+
+    One core, two callers: ``locate_drawing_page`` (verified file bytes) and
+    the workbench preview (verified byte snapshot). Keeping the rules in ONE
+    place is the point -- PR-DRAWING-LEADER-02 acceptance showed that two
+    copies of these rules drift apart.
+    """
+    assembly = str(meta[0].get("assembly_number") or "").strip().upper()
+    ref = meta[0].get("drawing_reference")
+    bom_page = meta[0]["pdf_page"]
+    ref_source = "bom_page_metadata"
+    if ref is None:
+        recovered = _recover_drawing_reference(doc[bom_page - 1].get_text(), assembly)
+        if recovered:
+            ref, ref_source = recovered, "bom_page_header_recovery"
+    if ref is None:
+        return {"assembly_number": assembly, "drawing_reference": None,
+                "drawing_reference_source": "absent",
+                "bom_pdf_page": bom_page, "drawing_pdf_page": None,
+                "candidates": [], "rejected": [], "disambiguation": None,
+                "found": False, "verification": "pending",
+                "reason": "the BOM page prints no drawing reference; cannot locate a drawing"}
+    candidates, rejected, page_texts = [], [], {}
+    lo = max(1, bom_page - search_radius)
+    hi = min(doc.page_count, bom_page + search_radius)
+    for number in range(lo, hi + 1):
+        text = doc[number - 1].get_text()
+        page_texts[number] = text
+        verdict = _drawing_sheet_verdict(text, ref)
+        if verdict["reference_in_drawing_field"] and not verdict["is_bom_page"]:
+            candidates.append(number)
+        elif ref in text and verdict["is_bom_page"]:
+            rejected.append({"pdf_page": number, "why": "bom_page_not_drawing"})
+    duplicate = (len(candidates) > 1
+                 and _sheets_are_duplicates([page_texts[n] for n in candidates]))
+    found = bool(candidates)
+    return {
+        "assembly_number": assembly,
+        "drawing_reference": ref,
+        "drawing_reference_source": ref_source,
+        "bom_pdf_page": bom_page,
+        "drawing_pdf_page": candidates[0] if found else None,
+        "candidates": candidates,
+        "rejected": rejected,
+        "disambiguation": ({"kind": "duplicate_sheets", "picked": "first",
+                            "candidates": candidates} if duplicate else None),
+        "found": found,
+        "verification": "verified" if found else "pending",
+        "reason": None if found else (
+            "no drawing sheet prints this reference" if not candidates
+            else "several different pages print this reference; needs human pick"),
+    }
+
+
 def locate_drawing_page(assembly_number, document_version=None, db_path=None,
                         search_radius=4, pdf_path=None) -> dict:
     """Find the drawing page AND prove which PDF bytes it came from.
@@ -309,6 +408,16 @@ def locate_drawing_page(assembly_number, document_version=None, db_path=None,
          similar number does not win
       3. zero matches or several matches return pending verification, never a
          page number
+
+    PR-DRAWING-FINDPAGE-FIX adds two observable repairs without loosening the
+    three rules above:
+      * when bom_page_v recorded no drawing reference (BOM sheets 7-35/7-37
+        print the Assembly Drawing block in a layout the ingest parser does
+        not cover), the reference is recovered from the SAME verified BOM page
+        header and flagged via ``drawing_reference_source``;
+      * several candidate pages converge to the first one ONLY when their
+        digit-stripped text is identical (repeat printings of one sheet, e.g.
+        8-6/8-8); otherwise they stay a human-pick pending.
     """
     version = resolve_version(document_version)
     pdf = Path(pdf_path) if pdf_path else config.W3_PDF_ISSUE_B
@@ -316,16 +425,12 @@ def locate_drawing_page(assembly_number, document_version=None, db_path=None,
     if not meta:
         return {"assembly_number": assembly_number, "found": False,
                 "reason": "assembly has no BOM page in this version"}
-    ref = meta[0]["drawing_reference"]
-    bom_page = meta[0]["pdf_page"]
 
     sources.require_path(pdf, "read_local", "drawing_page")
     identity = _pdf_identity(pdf)
     expected = version_sha(version, db_path)
     base = {
         "assembly_number": assembly_number,
-        "drawing_reference": ref,
-        "bom_pdf_page": bom_page,
         "pdf_path": str(pdf),
         "pdf_sha256": identity["sha256"],
         "expected_pdf_sha256": expected,
@@ -347,29 +452,9 @@ def locate_drawing_page(assembly_number, document_version=None, db_path=None,
         return dict(base, found=False, drawing_pdf_page=None, candidates=[],
                     verification="unverified", reason="PyMuPDF not available")
 
-    candidates = []
-    rejected = []
     with fitz.open(str(pdf)) as doc:
-        lo = max(1, bom_page - search_radius)
-        hi = min(doc.page_count, bom_page + search_radius)
-        for number in range(lo, hi + 1):
-            text = doc[number - 1].get_text()
-            verdict = _drawing_sheet_verdict(text, ref)
-            if verdict["reference_in_drawing_field"] and not verdict["is_bom_page"]:
-                candidates.append(number)
-            elif ref in text and verdict["is_bom_page"]:
-                rejected.append({"pdf_page": number, "why": "bom_page_not_drawing"})
-
-    found = len(candidates) == 1
-    return dict(base,
-                drawing_pdf_page=candidates[0] if found else None,
-                candidates=candidates,
-                rejected=rejected,
-                found=found,
-                verification="verified" if found else "pending",
-                reason=None if found else (
-                    "no drawing sheet prints this reference" if not candidates
-                    else "several pages print this reference; needs human pick"))
+        core = _locate_drawing_core(meta, doc, search_radius)
+    return dict(base, **core)
 
 
 def version_sha(document_version=None, db_path=None):

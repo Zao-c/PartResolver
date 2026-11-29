@@ -109,46 +109,26 @@ def _locate_in_snapshot(snapshot: bytes, assembly_number: str, version: str) -> 
 
     ``evidence.locate_drawing_page`` re-reads the PDF by path, which would be
     a second read of a file that may have changed since it was verified. This
-    helper applies the same three rules (whole-token reference match, BOM page
-    excluded, exactly one candidate) to the bytes already in hand.
+    helper feeds the SAME core (reference recovery, whole-token field match,
+    duplicate-sheet convergence) with the bytes already in hand -- one core,
+    two callers, no drift.
     """
     meta = evidence.bom_page_metadata(assembly_number, version)
     if not meta:
         return {"assembly_number": assembly_number, "found": False,
                 "reason": "assembly has no BOM page in this version"}
-    reference = meta[0]["drawing_reference"]
-    bom_page = meta[0]["pdf_page"]
-    base = {"assembly_number": assembly_number, "drawing_reference": reference,
-            "bom_pdf_page": bom_page}
 
     try:
         import fitz
     except ImportError:
-        return dict(base, found=False, drawing_pdf_page=None, candidates=[],
-                    verification="unverified", reason="PyMuPDF not available")
+        return {"assembly_number": assembly_number,
+                "drawing_reference": meta[0].get("drawing_reference"),
+                "bom_pdf_page": meta[0]["pdf_page"],
+                "found": False, "drawing_pdf_page": None, "candidates": [],
+                "verification": "unverified", "reason": "PyMuPDF not available"}
 
-    candidates, rejected = [], []
     with fitz.open(stream=snapshot, filetype="pdf") as doc:
-        lo = max(1, bom_page - 4)
-        hi = min(doc.page_count, bom_page + 4)
-        for number in range(lo, hi + 1):
-            text = doc[number - 1].get_text()
-            verdict = evidence._drawing_sheet_verdict(text, reference)
-            if verdict["reference_in_drawing_field"] and not verdict["is_bom_page"]:
-                candidates.append(number)
-            elif reference in text and verdict["is_bom_page"]:
-                rejected.append({"pdf_page": number, "why": "bom_page_not_drawing"})
-
-    found = len(candidates) == 1
-    return dict(base,
-                drawing_pdf_page=candidates[0] if found else None,
-                candidates=candidates,
-                rejected=rejected,
-                found=found,
-                verification="verified" if found else "pending",
-                reason=None if found else (
-                    "no drawing sheet prints this reference" if not candidates
-                    else "several pages print this reference; needs human pick"))
+        return evidence._locate_drawing_core(meta, doc)
 
 
 def _base(version: str) -> dict:
@@ -299,6 +279,17 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
                         reason="drawing page is outside the document")
         sheet = doc[page_number - 1]
         segments, arrows, _ = leader.extract(sheet)
+        if not segments and not arrows:
+            # PR-DRAWING-FINDPAGE-FIX: a sheet whose drawing content is a raster
+            # embedding (issue-B p400: 5229x3500 TIF, four vector paths, zero
+            # segments) used to fall out of trace() as a silent label_only. A
+            # caller cannot tell that apart from "the algorithm gave up", so the
+            # raster case now gets its own observable status.
+            return dict(base, page_rect=[round(v, 2) for v in sheet.rect],
+                        bbox=[round(v, 2) for v in box], style=style,
+                        status="page_fallback", trace_status="raster_page",
+                        reason="no_vector_content: the drawing sheet has no vector segments "
+                               "or arrows (raster-embedded sheet); tracing is not applicable")
         tracer = leader.Tracer(segments, arrows)
         result = tracer.trace(tuple(box), style)
         page_rect = [round(v, 2) for v in sheet.rect]
