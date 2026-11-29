@@ -258,16 +258,12 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
         return dict(base, status="page_fallback",
                     reason="drawing page verification is %s" % located.get("verification"))
 
-    case = _find_case(annotation, row, page_number)
-    if case is None:
-        return dict(base, status="page_fallback",
-                    reason="no reviewed position box for this occurrence")
-
-    style = case.get("style") or "bubble"
-    box = case.get("bbox")
-    if not box:
-        return dict(base, status="page_fallback", reason="reviewed box is empty")
-
+    # PR-MULTICANDIDATE-GUARD: the vector-content check runs BEFORE the
+    # reviewed-box lookup, so the DEFAULT entry reports WHY a sheet cannot be
+    # traced even when no reviewed case is bound yet. issue-B p400 embeds its
+    # drawing as a raster image (5229x3500 TIF, four vector paths, zero
+    # segments); before this ordering it surfaced as "no reviewed position
+    # box", which hid the real blocker.
     try:
         import fitz
     except ImportError:
@@ -279,20 +275,27 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
                         reason="drawing page is outside the document")
         sheet = doc[page_number - 1]
         segments, arrows, _ = leader.extract(sheet)
-        if not segments and not arrows:
-            # PR-DRAWING-FINDPAGE-FIX: a sheet whose drawing content is a raster
-            # embedding (issue-B p400: 5229x3500 TIF, four vector paths, zero
-            # segments) used to fall out of trace() as a silent label_only. A
-            # caller cannot tell that apart from "the algorithm gave up", so the
-            # raster case now gets its own observable status.
-            return dict(base, page_rect=[round(v, 2) for v in sheet.rect],
-                        bbox=[round(v, 2) for v in box], style=style,
-                        status="page_fallback", trace_status="raster_page",
-                        reason="no_vector_content: the drawing sheet has no vector segments "
-                               "or arrows (raster-embedded sheet); tracing is not applicable")
-        tracer = leader.Tracer(segments, arrows)
-        result = tracer.trace(tuple(box), style)
         page_rect = [round(v, 2) for v in sheet.rect]
+
+    if not segments and not arrows:
+        return dict(base, status="page_fallback", page_rect=page_rect,
+                    trace_status="raster_page",
+                    reason="no_vector_content: the drawing sheet has no vector segments "
+                           "or arrows (raster-embedded sheet); tracing is not applicable")
+
+    case = _find_case(annotation, row, page_number)
+    if case is None:
+        return dict(base, status="page_fallback", page_rect=page_rect,
+                    reason="no reviewed position box for this occurrence")
+
+    style = case.get("style") or "bubble"
+    box = case.get("bbox")
+    if not box:
+        return dict(base, status="page_fallback", page_rect=page_rect,
+                    reason="reviewed box is empty")
+
+    tracer = leader.Tracer(segments, arrows)
+    result = tracer.trace(tuple(box), style)
 
     base = dict(base, page_rect=page_rect, bbox=[round(v, 2) for v in box], style=style)
     if result["status"] != "matched":

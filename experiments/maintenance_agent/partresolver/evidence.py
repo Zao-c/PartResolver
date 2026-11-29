@@ -18,6 +18,7 @@ Nothing here writes. The SQLite handle is mode=ro&immutable=1.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -299,21 +300,50 @@ def _drawing_sheet_verdict(text, ref) -> dict:
     }
 
 
-def _sheets_are_duplicates(texts) -> bool:
-    """True when several candidate pages print the same sheet content.
+def _page_vector_digest(page) -> str:
+    """SHA-256 over one page's VECTOR line work; the text layer is excluded.
+
+    Duplicate printings of one sheet carry identical graphics (issue-B p462
+    and p464 digest to the same value). A different sheet that merely prints
+    the same header text does not. Coordinates are rounded to 0.01 pt so print
+    jitter cannot split equals; draw order and colours are part of the digest.
+    """
+    def part(value):
+        if hasattr(value, "x") and hasattr(value, "y"):
+            return "%.2f,%.2f" % (value.x, value.y)
+        if hasattr(value, "x0"):
+            return "%.2f,%.2f,%.2f,%.2f" % (value.x0, value.y0, value.x1, value.y1)
+        return str(value)
+    h = hashlib.sha256()
+    for drawing in page.get_drawings():
+        rect = drawing["rect"]
+        h.update(("%s|%.2f,%.2f,%.2f,%.2f|" % (drawing["type"], rect.x0, rect.y0,
+                                                rect.x1, rect.y1)).encode("utf-8"))
+        for item in drawing["items"]:
+            h.update((item[0] + ";" + ";".join(part(a) for a in item[1:]) + "|").encode("utf-8"))
+    return h.hexdigest()
+
+
+def _sheets_are_duplicates(texts, vector_digests) -> bool:
+    """True when several candidate pages print the SAME sheet, graphics included.
 
     Every candidate already prints the SAME reference in its Drawing-file
-    field, so several hits are expected to be repeat printings of one drawing
-    (issue-B pages 462/464 are pixel-identical except the printed page number
-    8-6 vs 8-8). Digit-stripped, whitespace-free text equality is the cheap
-    observable proxy: the printed page number is digits, the sheet content is
-    not. Any letter-level difference keeps the multiple-candidate case pending
-    for a human pick.
+    field, so several hits are expected to be repeat printings of one drawing.
+    Two guards must BOTH hold before the locator may converge them:
+      1. digit-stripped, whitespace-free text equality -- the printed page
+         number (8-6 vs 8-8) is digits, the sheet content is not;
+      2. identical vector line work (``_page_vector_digest``) -- a different
+         sheet that merely repeats the header text must NOT be confirmed as
+         the drawing page (PR-MULTICANDIDATE-GUARD: different-sheet
+         mis-confirmation guard).
+    Any difference keeps the multiple-candidate case pending for a human pick.
     """
     def norm(text):
         return re.sub(r"\s+", "", re.sub(r"[0-9]", "", text))
     normalized = [norm(t) for t in texts]
-    return len(normalized) > 1 and all(t == normalized[0] for t in normalized[1:])
+    text_equal = len(normalized) > 1 and all(t == normalized[0] for t in normalized[1:])
+    vector_equal = len(set(vector_digests)) == 1
+    return bool(text_equal and vector_equal)
 
 
 # A drawing reference token: <part>-<rev>_<sheet>_<size> (e.g. 207637-3_1_AA).
@@ -377,8 +407,18 @@ def _locate_drawing_core(meta, doc, search_radius=4) -> dict:
             candidates.append(number)
         elif ref in text and verdict["is_bom_page"]:
             rejected.append({"pdf_page": number, "why": "bom_page_not_drawing"})
-    duplicate = (len(candidates) > 1
-                 and _sheets_are_duplicates([page_texts[n] for n in candidates]))
+    multiple_kind = None
+    if len(candidates) > 1:
+        texts = [page_texts[n] for n in candidates]
+        digests = [_page_vector_digest(doc[n - 1]) for n in candidates]
+        if _sheets_are_duplicates(texts, digests):
+            multiple_kind = "duplicate_sheets"
+        elif len({re.sub(r"\s+", "", re.sub(r"[0-9]", "", t)) for t in texts}) == 1:
+            # PR-MULTICANDIDATE-GUARD: the headers repeat but the graphics
+            # differ -- DIFFERENT sheets that happen to print the same
+            # reference. Converging here could confirm the wrong page.
+            multiple_kind = "different_sheet_content"
+    duplicate = multiple_kind == "duplicate_sheets"
     found = bool(candidates)
     return {
         "assembly_number": assembly,
@@ -394,7 +434,9 @@ def _locate_drawing_core(meta, doc, search_radius=4) -> dict:
         "verification": "verified" if found else "pending",
         "reason": None if found else (
             "no drawing sheet prints this reference" if not candidates
-            else "several different pages print this reference; needs human pick"),
+            else ("several pages print this reference with DIFFERENT sheet content; "
+                  "needs human pick" if multiple_kind == "different_sheet_content"
+                  else "several different pages print this reference; needs human pick")),
     }
 
 
