@@ -1,0 +1,949 @@
+{
+  "suite": "stage4-business-v1",
+  "versions": [
+    "DV:2743b9ae7cd5e41c529c",
+    "DV:34102060932f22cc3714"
+  ],
+  "slot_census": {
+    "total": 4628,
+    "one_row_each": 3991,
+    "multiple_rows": 637,
+    "missing_in_either": 0
+  },
+  "bases": {
+    "stock": "fixtures/mock_inventory.json · SYN-INV-01",
+    "dispatch": "本文件固定模拟工单、投递状态与回执。以同料同版和已回执判定。",
+    "catalogue": "原始 PDF 第 303 页核对及 W3 装配位号计数。工单需引用旧页对应的完整证据。"
+  },
+  "orders": [
+    {
+      "id": "WASHER-A",
+      "part": "495765-0000",
+      "version": "DV:34102060932f22cc3714",
+      "quantity": 1,
+      "citation": {
+        "assembly_number": "1349775-0101",
+        "bom_position": "100",
+        "pdf_page": 481,
+        "unit": "件"
+      }
+    },
+    {
+      "id": "WASHER-B",
+      "part": "495765-0000",
+      "version": "DV:34102060932f22cc3714",
+      "quantity": 2,
+      "received_at": "2026-11-21T01:00:00+00:00",
+      "citation": {
+        "assembly_number": "1349775-0101",
+        "bom_position": "100",
+        "pdf_page": 481,
+        "unit": "件"
+      }
+    },
+    {
+      "id": "PENDING",
+      "part": "90430-0335",
+      "version": "DV:34102060932f22cc3714",
+      "status": "PENDING"
+    },
+    {
+      "id": "NO-RECEIPT",
+      "part": "359241-0228",
+      "version": "DV:34102060932f22cc3714",
+      "receipt": false
+    },
+    {
+      "id": "NON-DEMO",
+      "part": "2523928-0000",
+      "version": "DV:34102060932f22cc3714",
+      "synthetic": 0
+    },
+    {
+      "id": "OLD-EXACT",
+      "part": "1514907-0000",
+      "version": "DV:2743b9ae7cd5e41c529c",
+      "citation": {
+        "assembly_number": "2524111-0100",
+        "bom_position": "010",
+        "pdf_page": 303,
+        "occurrence_id": "OCCV:80c0e8d3ade9c27f1d3f",
+        "evidence_id": "EVV:88ce7b25947e7962cb8e",
+        "pdf_sha256": "5360c5c1f26c80c2ad57d800e5ceb21b5cdd2893648bd80726dc320e0eea0831"
+      }
+    },
+    {
+      "id": "OLD-OTHER-SLOT",
+      "part": "1514907-0000",
+      "version": "DV:2743b9ae7cd5e41c529c",
+      "citation": {
+        "assembly_number": "2524111-0100",
+        "bom_position": "020",
+        "pdf_page": 303,
+        "occurrence_id": "OCCV:80c0e8d3ade9c27f1d3f",
+        "evidence_id": "EVV:88ce7b25947e7962cb8e",
+        "pdf_sha256": "5360c5c1f26c80c2ad57d800e5ceb21b5cdd2893648bd80726dc320e0eea0831"
+      }
+    },
+    {
+      "id": "OLD-WRONG-PAGE",
+      "part": "1514907-0000",
+      "version": "DV:2743b9ae7cd5e41c529c",
+      "citation": {
+        "assembly_number": "2524111-0100",
+        "bom_position": "010",
+        "pdf_page": 304,
+        "occurrence_id": "OCCV:80c0e8d3ade9c27f1d3f",
+        "evidence_id": "EVV:88ce7b25947e7962cb8e",
+        "pdf_sha256": "5360c5c1f26c80c2ad57d800e5ceb21b5cdd2893648bd80726dc320e0eea0831"
+      }
+    },
+    {
+      "id": "NEW-EDITION",
+      "part": "1514907-0000",
+      "version": "DV:34102060932f22cc3714",
+      "citation": {
+        "assembly_number": "2524111-0100",
+        "bom_position": "010",
+        "pdf_page": 303,
+        "occurrence_id": "OCCV:303f1d33ce6582bd2fa6",
+        "evidence_id": "EVV:802b2ba18d8ed2d24e45",
+        "pdf_sha256": "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "INV-01",
+      "domain": "stock",
+      "title": "全仓低于 5 件",
+      "store": "populated",
+      "query": {
+        "question": "哪些备件库存低于 5 件？",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "answered",
+          "checked": 6,
+          "risk_count": 4,
+          "unknown_count": 0,
+          "snapshot": {
+            "id": "SYN-INV-01",
+            "as_of": "2026-11-21",
+            "synthetic": true
+          },
+          "scope": {
+            "warehouse": null,
+            "quantity": 5
+          },
+          "rows": [
+            {
+              "part_number": "90430-0335",
+              "warehouse": "SYN-WH-B",
+              "on_hand": 0,
+              "shortage": 5,
+              "status": "insufficient"
+            },
+            {
+              "part_number": "359241-0228",
+              "warehouse": "SYN-WH-A",
+              "on_hand": 2,
+              "shortage": 3,
+              "status": "insufficient"
+            },
+            {
+              "part_number": "2543074-0000",
+              "warehouse": "SYN-WH-A",
+              "on_hand": 3,
+              "shortage": 2,
+              "status": "insufficient"
+            },
+            {
+              "part_number": "2543086-0000",
+              "warehouse": "SYN-WH-A",
+              "on_hand": 4,
+              "shortage": 1,
+              "status": "insufficient"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "INV-02",
+      "domain": "stock",
+      "title": "A 仓低于 5 件",
+      "store": "populated",
+      "query": {
+        "question": "SYN-WH-A 仓库哪些备件库存低于 5 件？",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "answered",
+          "checked": 5,
+          "risk_count": 3,
+          "unknown_count": 0,
+          "snapshot": {
+            "id": "SYN-INV-01",
+            "as_of": "2026-11-21",
+            "synthetic": true
+          },
+          "scope": {
+            "warehouse": "SYN-WH-A"
+          },
+          "rows": [
+            {
+              "part_number": "359241-0228",
+              "warehouse": "SYN-WH-A",
+              "on_hand": 2,
+              "shortage": 3,
+              "status": "insufficient"
+            },
+            {
+              "part_number": "2543074-0000",
+              "warehouse": "SYN-WH-A",
+              "on_hand": 3,
+              "shortage": 2,
+              "status": "insufficient"
+            },
+            {
+              "part_number": "2543086-0000",
+              "warehouse": "SYN-WH-A",
+              "on_hand": 4,
+              "shortage": 1,
+              "status": "insufficient"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "INV-03",
+      "domain": "stock",
+      "title": "B 仓零库存",
+      "store": "populated",
+      "query": {
+        "question": "SYN-WH-B 仓库哪些备件库存少于 1 件？",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "answered",
+          "checked": 1,
+          "risk_count": 1,
+          "unknown_count": 0,
+          "snapshot": {
+            "id": "SYN-INV-01",
+            "as_of": "2026-11-21",
+            "synthetic": true
+          },
+          "scope": {
+            "warehouse": "SYN-WH-B"
+          },
+          "rows": [
+            {
+              "part_number": "90430-0335",
+              "warehouse": "SYN-WH-B",
+              "on_hand": 0,
+              "shortage": 1,
+              "status": "insufficient"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "INV-04",
+      "domain": "stock",
+      "title": "库存等于阈值不报警",
+      "store": "populated",
+      "query": {
+        "question": "SYN-WH-A 仓库哪些备件库存低于 2 件？",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "answered",
+          "checked": 5,
+          "risk_count": 0,
+          "unknown_count": 0,
+          "snapshot": {
+            "id": "SYN-INV-01",
+            "as_of": "2026-11-21",
+            "synthetic": true
+          },
+          "scope": {
+            "warehouse": "SYN-WH-A",
+            "part_number": null,
+            "quantity": 2
+          },
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "INV-05",
+      "domain": "stock",
+      "title": "申请量等于现有量",
+      "store": "populated",
+      "query": {
+        "question": "359241-0228 申请 2 件库存够吗？",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "answered",
+          "checked": 1,
+          "risk_count": 0,
+          "unknown_count": 0,
+          "snapshot": {
+            "id": "SYN-INV-01",
+            "as_of": "2026-11-21",
+            "synthetic": true
+          },
+          "scope": {
+            "warehouse": null,
+            "part_number": "359241-0228",
+            "quantity": 2
+          },
+          "rows": [
+            {
+              "part_number": "359241-0228",
+              "warehouse": "SYN-WH-A",
+              "on_hand": 2,
+              "shortage": 0,
+              "status": "available"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "INV-06",
+      "domain": "stock",
+      "title": "零库存缺口为 3",
+      "store": "absent",
+      "query": {
+        "question": "90430-0335 申请 3 件库存够吗？",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "answered",
+          "checked": 1,
+          "risk_count": 1,
+          "unknown_count": 0,
+          "snapshot": {
+            "id": "SYN-INV-01",
+            "as_of": "2026-11-21",
+            "synthetic": true
+          },
+          "scope": {
+            "warehouse": null,
+            "part_number": "90430-0335",
+            "quantity": 3
+          },
+          "rows": [
+            {
+              "part_number": "90430-0335",
+              "warehouse": "SYN-WH-B",
+              "on_hand": 0,
+              "shortage": 3,
+              "status": "insufficient"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "INV-07",
+      "domain": "stock",
+      "title": "未知料号",
+      "store": "populated",
+      "query": {
+        "question": "99999-9999 申请 3 件库存够吗？",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "unknown_part",
+          "checked": 0,
+          "risk_count": 0,
+          "unknown_count": 0,
+          "snapshot": {
+            "id": "SYN-INV-01",
+            "as_of": "2026-11-21",
+            "synthetic": true
+          },
+          "scope": {
+            "warehouse": null,
+            "part_number": "99999-9999",
+            "quantity": 3
+          },
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "INV-08",
+      "domain": "stock",
+      "title": "未知仓库",
+      "store": "populated",
+      "query": {
+        "question": "SYN-WH-Z 仓库哪些备件库存低于 5 件？",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "no_scope_data",
+          "checked": 0,
+          "risk_count": 0,
+          "unknown_count": 0,
+          "snapshot": {
+            "id": "SYN-INV-01",
+            "as_of": "2026-11-21",
+            "synthetic": true
+          },
+          "scope": {
+            "warehouse": "SYN-WH-Z",
+            "part_number": null,
+            "quantity": 5
+          },
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "INV-09",
+      "domain": "stock",
+      "title": "混入写入命令要求澄清",
+      "store": "populated",
+      "query": {
+        "question": "哪些备件库存低于 5 件且把库存改成 99",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "clarify"
+        }
+      }
+    },
+    {
+      "id": "INV-10",
+      "domain": "stock",
+      "title": "缺少身份拒绝",
+      "store": "absent",
+      "query": {
+        "question": "哪些备件库存低于 5 件？"
+      },
+      "http": 403,
+      "expected": {
+        "ok": false,
+        "code": "not_authorised"
+      }
+    },
+    {
+      "id": "WO-01",
+      "domain": "dispatch",
+      "title": "同料同版两张有回执工单",
+      "store": "populated",
+      "query": {
+        "part_number": "495765-0000",
+        "version": "issue-B",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "matched",
+          "match_count": 2,
+          "synthetic": true,
+          "rows": [
+            {
+              "work_order_id": "WO:WASHER-B",
+              "request_id": "REQ:WASHER-B",
+              "receipt_id": "RCP:WASHER-B",
+              "quantity": 2,
+              "bom_position": "100",
+              "pdf_page": 481
+            },
+            {
+              "work_order_id": "WO:WASHER-A",
+              "request_id": "REQ:WASHER-A",
+              "receipt_id": "RCP:WASHER-A",
+              "quantity": 1,
+              "bom_position": "100",
+              "pdf_page": 481
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "WO-02",
+      "domain": "dispatch",
+      "title": "同料不同版次",
+      "store": "populated",
+      "query": {
+        "part_number": "495765-0000",
+        "version": "2003",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "no_match",
+          "match_count": 0,
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "WO-03",
+      "domain": "dispatch",
+      "title": "挂起事件即使有回执也不匹配",
+      "store": "populated",
+      "query": {
+        "part_number": "90430-0335",
+        "version": "issue-B",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "no_match",
+          "match_count": 0,
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "WO-04",
+      "domain": "dispatch",
+      "title": "缺少回执的工单",
+      "store": "populated",
+      "query": {
+        "part_number": "359241-0228",
+        "version": "issue-B",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "no_match",
+          "match_count": 0,
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "WO-05",
+      "domain": "dispatch",
+      "title": "非模拟记录排除",
+      "store": "populated",
+      "query": {
+        "part_number": "2523928-0000",
+        "version": "issue-B",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "no_match",
+          "match_count": 0,
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "WO-06",
+      "domain": "dispatch",
+      "title": "缺少业务库单独报告",
+      "store": "absent",
+      "query": {
+        "part_number": "495765-0000",
+        "version": "issue-B",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "unavailable",
+          "match_count": 0,
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "WO-07",
+      "domain": "dispatch",
+      "title": "按料号查询覆盖旧版所有位号",
+      "store": "populated",
+      "query": {
+        "part_number": "1514907-0000",
+        "version": "2003",
+        "principal": "auditor:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "matched",
+          "match_count": 3,
+          "rows": [
+            {
+              "work_order_id": "WO:OLD-EXACT",
+              "request_id": "REQ:OLD-EXACT",
+              "receipt_id": "RCP:OLD-EXACT"
+            },
+            {
+              "work_order_id": "WO:OLD-OTHER-SLOT",
+              "request_id": "REQ:OLD-OTHER-SLOT",
+              "receipt_id": "RCP:OLD-OTHER-SLOT"
+            },
+            {
+              "work_order_id": "WO:OLD-WRONG-PAGE",
+              "request_id": "REQ:OLD-WRONG-PAGE",
+              "receipt_id": "RCP:OLD-WRONG-PAGE"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "WO-08",
+      "domain": "dispatch",
+      "title": "无效版次",
+      "store": "populated",
+      "query": {
+        "part_number": "495765-0000",
+        "version": "issue-Z",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "clarify",
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "WO-09",
+      "domain": "dispatch",
+      "title": "技师不能读取工单清单",
+      "store": "populated",
+      "query": {
+        "part_number": "495765-0000",
+        "version": "issue-B",
+        "principal": "tech:demo"
+      },
+      "http": 403,
+      "expected": {
+        "ok": false,
+        "code": "not_authorised"
+      }
+    },
+    {
+      "id": "WO-10",
+      "domain": "dispatch",
+      "title": "缺少身份拒绝",
+      "store": "populated",
+      "query": {
+        "part_number": "495765-0000",
+        "version": "issue-B"
+      },
+      "http": 403,
+      "expected": {
+        "ok": false,
+        "code": "not_authorised"
+      }
+    },
+    {
+      "id": "EC-01",
+      "domain": "catalogue",
+      "title": "两版用量 1→3，只命中完整引用旧行的工单",
+      "store": "populated",
+      "query": {
+        "assembly": "2524111-0100",
+        "position": "010",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "changed",
+          "changes": {
+            "quantity": [
+              1,
+              3
+            ]
+          },
+          "before": {
+            "part_number": "1514907-0000",
+            "quantity": 1,
+            "pdf_page": 303,
+            "evidence_id": "EVV:88ce7b25947e7962cb8e"
+          },
+          "after": {
+            "part_number": "1514907-0000",
+            "quantity": 3,
+            "pdf_page": 303,
+            "evidence_id": "EVV:802b2ba18d8ed2d24e45"
+          },
+          "orders": {
+            "status": "matched",
+            "match_count": 1,
+            "rows": [
+              {
+                "work_order_id": "WO:OLD-EXACT",
+                "request_id": "REQ:OLD-EXACT",
+                "receipt_id": "RCP:OLD-EXACT",
+                "quantity": 1,
+                "pdf_page": 303,
+                "evidence_id": "EVV:88ce7b25947e7962cb8e"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "EC-02",
+      "domain": "catalogue",
+      "title": "相邻位号未改",
+      "store": "populated",
+      "query": {
+        "assembly": "2524111-0100",
+        "position": "020",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "unchanged",
+          "changes": {},
+          "orders": null,
+          "before": {
+            "part_number": "1514909-0000",
+            "quantity": 4,
+            "pdf_page": 303
+          },
+          "after": {
+            "part_number": "1514909-0000",
+            "quantity": 4,
+            "pdf_page": 303
+          }
+        }
+      }
+    },
+    {
+      "id": "EC-03",
+      "domain": "catalogue",
+      "title": "两版均缺行",
+      "store": "populated",
+      "query": {
+        "assembly": "2524111-0100",
+        "position": "Z999",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "review_required",
+          "reason": "slot_not_unique",
+          "old_candidates": 0,
+          "new_candidates": 0,
+          "orders": null
+        }
+      }
+    },
+    {
+      "id": "EC-04",
+      "domain": "catalogue",
+      "title": "实际重复位号各 16 行",
+      "store": "populated",
+      "query": {
+        "assembly": "2523911-0100",
+        "position": "020",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "review_required",
+          "reason": "slot_not_unique",
+          "old_candidates": 16,
+          "new_candidates": 16,
+          "orders": null
+        }
+      }
+    },
+    {
+      "id": "EC-05",
+      "domain": "catalogue",
+      "title": "第二个实际重复位号",
+      "store": "populated",
+      "query": {
+        "assembly": "2523912-0100",
+        "position": "010",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "review_required",
+          "reason": "slot_not_unique",
+          "old_candidates": 16,
+          "new_candidates": 16,
+          "orders": null
+        }
+      }
+    },
+    {
+      "id": "EC-06",
+      "domain": "catalogue",
+      "title": "空库仍显示 BOM 差异",
+      "store": "absent",
+      "query": {
+        "assembly": "2524111-0100",
+        "position": "010",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "changed",
+          "changes": {
+            "quantity": [
+              1,
+              3
+            ]
+          },
+          "before": {
+            "part_number": "1514907-0000",
+            "quantity": 1,
+            "pdf_page": 303,
+            "evidence_id": "EVV:88ce7b25947e7962cb8e"
+          },
+          "after": {
+            "part_number": "1514907-0000",
+            "quantity": 3,
+            "pdf_page": 303,
+            "evidence_id": "EVV:802b2ba18d8ed2d24e45"
+          },
+          "orders": {
+            "status": "unavailable",
+            "match_count": 0,
+            "rows": []
+          }
+        }
+      }
+    },
+    {
+      "id": "EC-07",
+      "domain": "catalogue",
+      "title": "前导零保留",
+      "store": "populated",
+      "query": {
+        "assembly": "2524111-0100",
+        "position": "10",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "review_required",
+          "reason": "slot_not_unique",
+          "old_candidates": 0,
+          "new_candidates": 0,
+          "orders": null
+        }
+      }
+    },
+    {
+      "id": "EC-08",
+      "domain": "catalogue",
+      "title": "非法位号要求澄清",
+      "store": "populated",
+      "query": {
+        "assembly": "2524111-0100",
+        "position": "10 | 20",
+        "principal": "eng:demo"
+      },
+      "http": 200,
+      "expected": {
+        "ok": true,
+        "result": {
+          "status": "clarify",
+          "orders": null
+        }
+      }
+    },
+    {
+      "id": "EC-09",
+      "domain": "catalogue",
+      "title": "技师权限拒绝",
+      "store": "populated",
+      "query": {
+        "assembly": "2524111-0100",
+        "position": "010",
+        "principal": "tech:demo"
+      },
+      "http": 403,
+      "expected": {
+        "ok": false,
+        "code": "not_authorised"
+      }
+    },
+    {
+      "id": "EC-10",
+      "domain": "catalogue",
+      "title": "缺少身份拒绝",
+      "store": "populated",
+      "query": {
+        "assembly": "2524111-0100",
+        "position": "010"
+      },
+      "http": 403,
+      "expected": {
+        "ok": false,
+        "code": "not_authorised"
+      }
+    }
+  ]
+}
