@@ -38,5 +38,10 @@
   .impact-fields label{margin:0}
   .impact-fields input,.impact-fields select{display:block;width:100%;margin-top:7px}
   .cell-detail{display:block;color:var(--muted);font-size:13px;margin-top:3px}
+  .examples button[aria-pressed="true"]{color:#10213a;background:#a7d0ff}
+  .edition-compare:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:16px}
+  .edition-compare>div{background:#101723;border:1px solid var(--line);border-radius:8px;padding:14px}
+  .edition-compare h3{margin:0 0 5px;color:var(--accent);font-size:14px}
+  .edition-compare .meta{margin-top:4px;font-size:13px;overflow-wrap:anywhere}
   @media(max-width:620px){nav,main{width:calc(100% - 28px)}nav{gap:10px;flex-wrap:wrap;padding:10px 0}main{padding-top:24px}form,.results{padding:16px}}
   @media(max-width:460px){.impact-fields{grid-template-columns:1fr}}

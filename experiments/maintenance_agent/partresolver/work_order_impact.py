@@ -20,12 +20,16 @@ LEFT JOIN part_request_line l ON l.request_id = w.request_id AND l.line_no = 1
     AND l.part_number = w.part_number AND l.document_version_id = w.document_version_id
 WHERE w.part_number = :part AND w.document_version_id = :version AND e.status = :delivered
     AND w.synthetic = 1 AND r.synthetic = 1
+    AND (:citation_required = 0 OR (
+        l.occurrence_id = :occurrence AND l.evidence_id = :evidence
+        AND l.assembly_number = :assembly AND l.bom_position = :position
+        AND l.pdf_page = :page AND l.pdf_sha256 = :pdf_sha256))
 ORDER BY r.received_at DESC, w.work_order_id
 LIMIT :limit
 """
 
 
-def find(store_path, part_number, document_version):
+def find(store_path, part_number, document_version, *, citation=None):
     """Use the source version recorded at delivery and the receipt as impact evidence."""
     part_number = str(part_number or "").strip()
     document_version = str(document_version or "").strip()
@@ -41,6 +45,8 @@ def find(store_path, part_number, document_version):
         "source": "local_simulated_dispatch", "synthetic": True,
         "match_count": 0, "rows": [],
     }
+    citation_required = citation is not None
+    citation = citation or {}
     try:
         with closing(case.open_store_readonly(store_path)) as conn:
             conn.execute("BEGIN")
@@ -50,7 +56,14 @@ def find(store_path, part_number, document_version):
                 return dict(result, status="unavailable")
             rows = [dict(row) for row in conn.execute(
                 IMPACT_SQL, {"part": part_number, "version": version_id,
-                             "delivered": dispatch.DELIVERED, "limit": LIMIT})]
+                             "delivered": dispatch.DELIVERED, "limit": LIMIT,
+                             "citation_required": citation_required,
+                             "occurrence": citation.get("occurrence_id"),
+                             "evidence": citation.get("evidence_id"),
+                             "assembly": citation.get("assembly_number"),
+                             "position": citation.get("bom_position"),
+                             "page": citation.get("pdf_page"),
+                             "pdf_sha256": citation.get("pdf_sha256")})]
     except FileNotFoundError:
         return dict(result, status="unavailable")
 

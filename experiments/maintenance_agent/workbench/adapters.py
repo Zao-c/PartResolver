@@ -39,7 +39,7 @@ from partresolver import approval as approval_mod  # noqa: E402
 from partresolver import leader_preview as leader_preview_mod  # noqa: E402
 from partresolver import dispatch as dispatch_mod  # noqa: E402
 from partresolver import request as request_mod  # noqa: E402
-from partresolver import work_order_impact  # noqa: E402
+from partresolver import engineering_change, work_order_impact  # noqa: E402
 from runtime import graph as rgraph  # noqa: E402
 
 
@@ -128,11 +128,23 @@ def ask_inventory_risk(question, principal_id="tech:demo"):
         raise WorkbenchRefused("not_authorised", "模拟库存快照未授权读取") from exc
 
 
-def find_work_order_impact(store_path, part_number, version, principal_id):
+def _require_work_order_reader(principal_id):
     permissions = policy.resolve_principal(principal_id)["permissions"]
     if "request:submit" not in permissions:
         require_permission(principal_id, "case:read")
+
+
+def find_work_order_impact(store_path, part_number, version, principal_id):
+    _require_work_order_reader(principal_id)
     return work_order_impact.find(store_path, part_number, version)
+
+
+def compare_engineering_change(store_path, assembly, position, principal_id):
+    _require_work_order_reader(principal_id)
+    try:
+        return engineering_change.compare(store_path, assembly, position)
+    except sources.SourceNotAuthorized as exc:
+        raise WorkbenchRefused("not_authorised", "BOM 版次来源未授权读取") from exc
 
 
 def list_assets(store_path=None, principal_id="tech:demo"):

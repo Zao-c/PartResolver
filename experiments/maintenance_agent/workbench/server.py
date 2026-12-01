@@ -220,6 +220,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "result": adapters.find_work_order_impact(
                 store, query.get("part_number"), query.get("version"), query.get("principal"))})
 
+        if path == "/api/engineering-change":
+            return self._send(200, {"ok": True, "result": adapters.compare_engineering_change(
+                store, query.get("assembly"), query.get("position"), query.get("principal"))})
+
         if path == "/api/asset":
             return self._send(200, {"ok": True, "result": adapters.resolve_asset(
                 store, query.get("asset_id", ""), query.get("text", ""),
