@@ -212,6 +212,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/assets":
             return self._send(200, {"ok": True, "result": adapters.list_assets(store, principal)})
 
+        if path == "/api/inventory-risk":
+            return self._send(200, {"ok": True, "result": adapters.ask_inventory_risk(
+                query.get("question", ""), query.get("principal"))})
+
         if path == "/api/asset":
             return self._send(200, {"ok": True, "result": adapters.resolve_asset(
                 store, query.get("asset_id", ""), query.get("text", ""),

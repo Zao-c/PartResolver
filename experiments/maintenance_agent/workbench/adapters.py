@@ -33,7 +33,7 @@ APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from partresolver import asset_context, bom, case, config, evidence, policy, replay, retrieve, sources  # noqa: E402
+from partresolver import asset_context, bom, case, config, evidence, inventory_risk, policy, replay, retrieve, sources  # noqa: E402
 from . import drawing_hotspots
 from partresolver import approval as approval_mod  # noqa: E402
 from partresolver import leader_preview as leader_preview_mod  # noqa: E402
@@ -107,17 +107,29 @@ DELIVERY_TABLES = ("outbox_event", "work_order", "dispatch_receipt", "submission
 
 
 # ------------------------------------------------------------- search / browse
-def list_assets(store_path=None, principal_id="tech:demo"):
-    """Read-only list of synthetic demo assets and their retrofit histories."""
+def _require_case_reader(principal_id, subject):
     resolved_p = policy.resolve_principal(principal_id)
     perms = set(resolved_p.get("permissions") or [])
     if not ({"case:observe", "case:read"} & perms):
         raise WorkbenchRefused(
             "not_authorised",
-            "主体 %r 没有读取资产清单权限，服务端拒绝" % principal_id,
+            "主体 %r 没有读取%s权限，服务端拒绝" % (principal_id, subject),
             principal=principal_id,
             needed="case:observe|case:read",
         )
+
+
+def ask_inventory_risk(question, principal_id="tech:demo"):
+    _require_case_reader(principal_id, "库存问数")
+    try:
+        return inventory_risk.answer(question)
+    except sources.SourceNotAuthorized as exc:
+        raise WorkbenchRefused("not_authorised", "模拟库存快照未授权读取") from exc
+
+
+def list_assets(store_path=None, principal_id="tech:demo"):
+    """Read-only list of synthetic demo assets and their retrofit histories."""
+    _require_case_reader(principal_id, "资产清单")
     path = Path(store_path) if store_path else None
     if path and path.is_file():
         with closing(open_store_readonly(path)) as conn:
