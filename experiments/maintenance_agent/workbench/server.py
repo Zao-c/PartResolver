@@ -216,6 +216,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "result": adapters.ask_inventory_risk(
                 query.get("question", ""), query.get("principal"))})
 
+        if path == "/api/work-order-impact":
+            return self._send(200, {"ok": True, "result": adapters.find_work_order_impact(
+                store, query.get("part_number"), query.get("version"), query.get("principal"))})
+
         if path == "/api/asset":
             return self._send(200, {"ok": True, "result": adapters.resolve_asset(
                 store, query.get("asset_id", ""), query.get("text", ""),

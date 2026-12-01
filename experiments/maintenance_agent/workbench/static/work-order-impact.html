@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工单影响查询 · PartResolver</title>
+<link rel="stylesheet" href="/analytics.css">
+</head>
+<body>
+<header><nav>
+  <strong>PartResolver</strong>
+  <span id="identity"></span>
+  <a href="/">返回备件工作台</a>
+</nav></header>
+<main>
+  <h1>工单影响查询</h1>
+  <p class="intro">按原料号和原版次找到已确认送达、可能需要复核的模拟工单。</p>
+  <form id="find">
+    <div class="impact-fields">
+      <label for="part">原料号
+        <input id="part" name="part_number" placeholder="例如 495765-0000" maxlength="12" required>
+      </label>
+      <label for="version">原版次
+        <select id="version" name="version">
+          <option value="issue-B">issue-B</option>
+          <option value="2003">2003（历史）</option>
+        </select>
+      </label>
+      <button type="submit">查受影响工单</button>
+    </div>
+    <div class="examples"><button type="button" id="example">试查 495765-0000 · issue-B</button></div>
+  </form>
+  <section class="results" aria-labelledby="result-title" aria-live="polite">
+    <div class="result-heading">
+      <h2 id="result-title">工单与查证依据</h2>
+      <span class="meta">本地模拟投递记录</span>
+    </div>
+    <p id="summary" class="summary">输入料号和版次后查询</p>
+    <p id="detail"></p>
+    <div id="table-wrap" class="table-wrap" hidden>
+      <table>
+        <thead><tr><th>工单与申请</th><th>工单数量</th><th>交付回执</th><th>BOM 来源</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const principal = new URLSearchParams(location.search).get("principal") ?? "eng:demo";
+const roles = {"eng:demo":"工程师", "tech:demo":"技师", "auditor:demo":"审计员"};
+$("identity").textContent = "演示身份 · " + (roles[principal] || "未知");
+let latestRequest = 0;
+
+$("example").onclick = () => {
+  $("part").value = "495765-0000";
+  $("version").value = "issue-B";
+  $("find").requestSubmit();
+};
+
+function writeCell(row, primary, secondary) {
+  const cell = row.insertCell();
+  cell.textContent = primary;
+  if (secondary) {
+    const line = document.createElement("span");
+    line.className = "cell-detail";
+    line.textContent = secondary;
+    cell.append(line);
+  }
+}
+
+$("find").onsubmit = async event => {
+  event.preventDefault();
+  const request = ++latestRequest;
+  const query = new URLSearchParams(new FormData($("find")));
+  query.set("principal", principal);
+  $("summary").textContent = "正在查找工单…";
+  $("detail").textContent = "";
+  $("rows").replaceChildren();
+  $("table-wrap").hidden = true;
+  try {
+    const response = await fetch("/api/work-order-impact?" + query);
+    const body = await response.json();
+    if (request !== latestRequest) return;
+    if (!response.ok || !body.ok) {
+      $("summary").textContent = response.status === 403 ? "当前身份无权查询工单影响" : "查询失败";
+      return;
+    }
+    const result = body.result;
+    if (result.status === "clarify") {
+      $("summary").textContent = "请输入完整料号，并选择原版次";
+      return;
+    }
+    $("detail").textContent = result.part_number + " · " + query.get("version")
+      + " · 仅统计已确认送达的工单";
+    if (result.status === "unavailable") {
+      $("summary").textContent = "本地业务库还没有可查询的工单数据";
+      $("detail").textContent = "可先在备件工作台走完申请、审批与模拟提报。";
+      return;
+    }
+    if (result.status === "no_match") {
+      $("summary").textContent = "该料号和版次未查到已送达工单";
+      return;
+    }
+    $("summary").textContent = `找到 ${result.match_count} 张需要复核的工单`;
+    if (result.match_count > result.rows.length) {
+      $("detail").textContent += ` · 显示最近 ${result.rows.length} 张`;
+    }
+    for (const item of result.rows) {
+      const row = $("rows").insertRow();
+      const location = [
+        item.assembly_number && "装配 " + item.assembly_number,
+        item.bom_position && "位号 " + item.bom_position,
+        item.pdf_page && "PDF 第 " + item.pdf_page + " 页",
+      ].filter(Boolean).join(" · ");
+      writeCell(row, item.work_order_id, item.request_id);
+      writeCell(row, item.quantity == null ? "未登记" : `${item.quantity}${item.unit ? " " + item.unit : ""}`);
+      writeCell(row, item.receipt_id, item.received_at);
+      writeCell(row, location || "BOM 位置未登记", item.evidence_id);
+    }
+    $("table-wrap").hidden = false;
+  } catch {
+    if (request === latestRequest) $("summary").textContent = "工作台暂时无法查询工单";
+  }
+};
+</script>
+</body>
+</html>
