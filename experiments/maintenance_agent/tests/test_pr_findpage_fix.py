@@ -14,15 +14,14 @@ PR-BARE-BUBBLE, contrast group):
 
 The repairs: recover the reference from the SAME verified BOM page header
 (flagged via ``drawing_reference_source``), converge duplicate-sheet
-candidates to the first page ONLY when their digit-stripped text is
-identical, and give raster sheets an explicit ``raster_page`` status.
+candidates to the first page when their drawing content matches,
+and give raster sheets an explicit ``raster_page`` status.
 """
 from __future__ import annotations
 
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
@@ -63,44 +62,36 @@ class TestReferenceRecovery(unittest.TestCase):
 
 
 class TestDuplicateSheetConvergence(unittest.TestCase):
-    """PR-MULTICANDIDATE-GUARD: convergence needs text AND vector equality."""
-
-    T1 = ("Tetra Pak\n8-6\nELECTRICAL CABINET\nUsed in group:\n"
-          "2562325-0100 Pos. 010\nDrawing file:  2562326-1_1_AB.hpgl")
-    T2 = ("Tetra Pak\n8-8\nELECTRICAL CABINET\nUsed in group:\n"
-          "2562325-0100 Pos. 010\nDrawing file:  2562326-1_1_AB.hpgl")
-
-    def test_issue_b_p462_and_p464_carry_identical_vector_line_work(self):
+    def test_same_drawing_file_on_different_sheets_stays_pending(self):
         import fitz
-        with fitz.open(str(config.W3_PDF_ISSUE_B)) as doc:
-            d1 = evidence._page_vector_digest(doc[461])
-            d2 = evidence._page_vector_digest(doc[463])
-        self.assertEqual(d1, d2)
 
-    def test_vector_digests_distinguish_different_sheets(self):
-        import fitz
-        with fitz.open(str(config.W3_PDF_ISSUE_B)) as doc:
-            digests = {n: evidence._page_vector_digest(doc[n - 1])
-                       for n in (400, 402, 462, 110)}
-        self.assertEqual(len(set(digests.values())), len(digests))
-
-    def test_same_text_and_same_graphics_converge(self):
-        self.assertTrue(evidence._sheets_are_duplicates(
-            [self.T1, self.T2], ["aa", "aa"]))
-
-    def test_same_text_but_different_graphics_stay_a_human_pick(self):
-        # The mis-confirmation guard: two DIFFERENT sheets that repeat the same
-        # header text must NOT be confirmed as one drawing page.
-        self.assertFalse(evidence._sheets_are_duplicates(
-            [self.T1, self.T2], ["aa", "bb"]))
-
-    def test_letter_level_differences_stay_a_human_pick(self):
-        t2 = self.T2.replace("ELECTRICAL CABINET", "ELECTRICAL ENCLOSURE")
-        self.assertFalse(evidence._sheets_are_duplicates(
-            [self.T1, t2], ["aa", "aa"]))
-
-    def test_single_page_is_never_called_a_duplicate(self):
-        self.assertFalse(evidence._sheets_are_duplicates(["same"], ["aa"]))
+        reference = "2562326-1_1_AB"
+        meta = [{"assembly_number": "2562326-0100", "pdf_page": 3,
+                 "drawing_reference": reference}]
+        for case in ("different_title", "different_vectors", "different_position",
+                     "different_images"):
+            with self.subTest(case=case), fitz.open() as doc:
+                for index in range(2):
+                    page = doc.new_page(width=842, height=595)
+                    page.insert_text((55, 28), "Drawing file: " + reference + ".hpgl")
+                    page.insert_text((805, 30), ("8-6", "8-8")[index])
+                    title = ("Cabinet", "Enclosure")[index] if case == "different_title" else "Cabinet"
+                    page.insert_text((55, 48), title)
+                    position = ("010", "020")[index] if case == "different_position" else "010"
+                    page.insert_text((120, 150), position)
+                    endpoint = 240 + 20 * index if case == "different_vectors" else 240
+                    page.draw_line((150, 147), (endpoint, 170))
+                    if case == "different_images":
+                        image = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 4, 4), False)
+                        image.clear_with(32 + 120 * index)
+                        page.insert_image(fitz.Rect(150, 200, 300, 350), pixmap=image)
+                doc.new_page()
+                result = evidence._locate_drawing_core(meta, doc)
+                self.assertEqual(result["candidates"], [1, 2])
+                self.assertFalse(result["found"])
+                self.assertEqual(result["verification"], "pending")
+                self.assertIsNone(result["drawing_pdf_page"])
+                self.assertIsNone(result["disambiguation"])
 
 
 class TestLocatedAssemblies(unittest.TestCase):
@@ -140,6 +131,17 @@ class TestLocatedAssemblies(unittest.TestCase):
 
 
 class TestRasterSheetAwareness(unittest.TestCase):
+    def test_blank_page_and_small_logo_are_not_raster_drawings(self):
+        import fitz
+
+        with fitz.open() as doc:
+            page = doc.new_page()
+            self.assertFalse(leader_preview._has_raster_drawing(page))
+            logo = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 4, 4), False)
+            logo.clear_with(32)
+            page.insert_image(fitz.Rect(10, 10, 40, 40), pixmap=logo)
+            self.assertFalse(leader_preview._has_raster_drawing(page))
+
     def test_issue_b_p400_carries_no_vector_line_work(self):
         import fitz
         with fitz.open(str(config.W3_PDF_ISSUE_B)) as doc:

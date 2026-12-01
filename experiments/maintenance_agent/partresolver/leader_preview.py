@@ -276,12 +276,10 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
         sheet = doc[page_number - 1]
         segments, arrows, _ = leader.extract(sheet)
         page_rect = [round(v, 2) for v in sheet.rect]
-
-    if not segments and not arrows:
-        return dict(base, status="page_fallback", page_rect=page_rect,
-                    trace_status="raster_page",
-                    reason="no_vector_content: the drawing sheet has no vector segments "
-                           "or arrows (raster-embedded sheet); tracing is not applicable")
+        if not segments and not arrows and _has_raster_drawing(sheet):
+            return dict(base, status="page_fallback", page_rect=page_rect,
+                        trace_status="raster_page",
+                        reason="no_vector_content: the drawing is embedded as a raster image")
 
     case = _find_case(annotation, row, page_number)
     if case is None:
@@ -307,3 +305,16 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
     return dict(base, status="matched", trace_status="matched",
                 leader={"path": path, "landing": path[-1], "score": best["score"],
                         "bridges": best["bridges"]})
+
+
+def _has_raster_drawing(sheet):
+    """Recognize a page-sized drawing image without mistaking a logo for one."""
+    import fitz
+
+    frame = sheet.rect * sheet.derotation_matrix
+    minimum_area = frame.width * frame.height / 2
+    for image in sheet.get_image_info():
+        visible = fitz.Rect(image["bbox"]) & frame
+        if visible.width * visible.height >= minimum_area:
+            return True
+    return False

@@ -18,7 +18,6 @@ Nothing here writes. The SQLite handle is mode=ro&immutable=1.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
@@ -300,50 +299,52 @@ def _drawing_sheet_verdict(text, ref) -> dict:
     }
 
 
-def _page_vector_digest(page) -> str:
-    """SHA-256 over one page's VECTOR line work; the text layer is excluded.
-
-    Duplicate printings of one sheet carry identical graphics (issue-B p462
-    and p464 digest to the same value). A different sheet that merely prints
-    the same header text does not. Coordinates are rounded to 0.01 pt so print
-    jitter cannot split equals; draw order and colours are part of the digest.
-    """
-    def part(value):
-        if hasattr(value, "x") and hasattr(value, "y"):
-            return "%.2f,%.2f" % (value.x, value.y)
-        if hasattr(value, "x0"):
-            return "%.2f,%.2f,%.2f,%.2f" % (value.x0, value.y0, value.x1, value.y1)
-        return str(value)
-    h = hashlib.sha256()
-    for drawing in page.get_drawings():
-        rect = drawing["rect"]
-        h.update(("%s|%.2f,%.2f,%.2f,%.2f|" % (drawing["type"], rect.x0, rect.y0,
-                                                rect.x1, rect.y1)).encode("utf-8"))
-        for item in drawing["items"]:
-            h.update((item[0] + ";" + ";".join(part(a) for a in item[1:]) + "|").encode("utf-8"))
-    return h.hexdigest()
+def _printed_page_number(page, words):
+    """Find the catalogue's standalone page number in the upper-right header."""
+    if page.rotation:
+        return None
+    rect = page.rect
+    labels = [word for word in words
+              if word[0] >= rect.x0 + .9 * rect.width
+              and word[3] <= rect.y0 + .08 * rect.height
+              and re.fullmatch(r"\d{1,2}-\d{1,3}", word[4])]
+    return labels[0] if len(labels) == 1 else None
 
 
-def _sheets_are_duplicates(texts, vector_digests) -> bool:
-    """True when several candidate pages print the SAME sheet, graphics included.
+def _sheet_matches(first, other):
+    """Compare the drawing, excluding only the confirmed printed page number."""
+    import fitz
 
-    Every candidate already prints the SAME reference in its Drawing-file
-    field, so several hits are expected to be repeat printings of one drawing.
-    Two guards must BOTH hold before the locator may converge them:
-      1. digit-stripped, whitespace-free text equality -- the printed page
-         number (8-6 vs 8-8) is digits, the sheet content is not;
-      2. identical vector line work (``_page_vector_digest``) -- a different
-         sheet that merely repeats the header text must NOT be confirmed as
-         the drawing page (PR-MULTICANDIDATE-GUARD: different-sheet
-         mis-confirmation guard).
-    Any difference keeps the multiple-candidate case pending for a human pick.
-    """
-    def norm(text):
-        return re.sub(r"\s+", "", re.sub(r"[0-9]", "", text))
-    normalized = [norm(t) for t in texts]
-    text_equal = len(normalized) > 1 and all(t == normalized[0] for t in normalized[1:])
-    vector_equal = len(set(vector_digests)) == 1
-    return bool(text_equal and vector_equal)
+    rect = first.rect
+    drawings = first.get_drawings()
+    if rect != other.rect or first.rotation != other.rotation or drawings != other.get_drawings():
+        return False
+    first_words, other_words = first.get_text("words"), other.get_text("words")
+    regions = [rect]
+    if first_words != other_words:
+        left = _printed_page_number(first, first_words)
+        right = _printed_page_number(other, other_words)
+        if not left or not right or left[:4] != right[:4]:
+            return False
+        if [word for word in first_words if word != left] != [
+                word for word in other_words if word != right]:
+            return False
+        label = fitz.Rect(left[:4])
+        # The excluded header area must contain only the printed page number.
+        for page in (first, other):
+            for kind, bounds in page.get_bboxlog():
+                if kind not in ("fill-text", "stroke-text") and label.intersects(fitz.Rect(bounds)):
+                    return False
+        regions = [
+            fitz.Rect(rect.x0, rect.y0, rect.x1, label.y0),
+            fitz.Rect(rect.x0, label.y1, rect.x1, rect.y1),
+            fitz.Rect(rect.x0, label.y0, label.x0, label.y1),
+            fitz.Rect(label.x1, label.y0, rect.x1, label.y1),
+        ]
+    # A vector comparison alone misses raster images and other page content.
+    scale = fitz.Matrix(2, 2)
+    return all(first.get_pixmap(matrix=scale, clip=region).samples ==
+               other.get_pixmap(matrix=scale, clip=region).samples for region in regions)
 
 
 # A drawing reference token: <part>-<rev>_<sheet>_<size> (e.g. 207637-3_1_AA).
@@ -396,30 +397,21 @@ def _locate_drawing_core(meta, doc, search_radius=4) -> dict:
                 "candidates": [], "rejected": [], "disambiguation": None,
                 "found": False, "verification": "pending",
                 "reason": "the BOM page prints no drawing reference; cannot locate a drawing"}
-    candidates, rejected, page_texts = [], [], {}
+    candidates, rejected = [], []
     lo = max(1, bom_page - search_radius)
     hi = min(doc.page_count, bom_page + search_radius)
     for number in range(lo, hi + 1):
         text = doc[number - 1].get_text()
-        page_texts[number] = text
         verdict = _drawing_sheet_verdict(text, ref)
         if verdict["reference_in_drawing_field"] and not verdict["is_bom_page"]:
             candidates.append(number)
         elif ref in text and verdict["is_bom_page"]:
             rejected.append({"pdf_page": number, "why": "bom_page_not_drawing"})
-    multiple_kind = None
-    if len(candidates) > 1:
-        texts = [page_texts[n] for n in candidates]
-        digests = [_page_vector_digest(doc[n - 1]) for n in candidates]
-        if _sheets_are_duplicates(texts, digests):
-            multiple_kind = "duplicate_sheets"
-        elif len({re.sub(r"\s+", "", re.sub(r"[0-9]", "", t)) for t in texts}) == 1:
-            # PR-MULTICANDIDATE-GUARD: the headers repeat but the graphics
-            # differ -- DIFFERENT sheets that happen to print the same
-            # reference. Converging here could confirm the wrong page.
-            multiple_kind = "different_sheet_content"
-    duplicate = multiple_kind == "duplicate_sheets"
-    found = bool(candidates)
+    duplicate = len(candidates) > 1 and all(
+        _sheet_matches(doc[candidates[0] - 1], doc[number - 1])
+        for number in candidates[1:]
+    )
+    found = len(candidates) == 1 or duplicate
     return {
         "assembly_number": assembly,
         "drawing_reference": ref,
@@ -434,9 +426,7 @@ def _locate_drawing_core(meta, doc, search_radius=4) -> dict:
         "verification": "verified" if found else "pending",
         "reason": None if found else (
             "no drawing sheet prints this reference" if not candidates
-            else ("several pages print this reference with DIFFERENT sheet content; "
-                  "needs human pick" if multiple_kind == "different_sheet_content"
-                  else "several different pages print this reference; needs human pick")),
+            else "several different pages print this reference; needs human pick"),
     }
 
 
@@ -457,9 +447,8 @@ def locate_drawing_page(assembly_number, document_version=None, db_path=None,
         print the Assembly Drawing block in a layout the ingest parser does
         not cover), the reference is recovered from the SAME verified BOM page
         header and flagged via ``drawing_reference_source``;
-      * several candidate pages converge to the first one ONLY when their
-        digit-stripped text is identical (repeat printings of one sheet, e.g.
-        8-6/8-8); otherwise they stay a human-pick pending.
+      * several candidate pages converge to the first one only when the drawing
+        content matches, ignoring a standalone printed page number.
     """
     version = resolve_version(document_version)
     pdf = Path(pdf_path) if pdf_path else config.W3_PDF_ISSUE_B
