@@ -124,7 +124,7 @@ class Tracer:
         return (entry for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)
                 for entry in grid.get((x, y), ()))
 
-    def seeds(self, box, style):
+    def seeds(self, box, style, *, inset=False):
         x0, y0, x1, y1 = box
         center = ((x0 + x1) / 2, (y0 + y1) / 2)
         limit = 8 if style == "bare" else 2
@@ -135,6 +135,15 @@ class Tracer:
             if style == "bubble":
                 radius = (x1 - x0 + y1 - y0) / 4
                 if abs(dist(a, center) - radius) > 2 or _angle(a, center, b) < 115:
+                    continue
+            elif inset:
+                # A wide bare label can overlap the start of its own long leader.
+                # Start on the actual label row and require it to leave by that side.
+                if not y0 <= a[1] <= y1:
+                    continue
+                left = .8 < a[0] - x0 <= 3 and a[0] - b[0] >= x1 - x0
+                right = .8 < x1 - a[0] <= 3 and b[0] - a[0] >= x1 - x0
+                if not (left or right):
                     continue
             elif not y0 - 1 <= a[1] <= y1 + 1 or abs(a[0] - center[0]) < (x1 - x0) / 2 - 0.8:
                 continue
@@ -157,7 +166,14 @@ class Tracer:
     def trace(self, box, style):
         if style == "table":
             return {"status": "label_only", "reason": "table_cell", "candidates": []}
-        queue = [(gap, (a, b), (i,), 0, 0) for i, a, b, gap in self.seeds(box, style)]
+        result = self._trace_seeds(self.seeds(box, style))
+        x0, y0, x1, y1 = box
+        if style == "bare" and x1 - x0 >= 2.5 * (y1 - y0) and result["status"] == "label_only":
+            return self._trace_seeds(self.seeds(box, style, inset=True))
+        return result
+
+    def _trace_seeds(self, seeds):
+        queue = [(gap, (a, b), (i,), 0, 0) for i, a, b, gap in seeds]
         heapify(queue)
         candidates = {}
         visited = 0

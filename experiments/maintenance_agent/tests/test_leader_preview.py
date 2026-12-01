@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -19,7 +20,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 
-from partresolver import evidence, leader_preview, sources  # noqa: E402
+from partresolver import evidence, leader, leader_preview, sources  # noqa: E402
 
 P01_OCCURRENCE = "OCCV:14a9a04489879fe06e0d"
 F01_OCCURRENCE = "OCCV:7673cc94024fd49b2157"
@@ -376,6 +377,29 @@ class TestAnnotationGate(unittest.TestCase):
                                   annotation_path=self.tmpdir / "nope.json")
         self.assertEqual(r["status"], "refused")
         self.assertIsNone(r["leader"])
+
+
+class TestWideBareLabel(unittest.TestCase):
+    def test_issue_b_1212_2_reaches_its_own_arrow(self):
+        result = leader_preview.preview(occurrence_id="OCCV:1fa0894db1c3a82498ef")
+        self.assertEqual(result["status"], "matched")
+        self.assertEqual(result["drawing_pdf_page"], 110)
+        self.assertEqual(result["bom_pdf_page"], 111)
+        self.assertEqual(result["part_number"], "315400-0001")
+        landing = result["leader"]["landing"]
+        self.assertLessEqual(math.dist(landing, (483.50, 325.20)), 2.0)
+
+    def test_wide_label_retry_excludes_neighbouring_rows_and_short_strokes(self):
+        box = (10, 10, 40, 18)
+        for start, tip in [((12, 9.5), (-48, 9.5)), ((12, 14), (-6, 14))]:
+            with self.subTest(start=start, tip=tip):
+                tracer = leader.Tracer(
+                    [leader.Segment(start, tip, 1)],
+                    [leader.Arrow(tip, (tip[0] + 4, tip[1]), 2)],
+                )
+                result = tracer.trace(box, "bare")
+                self.assertEqual(result["status"], "label_only")
+                self.assertEqual(result["candidates"], [])
 
 
 if __name__ == "__main__":

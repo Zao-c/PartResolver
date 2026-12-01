@@ -41,7 +41,7 @@ ANNOTATION_PATH = (Path(__file__).resolve().parents[1]
 # acceptance showed a caller could pair an edited box with its own recomputed
 # hash and still get ``matched``. Trust for the live entry point is this
 # constant, and nothing else.
-ANNOTATION_SHA256 = "d0f8aa630195ec4d523b8831607b556712d253fc42b9f81bcc794707e7ddbca0"
+ANNOTATION_SHA256 = "a41204a31f75575976297591ba0e4a112bbe9d7787030129c9f810643c45a042"
 
 ISSUE_B_SHA = "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0"
 ISSUE_B_VERSION = "DV:34102060932f22cc3714"
