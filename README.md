@@ -88,6 +88,8 @@ python -B -m workbench.server --store "D:/work/AI-Development/PartResolver/.tmp-
 
 ### 3. 五分钟演示（可选）
 
+[干净检出启动、离线安装和浏览器复跑](experiments/maintenance_agent/demo/CLEAN_START.md)。已经配好本地数据与依赖时，可直接运行 CLI 演示。
+
 ```powershell
 cd 'D:/work/AI-Development/PartResolver'
 python -B experiments/maintenance_agent/demo/five_minutes.py
@@ -155,25 +157,9 @@ python -B experiments/maintenance_agent/demo/five_minutes.py
 想看**失败例**：`F01`（标牌 `359241-0228`）口述配置与实配冲突、且缺位号 → 停在待补证、零草稿；
 只补 `A022.1` 后在同一维修单恢复出单。
 
-### 五分钟演示的真实状态
+### 五分钟演示验收
 
-```powershell
-cd D:/work/AI-Development/PartResolver
-python -B experiments/maintenance_agent/demo/five_minutes.py
-```
-
-6 步：环境自检 → 两个证据锚点 → P01 出草稿 → F01 缺位号停住 → 补 `A022.1` 恢复 → 回放审批与回执。
-全部符合预期时最后一行是 `All six steps behaved as documented.`（R07 终验实测本机 24.85 秒）。
-
-> ⚠ **已知阻断**：演示中包含环境自检一步，而 `python -B experiments/maintenance_agent/run.py doctor --strict`
-> 在当前机器上**退出码为 1**，原因是 `no_wal_side_files` 检查 FAIL ——
-> W3 只读库旁存在 `w3_versions.sqlite-wal`（0 字节）与 `-shm`（32 KB）两个旁文件。
-> **WAL 为 0 字节**，说明没有待回放的变更；但这两个旁文件由哪个进程、何时创建，目前的证据**无法确定**
-> （已排除 `mode=ro&immutable=1` 的读取路径：隔离副本复跑不产生旁文件）。
-> 检查项只判存在性，所以仍报 FAIL，整体 verdict 为 `NOT_READY`。
->
-> `doctor` 的判断逻辑与这两个库文件**留待独立任务处理**，本轮不改代码。
-> 演示的其余 5 步与 CLI 的 `anchors` / `negative` 不受影响（本轮均实测通过）。
+阶段 5 已从 Git 归档建立全新离线虚拟环境。严格自检为 16 项通过、0 项失败，六步 CLI 演示和真实浏览器操作均通过。W3 仍由 `doctor` 检查旁文件，干净检出只复制核对过的数据库本体。
 
 ---
 
