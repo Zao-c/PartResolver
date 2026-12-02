@@ -29,7 +29,8 @@ import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
+from uuid import UUID
 
 HERE = Path(__file__).resolve().parent
 APP_DIR = HERE.parent
@@ -212,6 +213,23 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/assets":
             return self._send(200, {"ok": True, "result": adapters.list_assets(store, principal)})
 
+        if path == "/api/product/catalogue":
+            return self._send(200, {"ok": True, "result": adapters.product_catalogue(
+                query.get("version"), query.get("configuration"), query.get("principal"))})
+
+        if path == "/api/product/bom":
+            return self._send(200, {"ok": True, "result": adapters.product_bom(
+                query.get("assembly"), query.get("version"), query.get("configuration"),
+                query.get("principal"))})
+
+        if path == "/api/product/overview":
+            return self._send(200, {"ok": True, "result": adapters.product_overview(
+                store, query.get("version"), query.get("principal"))})
+
+        if path.startswith("/api/product/requests/"):
+            return self._send(200, {"ok": True, "result": adapters.product_request(
+                store, unquote(path.removeprefix("/api/product/requests/")), query.get("principal"))})
+
         if path == "/api/inventory-risk":
             return self._send(200, {"ok": True, "result": adapters.ask_inventory_risk(
                 query.get("question", ""), query.get("principal"))})
@@ -305,7 +323,18 @@ class Handler(BaseHTTPRequestHandler):
         # only in do_POST) because callers such as the acceptance probe invoke
         # _api_post directly and expect to inspect the answer.
         try:
-            if path == "/api/case":
+            if path in ("/api/case", "/api/product/case"):
+                if path == "/api/product/case":
+                    principal = body.get("principal_id")
+                    adapters.require_permission(principal, "check:approve")
+                    if body.get("confirmed_by") != principal:
+                        raise adapters.WorkbenchRefused(
+                            "not_authorised", "申请必须由当前工程师本人确认")
+                    try:
+                        operation = str(UUID(str(body.get("operation_id"))))
+                    except ValueError as exc:
+                        raise adapters.WorkbenchRefused("operation_required", "缺少有效的申请操作编号") from exc
+                    body = dict(body, thread="PR1-" + operation, operation_id=operation)
                 with self.server.state.lock:
                     result = adapters.run_request(
                         store,

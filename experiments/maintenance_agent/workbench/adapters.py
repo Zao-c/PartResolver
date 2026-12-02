@@ -39,7 +39,7 @@ from partresolver import approval as approval_mod  # noqa: E402
 from partresolver import leader_preview as leader_preview_mod  # noqa: E402
 from partresolver import dispatch as dispatch_mod  # noqa: E402
 from partresolver import request as request_mod  # noqa: E402
-from partresolver import engineering_change, work_order_impact  # noqa: E402
+from partresolver import engineering_change, relations, work_order_impact  # noqa: E402
 from runtime import graph as rgraph  # noqa: E402
 
 
@@ -1438,6 +1438,68 @@ def work_order_chain(store_path, work_order_id, principal_id="auditor:demo"):
         chain = request_mod.trace_chain(conn, order["case_id"], order["request_id"])
     return {"work_order": order, "receipt": receipt, "case_id": order["case_id"],
             "request_id": order["request_id"], "trace": chain}
+
+
+def _product_version(version):
+    try:
+        return evidence.resolve_version(version)
+    except ValueError as exc:
+        raise WorkbenchRefused("unknown_version", "请选择已登记的资料版次") from exc
+
+
+def product_catalogue(version, configuration, principal):
+    require_permission(principal, "case:observe")
+    version_id = _product_version(version)
+    configurations = relations.configurations(version_id)
+    if configuration and configuration not in configurations:
+        raise WorkbenchRefused("unknown_configuration", "当前版次没有该配置")
+    return {"document_version_id": version_id, "configurations": configurations,
+            "assemblies": relations.assemblies_in_configuration(configuration, version_id)
+            if configuration else []}
+
+
+def product_bom(assembly, version, configuration, principal):
+    require_permission(principal, "case:observe")
+    version_id = _product_version(version)
+    if not configuration or configuration not in relations.configurations(version_id):
+        raise WorkbenchRefused("unknown_configuration", "请选择当前版次的有效配置")
+    if not assembly:
+        raise WorkbenchRefused("assembly_required", "需要装配号")
+    lines = bom.records("o.assembly_number=? AND o.configuration_id=?", (assembly, configuration),
+                        version_id)
+    return {"assembly_number": assembly, "document_version_id": version_id,
+            "row_count": len(lines), "returned": len(lines), "complete": True, "lines": lines}
+
+
+def product_request(store_path, request_id, principal):
+    require_permission(principal, "case:observe")
+    if Path(store_path).is_file():
+        with closing(open_store_readonly(store_path)) as conn:
+            if request_mod._has_requests_table(conn):
+                data = request_mod.read_back(conn, request_id)
+                if data and data["request"]["requested_by"] == principal:
+                    return data
+    raise WorkbenchRefused("not_authorised", "当前身份无法读取此申请")
+
+
+def product_overview(store_path, version, principal):
+    _require_case_reader(principal, "产品工作台")
+    tasks = []
+    total = 0
+    if Path(store_path).is_file():
+        with closing(open_store_readonly(store_path)) as conn:
+            if request_mod._has_requests_table(conn):
+                query = " FROM part_request WHERE requested_by=? AND status IN ('DRAFT', 'APPROVED')"
+                total = conn.execute("SELECT count(*)" + query, (principal,)).fetchone()[0]
+                tasks = [dict(row) for row in conn.execute(
+                    "SELECT request_id, status, updated_at" + query
+                    + " ORDER BY updated_at DESC, request_id LIMIT 10", (principal,))]
+    can_view = "case:observe" in policy.resolve_principal(principal)["permissions"]
+    version_id = _product_version(version)
+    documents = [{key: row[key] for key in ("document_id", "document_version_id", "issue")}
+                 for row in evidence.version_rows()] if can_view else []
+    return {"tasks": tasks, "pending_count": total, "documents": documents,
+            "document_version_id": version_id}
 
 
 def workflow_overview(store_path):

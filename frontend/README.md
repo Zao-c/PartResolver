@@ -1,0 +1,42 @@
+# PartResolver 正式工作台 PR1
+
+本机试用入口使用 React、TypeScript、Vite、Ant Design 和 Ant Design X。旧工作台保留在后端地址，用于回归和调试。
+
+## 从项目根目录启动
+
+终端一使用已经按 [干净启动流程](../experiments/maintenance_agent/demo/CLEAN_START.md) 配好的 Python 解释器。以下路径适用于本工作区留存的虚拟环境。
+
+```powershell
+$py = '.artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe'
+$run = New-Item -ItemType Directory -Force '.artifacts/pr-fullstack-pr1'
+$store = Join-Path $run.FullName ('demo-' + [guid]::NewGuid().ToString('N') + '.sqlite')
+& $py -B experiments/maintenance_agent/workbench/server.py --store $store --port 8765
+```
+
+终端二在项目根目录执行。
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+访问 http://127.0.0.1:5173/。旧站为 http://127.0.0.1:8765/。开发和构建预览同源代理到本机后端。试用身份来自现有演示注册表，系统只在本机运行。受限的图纸由既有授权接口按页返回，不进前端构建产物。
+
+## 浏览器演示
+
+1. 从首页进「AI 助手」，问 `359241-0228`。按设备配置和版次出现三个位置。点 `A022.1`，展开第 468 页图纸和第 469 页 BOM。页面说明当前能定位到位号。
+2. 继续查 `495765-0000 位号 100`，点来源进第 480 页图纸。试缩放、平移、预览引线、点位号看 BOM 行。
+3. 点「生成备件申请」，用量为 4，输入本次申请 1 件。明确确认后进入待审批详情，可刷新按原 ID 读回。
+4. 完整审批、正式投递与审计中心走旧入口，PR1 新入口交付至待审批需求。候选检索使用已存在的服务工具，支持带引用的选位与追问；会话只保存在当前浏览器标签页。未接外部模型和企业身份。
+
+## 构建与验收
+
+```powershell
+npm run typecheck
+npm run build
+npm run preview
+npm run test:e2e
+```
+
+正式构建本地预览为 http://127.0.0.1:4173/。首次跑 E2E 需要本机 Chrome 和新的空业务库，测试会实际创建一张待审批申请。可用 `PR_FRONTEND_URL` 改测构建预览。Windows 沙箱若限制系统临时目录，可将本次构建的 `TEMP`、`TMP` 指向工作区 `.artifacts` 下的目录。

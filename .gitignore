@@ -47,3 +47,7 @@ experiments/w6_finalization/w6jsonrpc/**/*.pyc
 
 # local scratch
 /.artifacts/
+/frontend/node_modules/
+/frontend/dist/
+/frontend/test-results/
+/frontend/playwright-report/

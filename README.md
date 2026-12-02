@@ -63,6 +63,8 @@ python -B experiments/maintenance_agent/run.py reconcile --store $store
 
 ### 2. 浏览器查件工作台
 
+正式产品前端 PR1 的安装、运行和浏览器复跑见 [frontend/README.md](frontend/README.md)。以下命令启动原工作台及两套界面共用的本地后端。
+
 ```powershell
 cd 'D:/work/AI-Development/PartResolver/experiments/maintenance_agent'
 python -B -m workbench.server --store "D:/work/AI-Development/PartResolver/.tmp-workbench.sqlite" --port 8765
