@@ -189,6 +189,26 @@ def _row_record(row, page_number: int, notes: list) -> dict | None:
     }
 
 
+def extract_sheet(sheet, page_number):
+    """Parse a sheet from an already authorized PDF snapshot."""
+    text = sheet.get_text()
+    result = {"page_text_chars": len(text), "lines": [], "notes": []}
+    if not text.strip():
+        return dict(result, status="no_text_layer", reason="page carries no extractable text layer")
+    if not _looks_like_bom_page(text):
+        return dict(result, status="not_a_bom_page",
+                    reason="page does not print the BOM table headers %s" % (BOM_HEADER_MARKERS,))
+    notes = []
+    lines = []
+    for row in _group_rows(_page_lines(sheet)):
+        record = _row_record(row, page_number, notes)
+        if record is not None:
+            lines.append(record)
+    return dict(result, status="extracted" if lines else "no_candidates",
+                candidate_count=len(lines), lines=lines, notes=notes,
+                reason=None if lines else "no row matched the position/part-number columns")
+
+
 def extract_page(document_version=None, page=None, pdf_path=None, db_path=None) -> dict:
     """Extract candidate BOM lines from ONE physical page.
 
@@ -258,36 +278,4 @@ def extract_page(document_version=None, page=None, pdf_path=None, db_path=None) 
             return dict(base, status="bad_page", notes=[],
                         reason="page %r is outside 1..%d" % (page, page_count))
 
-        sheet = doc[page - 1]
-        text = sheet.get_text()
-        base = dict(base, page_text_chars=len(text))
-
-        if not text.strip():
-            return dict(base, status="no_text_layer", notes=[],
-                        reason="page carries no extractable text layer")
-
-        if not _looks_like_bom_page(text):
-            return dict(
-                base,
-                status="not_a_bom_page",
-                notes=[],
-                reason="page does not print the BOM table headers %s"
-                       % (", ".join(BOM_HEADER_MARKERS),),
-            )
-
-        notes = []
-        rows = _group_rows(_page_lines(sheet))
-        lines = []
-        for row in rows:
-            record = _row_record(row, page, notes)
-            if record is not None:
-                lines.append(record)
-
-    return dict(
-        base,
-        status="extracted" if lines else "no_candidates",
-        candidate_count=len(lines),
-        lines=lines,
-        notes=notes,
-        reason=None if lines else "no row matched the position/part-number columns",
-    )
+        return dict(base, **extract_sheet(doc[page - 1], page))

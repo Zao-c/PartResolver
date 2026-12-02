@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export type Scope = { version: string; configuration: string; principal: string; asset_id?: string };
 type Query = Record<string, string | number | undefined>;
@@ -57,7 +57,8 @@ export async function api<T>(path: string, query: Query, signal?: AbortSignal, p
     if (value !== undefined && value !== "") params.set(key, String(value));
   }
   const response = await fetch("/api/" + path + "?" + params, {
-    signal, ...(post ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(post) } : {}),
+    signal, ...(post instanceof FormData ? { method: "POST", body: post }
+      : post ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(post) } : {}),
   });
   const body = await response.json();
   if (!response.ok || body.ok !== true) {
@@ -69,6 +70,7 @@ export function useResource<T>(path: string | null, query: Query) {
   const key = path ? JSON.stringify([path, query]) : "";
   const [state, setState] = useState<{ key: string; data?: T; error?: Error }>({ key: "" });
   const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
   useEffect(() => {
     if (!key) return;
     const [target, params] = JSON.parse(key) as [string, Query];
@@ -83,7 +85,7 @@ export function useResource<T>(path: string | null, query: Query) {
   return {
     ...(state.key === key && key ? state : {}),
     loading: Boolean(key && (state.key !== key || (!state.data && !state.error))),
-    retry: () => setAttempt(value => value + 1),
+    retry,
   };
 }
 export function drawingUrl(row: Row, scope: Scope, session?: string, sheet = "drawing") {

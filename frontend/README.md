@@ -1,6 +1,6 @@
-# PartResolver 正式工作台 PR1
+# PartResolver 正式工作台
 
-本机试用入口使用 React、TypeScript、Vite、Ant Design 和 Ant Design X。旧工作台保留在后端地址，用于回归和调试。
+本机试用入口使用 React、TypeScript、Vite、Ant Design、Ant Design X 和 React-PDF。旧工作台保留在后端地址，用于回归和调试。
 
 ## 从项目根目录启动
 
@@ -32,6 +32,14 @@ npm run dev
 
 ## 构建与验收
 
+文档中心可用工程师演示身份上传已授权 PDF。解析候选和原页按文档、版次及权限读取，可从候选 BOM 跳到原文行框。导入件只用于资料核对，既有业务查件和审批仍使用受控手册。
+
+从项目根目录生成 PR2 浏览器样本。
+
+```powershell
+& '.artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe' -B experiments/maintenance_agent/demo/document_fixture.py .artifacts/pr-fullstack-pr2/fixture
+```
+
 ```powershell
 npm run typecheck
 npm run build
@@ -40,3 +48,5 @@ npm run test:e2e
 ```
 
 正式构建本地预览为 http://127.0.0.1:4173/。首次跑 E2E 需要本机 Chrome 和新的空业务库，测试会实际创建一张待审批申请。可用 `PR_FRONTEND_URL` 改测构建预览。Windows 沙箱若限制系统临时目录，可将本次构建的 `TEMP`、`TMP` 指向工作区 `.artifacts` 下的目录。
+
+若既有端口已被另一套试用站占用，可换后端 `--port`，并在 Vite 启动前设置同一个 `PR_API_PORT`。当前导入以单个本机服务独占业务库运行。重启后继续处理排队任务，正在解析的任务标记为中断，可按原文件和版次重试。

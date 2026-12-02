@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider, Empty, Select } from "antd";
 import { XProvider } from "@ant-design/x";
-import { ApartmentOutlined, AppstoreOutlined, FileSearchOutlined, MessageOutlined } from "@ant-design/icons";
+import { ApartmentOutlined, AppstoreOutlined, FileSearchOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined } from "@ant-design/icons";
 import { BrowserRouter, Link, NavLink, Route, Routes, useParams } from "react-router-dom";
 import { useResource, type Identity, type Overview, type RequestDetail } from "./api";
 import { LoadState, Principal, Title, usePrincipal } from "./shared";
@@ -10,6 +10,9 @@ import "./style.css";
 
 const Assistant = lazy(() => import("./assistant").then(module => ({ default: module.Assistant })));
 const DrawingWorkspace = lazy(() => import("./drawing").then(module => ({ default: module.DrawingWorkspace })));
+const DocumentCenter = lazy(() => import("./documents").then(module => ({ default: module.DocumentCenter })));
+const DocumentVersionPage = lazy(() => import("./documents").then(module => ({ default: module.DocumentVersionPage })));
+const BomManager = lazy(() => import("./documents").then(module => ({ default: module.BomManager })));
 const roles = [
   { value: "eng:demo", label: "工程师" },
   { value: "tech:demo", label: "维修技师" },
@@ -71,6 +74,8 @@ function App() {
         <NavLink end to="/"><AppstoreOutlined />工程工作台</NavLink>
         <NavLink to="/assistant"><MessageOutlined />AI 助手</NavLink>
         <NavLink to="/drawings"><FileSearchOutlined />智能审图</NavLink>
+        <NavLink to="/documents"><FolderOpenOutlined />文档中心</NavLink>
+        <NavLink to="/bom"><TableOutlined />BOM 管理</NavLink>
       </nav>
       <a className="legacy" href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer">旧调试工作台 ↗</a>
     </aside>
@@ -86,6 +91,9 @@ function App() {
         <Route path="/assistant/:sessionId?" element={<Assistant />} />
         <Route path="/drawings/:assembly?" element={<DrawingWorkspace canApprove={Boolean(profile.data?.current.permissions.includes("check:approve"))} />} />
         <Route path="/requests/:requestId" element={<RequestPage />} />
+        <Route path="/documents" element={<DocumentCenter />} />
+        <Route path="/documents/:documentId/versions/:versionId" element={<DocumentVersionPage />} />
+        <Route path="/bom" element={<BomManager />} />
         <Route path="*" element={<div className="page"><Empty description="页面未找到" /><Link to="/">返回工作台</Link></div>} />
       </Routes></Suspense></main>
     </div>

@@ -1,0 +1,233 @@
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Empty, Input, Pagination, Select, Table, Tag } from "antd";
+import { FilePdfOutlined, SearchOutlined, UploadOutlined } from "@ant-design/icons";
+import { Document, Page, pdfjs } from "react-pdf";
+import "react-pdf/dist/Page/TextLayer.css";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { api, useResource, type Catalogue, type Overview, type Row } from "./api";
+import { bomUrl, documentPath, documentUrl, parseErrors, states, uploadDocument, type DocumentDetail,
+  type ImportedVersion, type ParsedPage, type ParsedRow } from "./document-api";
+import { LoadState, Title, usePrincipal } from "./shared";
+
+pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
+const pdfOptions = { isEvalSupported: false, enableXfa: false };
+const active = (item?: ImportedVersion) => item?.status === "queued" || item?.status === "running";
+const color = (status: ImportedVersion["status"]) => status === "failed" ? "red" : status === "succeeded" ? "gold" : "blue";
+function StateTag({ item }: { item: ImportedVersion }) {
+  return <Tag color={color(item.status)}>{states[item.status]}</Tag>;
+}
+function usePolling(shouldPoll: boolean, reload: () => void, interval = 1200) {
+  useEffect(() => {
+    if (!shouldPoll) return;
+    const timer = window.setTimeout(reload, interval);
+    return () => window.clearTimeout(timer);
+  }, [shouldPoll, reload, interval]);
+}
+
+export function DocumentCenter() {
+  const principal = usePrincipal();
+  const navigate = useNavigate();
+  const [title, setTitle] = useState("");
+  const [edition, setEdition] = useState("A");
+  const [file, setFile] = useState<File>();
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const profile = useResource<{ current: { permissions: string[] } }>("identity", { principal });
+  const docs = useResource<{ items: ImportedVersion[]; total: number }>("product/documents", { principal, q: query, offset: (page - 1) * 25 });
+  const catalogue = useResource<Overview>("product/overview", { principal, version: "issue-B" });
+  usePolling(Boolean(docs.data?.items.some(active)), docs.retry);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (uploading || !file || !title.trim() || !edition.trim()) return;
+    setError(""); setUploading(true);
+    try {
+      const item = await uploadDocument(principal, title.trim(), edition.trim(), file);
+      navigate(documentUrl(item), { state: { duplicate: item.duplicate } });
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setUploading(false); }
+  }
+  return <div className="page docs-page">
+    <Title name="文档中心" description="管理授权资料的版本、解析任务与原页证据。" />
+    {profile.data?.current.permissions.includes("check:approve") && <section className="surface docs-card upload-card">
+      <div><h2><UploadOutlined /> 导入 PDF</h2><p>每份最多 20 MiB、100 页。同一标题下用不同版次登记修订资料。</p></div>
+      <form onSubmit={submit} className="document-form">
+        <label>文档标题<Input value={title} onChange={event => setTitle(event.target.value)} maxLength={100} required /></label>
+        <label>版次<Input value={edition} onChange={event => setEdition(event.target.value)} maxLength={32} required /></label>
+        <label>PDF 文件<input type="file" accept="application/pdf,.pdf" required onChange={event => {
+          const chosen = event.target.files?.[0];
+          setFile(chosen);
+          if (chosen) setTitle(current => current || chosen.name.replace(/\.pdf$/i, ""));
+        }} /></label>
+        <Button htmlType="submit" type="primary" loading={uploading} disabled={!file}>上传并解析</Button>
+      </form>
+      {error && <Alert type="error" title={error} showIcon />}
+    </section>}
+    <section className="surface docs-card">
+      <div className="panel-head"><h2>我的导入</h2><Input aria-label="搜索导入文档" placeholder="搜索标题" prefix={<SearchOutlined />}
+        value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} /></div>
+      <LoadState {...docs} />
+      {docs.data && <><Table<ImportedVersion> rowKey="version_id" dataSource={docs.data.items} pagination={false} scroll={{ x: 630 }}
+        locale={{ emptyText: "暂无导入资料" }} columns={[
+          { title: "文档", render: (_, item) => <Link to={documentUrl(item)}><FilePdfOutlined /> {item.title}</Link> },
+          { title: "版次", dataIndex: "edition", width: 90 },
+          { title: "页数", dataIndex: "page_count", width: 75 },
+          { title: "解析状态", width: 124, render: (_, item) => <StateTag item={item} /> },
+          { title: "更新", render: (_, item) => new Date(item.updated_at).toLocaleString() },
+        ]} />
+        {docs.data.total > 25 && <Pagination pageSize={25} current={page} total={docs.data.total} onChange={setPage} />}</>}
+    </section>
+    <section className="surface docs-card"><div className="panel-head"><h2>受控手册</h2></div>
+      <LoadState {...catalogue} />
+      {catalogue.data?.documents.map(doc => <Link className="list-row" key={doc.document_version_id} to={"/drawings?version=" + doc.issue}>
+        <span><FilePdfOutlined /> {doc.document_id}</span><span className="version-chip">{doc.issue} · 授权单页</span>
+      </Link>)}
+    </section>
+  </div>;
+}
+
+function PdfViewer({ url, number, source, row }: { url: string; number: number; source?: ParsedPage; row?: ParsedRow }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(475);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(220, Math.min(720, entry.contentRect.width))));
+    if (ref.current) observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  const box = row?.pdf_page === number && source?.rotation === 0 ? row.row_bbox : undefined;
+  return <div className="import-preview" ref={ref}>
+    <Document file={url} options={pdfOptions} loading={<LoadState loading />} error={<Alert type="error" title="无法读取原 PDF，请重试。" />}>
+      <div className="import-paper">
+        <Page pageNumber={number} width={width} renderTextLayer renderAnnotationLayer={false}
+          loading={<LoadState loading />} error={<Alert type="error" title="此页无法渲染" />} />
+        {box && source && <svg className="import-box" viewBox={["0", "0", source.width, source.height].join(" ")}
+          aria-label="候选行原文框" preserveAspectRatio="none" data-testid="imported-bom-box">
+          <rect x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]} />
+        </svg>}
+      </div>
+    </Document>
+  </div>;
+}
+
+export function DocumentVersionPage() {
+  const { documentId, versionId } = useParams();
+  return <ImportedDetail key={versionId} document={documentId!} version={versionId!} />;
+}
+
+function ImportedDetail({ document, version, onBom = false }: { document: string; version: string; onBom?: boolean }) {
+  const principal = usePrincipal();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<ParsedRow>();
+  const [filter, setFilter] = useState("");
+  const [error, setError] = useState("");
+  const [retrying, setRetrying] = useState(false);
+  const path = documentPath({ document_id: document, version_id: version });
+  const detail = useResource<DocumentDetail>(path, { principal });
+  const item = detail.data;
+  usePolling(active(item), detail.retry);
+  const rows = (item?.result?.rows || []).filter(row =>
+    [row.position, row.part_number, row.description].join(" ").toLowerCase().includes(filter.toLowerCase()));
+  const source = item?.result?.pages.find(sheet => sheet.page === page);
+  async function retry() {
+    if (!item || retrying) return;
+    setRetrying(true); setError("");
+    try { await api("product/parse-jobs/" + item.job_id + "/retry", { principal }, undefined, {}); detail.retry(); }
+    catch (failure) { setError((failure as Error).message); }
+    finally { setRetrying(false); }
+  }
+  return <div className="page docs-page">
+    <Title name={onBom ? "BOM 管理" : "文档详情"} description={item?.title}>
+      <Link to="/documents">返回文档中心</Link>
+    </Title>
+    <LoadState {...detail} />
+    {item && <>
+      {location.state?.duplicate && <Alert type="info" title="相同文档已登记，打开原版本与解析任务。" showIcon />}
+      <section className="surface docs-card version-summary">
+        <div><strong>{item.filename}</strong><p>{item.page_count} 页 · 第 {item.attempts} 次解析</p></div>
+        <Select aria-label="已导入版次" value={version} options={item.versions.map(entry => ({ value: entry.version_id, label: "版次 " + entry.edition }))}
+          onChange={value => {
+            const next = item.versions.find(entry => entry.version_id === value);
+            if (next) navigate(onBom ? bomUrl(next) : documentUrl(next));
+          }} />
+        <StateTag item={item} />
+        {item.status === "failed" && <Button onClick={retry} loading={retrying}>重新解析</Button>}
+        {!onBom && <Link to={bomUrl(item)}>在 BOM 管理中打开</Link>}
+      </section>
+      {(error || item.error_code) && <Alert type="warning" showIcon title={error || parseErrors[item.error_code!] || "解析失败"} />}
+      {item.result?.pages.some(sheet => sheet.status === "no_text_layer") && <Alert type="info" showIcon title="部分页面没有可抽取的文字层，候选结果需要人工核对。" />}
+      <div className="import-review">
+        <section className="surface docs-card">
+          <div className="panel-head"><h2>候选 BOM</h2><span>{item.result?.rows.length || 0} 行</span></div>
+          <Input aria-label="筛选候选 BOM" placeholder="按位号、料号或描述筛选" value={filter} onChange={event => setFilter(event.target.value)} />
+          <Table<ParsedRow> rowKey="row_id" dataSource={rows} size="small" scroll={{ x: 420 }} pagination={{ pageSize: 15, hideOnSinglePage: true }}
+            rowClassName={row => row.row_id === selected?.row_id ? "selected-row" : ""}
+            locale={{ emptyText: active(item) ? "正在处理原文" : "暂无候选行" }}
+            columns={[
+              { title: "位号", dataIndex: "position", width: 60 },
+              { title: "料号", dataIndex: "part_number", width: 116 },
+              { title: "描述", dataIndex: "description" }, { title: "用量", width: 60,
+                render: (_, row) => row.quantity ?? "待核对" },
+              { title: "依据", width: 85, render: (_, row) => <Button type="link" size="small" onClick={() => {
+                setPage(row.pdf_page); setSelected(row);
+              }}>第 {row.pdf_page} 页</Button> },
+            ]} />
+        </section>
+        <section className="surface docs-card">
+          <div className="panel-head"><h2>PDF 原文</h2><span>{page} / {item.page_count}</span></div>
+          <div className="pdf-controls">
+            <Button disabled={page === 1} onClick={() => { setPage(page - 1); setSelected(undefined); }}>上一页</Button>
+            <Button disabled={page === item.page_count} onClick={() => { setPage(page + 1); setSelected(undefined); }}>下一页</Button>
+            {selected && <span className="meta">{source?.rotation ? "旋转页仅定位到原页" : "位号 " + selected.position + " · 原文行框"}</span>}
+          </div>
+          <PdfViewer key={version} url={"/api/" + path + "/pdf?" + new URLSearchParams({ principal })} number={page} source={source} row={selected} />
+          <details className="evidence-detail"><summary>版本指纹</summary><p>{item.sha256}</p></details>
+        </section>
+      </div>
+    </>}
+  </div>;
+}
+
+export function BomManager() {
+  const [params] = useSearchParams();
+  const document = params.get("document"), version = params.get("version");
+  if (document && version) return <ImportedDetail key={version} document={document} version={version} onBom />;
+  return <CatalogueBom />;
+}
+
+function CatalogueBom() {
+  const principal = usePrincipal();
+  const [version, setVersion] = useState("issue-B");
+  const [configuration, setConfiguration] = useState("630451-0200");
+  const [assembly, setAssembly] = useState("");
+  const [filter, setFilter] = useState("");
+  const options = useResource<Catalogue>("product/catalogue", { version, principal });
+  const includes = options.data?.configurations.includes(configuration);
+  const catalogue = useResource<Catalogue>(includes ? "product/catalogue" : null, { version, configuration, principal });
+  const data = useResource<{ lines: Row[] }>(assembly ? "product/bom" : null, { version, configuration, assembly, principal });
+  const rows = (data.data?.lines || []).filter(row =>
+    [row.part_number, row.bom_position, row.description].join(" ").toLowerCase().includes(filter.toLowerCase()));
+  return <div className="page docs-page"><Title name="BOM 管理" description="按版次和设备配置浏览受控装配清单。"
+    ><Link to="/documents">查看导入候选</Link></Title>
+    <section className="surface docs-card">
+      <div className="bom-toolbar">
+        <Select aria-label="BOM 资料版次" value={version} options={[{ value: "issue-B" }, { value: "2003" }]} onChange={value => { setAssembly(""); setVersion(value); }} />
+        <Select aria-label="BOM 设备配置" value={includes ? configuration : undefined} placeholder="选择配置"
+          options={options.data?.configurations.map(value => ({ value }))} onChange={value => { setAssembly(""); setConfiguration(value); }} />
+        <Select aria-label="BOM 装配" placeholder="选择装配" showSearch value={assembly || undefined}
+          options={catalogue.data?.assemblies.map(item => ({ value: item.assembly_number }))} onChange={setAssembly} />
+        <Input aria-label="搜索物料" placeholder="搜索料号、位号或描述" value={filter} onChange={event => setFilter(event.target.value)} />
+      </div>
+      <LoadState {...options} /><LoadState {...catalogue} /><LoadState {...data} />
+      {assembly ? <Table<Row> rowKey="occurrence_id" dataSource={rows} size="small" scroll={{ x: 530 }}
+        pagination={{ pageSize: 20, hideOnSinglePage: true }} columns={[
+          { title: "位号", dataIndex: "bom_position", width: 85 }, { title: "料号", dataIndex: "part_number" },
+          { title: "描述", dataIndex: "description" }, { title: "用量", dataIndex: "quantity", width: 80 },
+          { title: "证据", width: 110, render: (_, row) => <Link to={"/drawings/" + encodeURIComponent(assembly) + "?" +
+            new URLSearchParams({ version, configuration, occurrence: row.occurrence_id, sheet: "bom" })}>BOM {row.pdf_page} 页</Link> },
+        ]} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先选择装配，再搜索清单中的物料" />}
+    </section>
+  </div>;
+}

@@ -27,6 +27,8 @@ import mimetypes
 import sys
 import threading
 import traceback
+from email import policy as mime_policy
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -39,6 +41,7 @@ for candidate in (str(APP_DIR), str(APP_DIR.parent)):
         sys.path.insert(0, candidate)
 
 from workbench import adapters  # noqa: E402
+from partresolver import document_import  # noqa: E402
 
 STATIC_DIR = HERE / "static"
 DEFAULT_STORE = APP_DIR.parent / "pr_maintenance_r09" / "workbench" / "workbench.sqlite"
@@ -90,6 +93,7 @@ class State:
         self.store_path = Path(store_path)
         self.lock = threading.Lock()
         self.requests = 0
+        self.imports = document_import.Imports(store_path)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -112,6 +116,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         # A local demo still gets no-store: the audit view must always be fresh.
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if content_type == "application/pdf":
+            self.send_header("Content-Disposition", 'inline; filename="document.pdf"')
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -144,6 +152,69 @@ class Handler(BaseHTTPRequestHandler):
             raise adapters.WorkbenchRefused("bad_json", "请求体必须是 JSON 对象")
         return data
 
+    def _document_upload(self, query):
+        principal = self._document_role(query, "check:approve")
+        ctype = self.headers.get("Content-Type", "")
+        length = self.headers.get("Content-Length", "")
+        if not length.isascii() or not length.isdigit() or len(length) > 9:
+            raise document_import.Problem("invalid_body_length", "上传须提供有效的请求长度", 411)
+        size = int(length)
+        if not 0 < size <= document_import.MAX_BYTES + 65536:
+            self.close_connection = True
+            raise document_import.Problem("upload_size", "上传请求最大支持 20 MiB 的 PDF", 413)
+        if (not ctype.isascii() or not ctype.lower().startswith("multipart/form-data;")
+                or "\n" in ctype or "\r" in ctype):
+            self.close_connection = True
+            raise document_import.Problem("invalid_multipart", "请选择 PDF 并通过上传表单提交", 415)
+        raw = self.rfile.read(size)
+        body = BytesParser(policy=mime_policy.default).parsebytes(
+            ("Content-Type: " + ctype + "\r\nMIME-Version: 1.0\r\n\r\n").encode("ascii") + raw)
+        parts = {}
+        for item in body.iter_parts():
+            key = item.get_param("name", header="Content-Disposition")
+            if key not in ("file", "title", "edition") or key in parts:
+                raise document_import.Problem("invalid_multipart", "上传字段不正确")
+            parts[key] = item
+        if set(parts) != {"file", "title", "edition"} or not parts["file"].get_filename():
+            raise document_import.Problem("invalid_multipart", "需要文件、标题和版次")
+        try:
+            title = parts["title"].get_payload(decode=True).decode("utf-8", errors="strict")
+            edition = parts["edition"].get_payload(decode=True).decode("utf-8", errors="strict")
+        except UnicodeError as exc:
+            raise document_import.Problem("invalid_multipart", "上传字段须为 UTF-8") from exc
+        item = self.server.state.imports.import_pdf(
+            principal, parts["file"].get_filename(), title, edition, parts["file"].get_payload(decode=True))
+        return self._send(200 if item["duplicate"] else 202, {"ok": True, "result": item})
+
+    def _document_role(self, query, permission="case:observe"):
+        principal = query.get("principal")
+        if self.server.server_address[0] not in ("127.0.0.1", "::1"):
+            raise document_import.Problem("local_only", "文档导入仅在本机演示中开放", 403)
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            raise document_import.Problem("same_origin_required", "请从本站打开文档", 403)
+        adapters.require_permission(principal, permission)
+        return principal
+
+    def _document_get(self, path, query):
+        principal = self._document_role(query)
+        service = self.server.state.imports
+        if path == "/api/product/documents":
+            offset = query.get("offset", "0")
+            if not offset.isascii() or not offset.isdigit() or len(offset) > 6:
+                raise document_import.Problem("invalid_offset", "分页参数不正确")
+            result = service.list(principal, query.get("q", "")[:100], int(offset))
+        elif path.startswith("/api/product/parse-jobs/"):
+            result = service.job(principal, path.split("/")[-1])
+        else:
+            tail = path.removeprefix("/api/product/documents/").split("/")
+            if len(tail) not in (3, 4) or tail[1] != "versions" or (len(tail) == 4 and tail[3] != "pdf"):
+                raise document_import.Problem("not_found", "找不到该文档接口", 404)
+            document, _, version = tail[:3]
+            if len(tail) == 4:
+                return self._send(200, service.pdf(principal, document, version), "application/pdf")
+            result = service.version(principal, document, version)
+        return self._send(200, {"ok": True, "result": result})
+
     # ----------------------------------------------------------------- routes
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -157,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(path.lstrip("/"))
         except adapters.WorkbenchRefused as exc:
             return self._send(*refusal_response(exc))
+        except document_import.Problem as exc:
+            return self._error(exc.status, exc.code, str(exc))
         except FileNotFoundError:
             return self._error(404, "not_found", "没有这个资源: %s" % path)
         except Exception as exc:  # noqa: BLE001 - surfaced to the operator
@@ -167,10 +240,22 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         try:
+            if path == "/api/product/documents":
+                self.close_connection = True
+                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                return self._document_upload(query)
+            if path.startswith("/api/product/parse-jobs/") and path.endswith("/retry"):
+                self.close_connection = True
+                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                principal = self._document_role(query, "check:approve")
+                result = self.server.state.imports.retry(principal, path.split("/")[-2])
+                return self._send(202, {"ok": True, "result": result})
             body = self._body()
             return self._api_post(path, body)
         except adapters.WorkbenchRefused as exc:
             return self._send(*refusal_response(exc))
+        except document_import.Problem as exc:
+            return self._error(exc.status, exc.code, str(exc))
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             return self._error(500, "server_error", "%s: %s" % (type(exc).__name__, exc))
@@ -191,6 +276,10 @@ class Handler(BaseHTTPRequestHandler):
     def _api_get(self, path, query):
         store = self.server.state.store_path
         principal = query.get("principal", "tech:demo")
+
+        if (path == "/api/product/documents" or path.startswith("/api/product/documents/")
+                or path.startswith("/api/product/parse-jobs/")):
+            return self._document_get(path, query)
 
         if path == "/api/health":
             return self._send(200, {
@@ -385,6 +474,7 @@ def build_server(store_path=None, host="127.0.0.1", port=8765):
     state = State(store_path or DEFAULT_STORE)
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.state = state
+    state.imports.recover()
     return httpd
 
 
