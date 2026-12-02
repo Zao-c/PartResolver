@@ -479,25 +479,26 @@ class Handler(BaseHTTPRequestHandler):
                         raise adapters.WorkbenchRefused("operation_required", "缺少有效的申请操作编号") from exc
                     body = dict(body, thread="PR1-" + operation, operation_id=operation)
                 with self.server.state.lock:
-                    result = adapters.run_request(
-                        store,
-                        text=body.get("text") or "",
-                        thread=body.get("thread") or "WORKBENCH",
-                        principal_id=principal,
-                        confirmed_by=body.get("confirmed_by"),
-                        configuration=body.get("configuration"),
-                        version=body.get("version"),
-                        position=body.get("position"),
-                        quantity=body.get("quantity"),
-                        operation_id=body.get("operation_id"),
-                        # The browser must submit the evidence identity it showed.
-                        # The service re-checks it against the claimed version and
-                        # against this revision's engineering check.
-                        occurrence_id=body.get("occurrence_id"),
-                        evidence_id=body.get("evidence_id"),
-                        document_version_id=body.get("document_version_id"),
-                        asset_id=body.get("asset_id"),
-                    )
+                    result = adapters.replay_product_request(store, body) if path == "/api/product/case" else None
+                    if result is None:
+                        result = adapters.run_request(
+                            store,
+                            text=body.get("text") or "",
+                            thread=body.get("thread") or "WORKBENCH",
+                            principal_id=principal,
+                            confirmed_by=body.get("confirmed_by"),
+                            configuration=body.get("configuration"),
+                            version=body.get("version"),
+                            position=body.get("position"),
+                            quantity=body.get("quantity"),
+                            operation_id=body.get("operation_id"),
+                            # Verify the browser's evidence against the claimed
+                            # edition and this revision's engineering check.
+                            occurrence_id=body.get("occurrence_id"),
+                            evidence_id=body.get("evidence_id"),
+                            document_version_id=body.get("document_version_id"),
+                            asset_id=body.get("asset_id"),
+                        )
                 return self._send(200, {"ok": True, "result": result})
 
             if path == "/api/asset/retrofit":

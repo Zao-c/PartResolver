@@ -90,8 +90,15 @@ test("real workbench chat, edition evidence, drawing and draft readback", async 
   await page.reload();
   await expect(page.getByRole("heading", { name: requestId })).toBeVisible();
   await page.screenshot({ path: resolve(screenshots, "pr1-request.png") });
-  const duplicate = await page.request.post("/api/product/case", { data: payload });
-  expect((await duplicate.json()).result.request.request_id).toBe(requestId);
+  const duplicates = await Promise.all([1, 2].map(() => page.request.post("/api/product/case", { data: payload })));
+  for (const duplicate of duplicates) {
+    const replay = (await duplicate.json()).result;
+    expect(replay.request.request_id).toBe(requestId);
+    expect(replay.revision).toBe(result.revision);
+  }
+  const changedQuantity = await page.request.post("/api/product/case", { data: { ...payload, quantity: 2 } });
+  expect(changedQuantity.status()).toBe(400);
+  expect((await changedQuantity.json()).code).toBe("operation_id_conflict");
   const wrongIdentity = await page.request.get("/api/product/requests/" + encodeURIComponent(requestId) + "?principal=tech%3Ademo");
   expect(wrongIdentity.status()).toBe(403);
   const wrongVersion = await page.request.post("/api/product/case", { data: { ...payload, version: "2003" } });
@@ -104,6 +111,19 @@ test("real workbench chat, edition evidence, drawing and draft readback", async 
   expect(auditor.status()).toBe(403);
   const overview = await query(page, "/api/product/overview?principal=eng%3Ademo&version=issue-B");
   expect(overview.pending_count).toBe(1);
+  const auditBefore = await query(page, "/api/product/audit/" + encodeURIComponent(result.case_id) + "?principal=auditor%3Ademo");
+  expect(auditBefore.case.case_revision).toBe(result.revision);
+  expect(auditBefore.observations).toHaveLength(1);
+  await page.getByRole("button", { name: "审批通过" }).click();
+  await page.getByRole("button", { name: "确认通过" }).click();
+  await page.getByRole("button", { name: "模拟提报" }).click();
+  const deliveryResponse = page.waitForResponse(res => new URL(res.url()).pathname === "/api/product/request-action" && res.request().method() === "POST");
+  await page.getByRole("button", { name: "确认提报" }).click();
+  const delivery = (await (await deliveryResponse).json()).result;
+  expect(delivery.request.request_id).toBe(requestId);
+  await page.getByRole("link", { name: "查看工单回执" }).click();
+  await expect(page.getByText(delivery.delivery.receipt_id, { exact: true })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshots, "main-p01-receipt.png") });
 });
 
 test("narrow desktop and latest drawing context", async ({ page }) => {

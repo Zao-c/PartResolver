@@ -1505,6 +1505,56 @@ def product_bom(assembly, version, configuration, principal):
             "row_count": len(lines), "returned": len(lines), "complete": True, "lines": lines}
 
 
+def replay_product_request(store_path, body):
+    """Return an already-written product draft without re-entering its case graph."""
+    if not Path(store_path).is_file():
+        return None
+    with closing(open_store_readonly(store_path)) as conn:
+        conn.execute("BEGIN")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(part_request)")}
+        if "operation_id" not in columns:
+            return None
+        row = conn.execute(
+            "SELECT r.request_id, r.requested_by, r.confirmed_by, r.case_id, r.case_revision,"
+            " c.thread_id, c.bound_configuration, c.requested_configuration, o.text_raw"
+            " FROM part_request r LEFT JOIN maintenance_case c ON c.case_id=r.case_id"
+            " LEFT JOIN observation o ON o.case_id=r.case_id AND o.revision=r.case_revision"
+            " WHERE r.operation_id=?", (body["operation_id"],)).fetchone()
+        if row is None:
+            return None
+        if (row["thread_id"], row["requested_by"], row["confirmed_by"]) != (
+                body["thread"], body["principal_id"], body["confirmed_by"]):
+            raise WorkbenchRefused("operation_id_conflict", "操作编号已关联另一笔申请")
+        record = request_mod.read_back(conn, row["request_id"])
+        lines = record["lines"]
+        line = lines[0] if len(lines) == 1 else {}
+        version = line.get("document_version_id")
+        try:
+            same_version = all(
+                body.get(key) in (None, "") or evidence.resolve_version(body[key]) == version
+                for key in ("version", "document_version_id"))
+            same_quantity = float(body.get("quantity")) == line.get("request_quantity")
+        except (ValueError, TypeError, OverflowError):
+            same_version = same_quantity = False
+        configuration = row["bound_configuration"] or row["requested_configuration"]
+        position = body.get("position")
+        if not (line and same_version and same_quantity
+                and (body.get("text") or "") == row["text_raw"]
+                and body.get("configuration") in (None, "", configuration)
+                and (body.get("asset_id") or None) == (line.get("asset_id") or None)
+                and (position is None or str(position).strip() == line.get("bom_position"))
+                and (body.get("occurrence_id") or body.get("evidence_id"))
+                and all(not body.get(key) or body[key] == line.get(key)
+                        for key in ("occurrence_id", "evidence_id"))):
+            raise WorkbenchRefused("operation_id_conflict", "同一操作编号的申请内容已变化，请重新确认")
+        return {
+            "case_id": row["case_id"], "thread": row["thread_id"],
+            "status": "REQUEST_DRAFTED", "revision": row["case_revision"],
+            "request": dict(record["request"], created=False, existing=True, same_operation=True),
+            "readback": record,
+        }
+
+
 def _product_request_scope(principal):
     _require_case_reader(principal, "需求申请")
     return "case:read" in policy.resolve_principal(principal)["permissions"]
