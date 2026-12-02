@@ -91,7 +91,8 @@ class TestDuplicateSheetConvergence(unittest.TestCase):
                 self.assertFalse(result["found"])
                 self.assertEqual(result["verification"], "pending")
                 self.assertIsNone(result["drawing_pdf_page"])
-                self.assertIsNone(result["disambiguation"])
+                self.assertEqual(result["disambiguation"],
+                                 {"kind": "different_sheets", "candidates": [1, 2]})
 
 
 class TestLocatedAssemblies(unittest.TestCase):

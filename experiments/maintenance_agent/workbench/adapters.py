@@ -481,20 +481,28 @@ def drawing_page(assembly_number, version=None, principal_id="tech:demo",
     if record and record.get("assembly_number") != located.get("assembly_number"):
         record = None
     hotspots = drawing_hotspots.lookup(located, record, pdf, sources.require_path)
-    return {
+    return dict(_drawing_review(located), **{
         "occurrence_pdf_page": record.get("pdf_page") if record else None,
+        "pdf_path": located.get("pdf_path"),
+        "hotspots": hotspots,
+        "hotspot_status": ("LEADER" if hotspots[0]["leader"] else "LABEL_ONLY") if hotspots else "UNVERIFIED",
+    })
+
+
+def _drawing_review(located):
+    return {
         "found": bool(located.get("found")),
         "assembly_number": located.get("assembly_number"),
         "drawing_reference": located.get("drawing_reference"),
+        "drawing_reference_source": located.get("drawing_reference_source"),
         "drawing_pdf_page": located.get("drawing_pdf_page"),
         "bom_pdf_page": located.get("bom_pdf_page"),
         "verification": located.get("verification"),
         "reason": located.get("reason"),
-        "pdf_path": located.get("pdf_path"),
         "pdf_sha256": located.get("pdf_sha256"),
         "expected_pdf_sha256": located.get("expected_pdf_sha256"),
-        "hotspots": hotspots,
-        "hotspot_status": ("LEADER" if hotspots[0]["leader"] else "LABEL_ONLY") if hotspots else "UNVERIFIED",
+        "candidates": located.get("candidates", []),
+        "disambiguation": located.get("disambiguation"),
     }
 
 
@@ -1456,6 +1464,32 @@ def product_catalogue(version, configuration, principal):
     return {"document_version_id": version_id, "configurations": configurations,
             "assemblies": relations.assemblies_in_configuration(configuration, version_id)
             if configuration else []}
+
+
+def product_assembly_links(version, configuration, principal):
+    catalogue = product_catalogue(version, configuration, principal)
+    if not configuration:
+        raise WorkbenchRefused("unknown_configuration", "请选择当前版次的有效配置")
+    version_id = catalogue["document_version_id"]
+    return {"document_version_id": version_id, "configuration": configuration,
+            "links": relations.assembly_links(configuration, version_id)}
+
+
+def product_drawing_check(assemblies, version, configuration, principal):
+    catalogue = product_catalogue(version, configuration, principal)
+    requested = list(dict.fromkeys(item.strip() for item in (assemblies or "").split(",") if item.strip()))
+    if not 1 <= len(requested) <= 8:
+        raise WorkbenchRefused("bad_batch", "请选择 1 至 8 个装配进行核对")
+    known = {item["assembly_number"] for item in catalogue["assemblies"]}
+    if not known.issuperset(requested):
+        raise WorkbenchRefused("unknown_assembly", "待核对装配必须属于当前配置与版次")
+    try:
+        pdf = _page_render_gate(version)
+        located = evidence.locate_drawing_pages(requested, catalogue["document_version_id"], pdf_path=pdf)
+    except PermissionError as exc:
+        raise WorkbenchRefused("drawing_source_not_authorised", "当前资料未授权审图查页") from exc
+    return {"configuration": configuration, "document_version_id": catalogue["document_version_id"],
+            "results": [_drawing_review(item) for item in located]}
 
 
 def product_bom(assembly, version, configuration, principal):

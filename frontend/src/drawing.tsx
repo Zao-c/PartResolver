@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Input, Modal, Select, Table, Tag } from "antd";
 import { AimOutlined, MinusOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, isCitable, useResource, type Catalogue, type Draft, type Drawing, type Preview, type Row, type Scope, type Sheet } from "./api";
+import { api, isCitable, useResource, type AssemblyLink, type Catalogue, type Draft, type Drawing, type Preview, type Row, type Scope, type Sheet } from "./api";
+import { AssemblyHierarchy, BatchDrawingCheck, DrawingCandidates } from "./drawing-review";
 import { LoadState, Title, usePrincipal } from "./shared";
 
 const editions = [{ value: "issue-B", label: "Issue B" }, { value: "2003", label: "2003" }];
+const BOM_PAGE_SIZE = 60;
 function label(row: Row) { return [row.bom_position || "—", row.part_number].join(" · "); }
 
 type Layer = { box?: Preview["bbox"]; path?: [number, number][] };
@@ -125,10 +127,13 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
   const sessionId = params.get("sessionId");
   const asset = params.get("asset") || undefined;
   const sheetMode = params.get("sheet") === "bom" ? "bom" : "drawing";
+  const requestedCandidate = Number(params.get("candidate"));
   const scope: Scope = { principal, version, configuration, asset_id: asset };
   const catalog = useResource<Catalogue>("product/catalogue", { version, principal });
   const configured = catalog.data?.configurations.includes(configuration);
   const list = useResource<Catalogue>(configured ? "product/catalogue" : null, { version, configuration, principal });
+  const hierarchy = useResource<{ links: AssemblyLink[] }>(configured && assembly ? "product/assembly-links" : null,
+    { principal, version, configuration });
   const inConfig = list.data?.assemblies.some(item => item.assembly_number === assembly);
   const bom = useResource<{ lines: Row[]; document_version_id: string; row_count: number }>(inConfig ? "product/bom" : null,
     { assembly, configuration, version, principal });
@@ -137,19 +142,25 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
   const citation = useResource<Row>(row ? "evidence" : null, { occurrence: row?.occurrence_id, version, principal });
   const [filter, setFilter] = useState("");
   const [bomFilter, setBomFilter] = useState("");
+  const [bomNavigation, setBomNavigation] = useState<{ context: string; page: number }>();
   const [revealRow, setRevealRow] = useState(false);
   const table = useRef<HTMLDivElement>(null);
 
   const [preview, setPreview] = useState<{ key: string; sequence: number }>();
   const [sequence, setSequence] = useState(0);
-  const contextKey = [principal, version, configuration, assembly, entry, sheetMode].join("/");
-  const computedPage = sheetMode === "bom" ? row?.pdf_page || drawing.data?.bom_pdf_page : drawing.data?.drawing_pdf_page;
-  const page = computedPage;
-  const pageResult = useResource<Sheet>(page && drawing.data?.verification === "verified" ? "page" : null,
+  const candidatePage = sheetMode === "drawing" && drawing.data?.disambiguation
+    && drawing.data.candidates.includes(requestedCandidate) ? requestedCandidate : undefined;
+  const contextKey = [principal, version, configuration, assembly, entry, sheetMode, candidatePage].join("/");
+  const page = sheetMode === "bom" ? row?.pdf_page || drawing.data?.bom_pdf_page : candidatePage ?? drawing.data?.drawing_pdf_page;
+  const expectedSha = drawing.data?.expected_pdf_sha256;
+  const identityVerified = Boolean(expectedSha && expectedSha === drawing.data?.pdf_sha256);
+  const canRender = identityVerified && (sheetMode === "bom" || candidatePage !== undefined || drawing.data?.verification === "verified");
+  const pageResult = useResource<Sheet>(page && canRender ? "page" : null,
     { page, version, principal, dpi: 125 });
   const sheet = pageResult.data;
-  const sheetReady = sheet && sheet.page === page && sheet.sha_matches && sheet.pdf_sha256 === drawing.data?.expected_pdf_sha256;
-  const onOriginalDrawing = sheetMode === "drawing" && page === drawing.data?.drawing_pdf_page;
+  const sheetReady = sheet && sheet.page === page && sheet.sha_matches && sheet.pdf_sha256 === expectedSha;
+  const onOriginalDrawing = sheetMode === "drawing" && !candidatePage
+    && drawing.data?.verification === "verified" && page === drawing.data?.drawing_pdf_page;
   const previewKey = contextKey + "/" + page;
   const previewRun = useResource<Preview>(preview?.key === previewKey && row && sheetReady && onOriginalDrawing ? "leader-preview" : null,
     { occurrence: row?.occurrence_id, version, principal, request: preview?.sequence });
@@ -166,24 +177,42 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
   useEffect(() => {
     setPreview(undefined); setRevealRow(false);
   }, [contextKey]);
-  useEffect(() => {
-    if (!revealRow || !entry) return;
-    const el = Array.from(table.current?.querySelectorAll("tr[data-row-key]") || [])
-      .find(node => node.getAttribute("data-row-key") === entry);
-    el?.scrollIntoView({ block: "nearest" });
-  }, [entry, revealRow]);
   function update(next: Record<string, string | null>) {
     const updated = new URLSearchParams(params);
     for (const [key, value] of Object.entries(next)) value == null ? updated.delete(key) : updated.set(key, value);
     setParams(updated);
   }
-  function chooseAssembly(value: string) {
+  function chooseAssembly(value: string, source?: AssemblyLink) {
     const updated = new URLSearchParams(params);
     updated.set("configuration", configuration); updated.set("version", version);
-    updated.delete("occurrence"); updated.set("sheet", "drawing");
+    updated.delete("occurrence"); updated.delete("candidate"); updated.set("sheet", source ? "bom" : "drawing");
+    if (source) {
+      updated.set("occurrence", source.node_id);
+      setBomFilter(""); setBomNavigation(undefined);
+    }
     navigate("/drawings/" + encodeURIComponent(value) + "?" + updated);
   }
   const lines = (bom.data?.lines || []).filter(item => [item.part_number, item.bom_position, item.description].join(" ").toLowerCase().includes(bomFilter.toLowerCase()));
+  const rowIndex = lines.findIndex(item => item.occurrence_id === entry);
+  const tableContext = JSON.stringify([principal, version, configuration, assembly, entry, bomFilter]);
+  const bomPage = bomNavigation?.context === tableContext && !revealRow ? bomNavigation.page
+    : Math.max(1, Math.floor(rowIndex / BOM_PAGE_SIZE) + 1);
+  useEffect(() => {
+    if (rowIndex < 0 || !entry) return;
+    const element = Array.from(table.current?.querySelectorAll("tr[data-row-key]") || [])
+      .find(node => node.getAttribute("data-row-key") === entry);
+    if (revealRow) {
+      element?.scrollIntoView({ block: "nearest" });
+    } else if (element) {
+      const body = element.closest(".ant-table-body");
+      if (body) {
+        const rowBounds = element.getBoundingClientRect();
+        const bodyBounds = body.getBoundingClientRect();
+        if (rowBounds.bottom > bodyBounds.bottom) body.scrollTop += rowBounds.bottom - bodyBounds.bottom;
+        if (rowBounds.top < bodyBounds.top) body.scrollTop += rowBounds.top - bodyBounds.top;
+      }
+    }
+  }, [entry, rowIndex, bomPage, revealRow]);
   const assemblies = (list.data?.assemblies || []).filter(item => item.assembly_number.includes(filter));
   const currentAssembly = assemblies.find(item => item.assembly_number === assembly);
   const visibleAssemblies = currentAssembly
@@ -195,17 +224,24 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
     </Title>
     <div className="drawing-scope surface">
       <label>资料版次 <Select aria-label="资料版次" value={version} options={editions}
-        onChange={value => update({ version: value, occurrence: null })} /></label>
+        onChange={value => update({ version: value, occurrence: null, candidate: null })} /></label>
       <label>设备配置 <Select aria-label="审图设备配置" value={configured ? configuration : undefined}
         placeholder="选择当前版次的配置" options={(catalog.data?.configurations || []).map(value => ({ value }))}
-        onChange={value => update({ configuration: value, occurrence: null })} /></label>
+        onChange={value => update({ configuration: value, occurrence: null, candidate: null })} /></label>
       {assembly && <span className="version-chip">装配 {assembly}</span>}
     </div>
     <LoadState {...catalog} /><LoadState {...list} />
     <div className="review-grid">
       <aside className="surface assemblies">
-        <div className="panel-head"><h2>装配与物料</h2></div>
+        <div className="panel-head"><h2>装配与物料</h2>
+          <BatchDrawingCheck key={[principal, version, configuration].join("/")} scope={scope}
+            assemblies={visibleAssemblies.map(item => item.assembly_number)} openAssembly={chooseAssembly} />
+        </div>
         <Input prefix={<SearchOutlined />} aria-label="搜索装配" placeholder="搜索装配号" value={filter} onChange={event => setFilter(event.target.value)} />
+        <LoadState {...hierarchy} />
+        {inConfig && assembly && hierarchy.data && <AssemblyHierarchy key={[principal, version, configuration, assembly].join("/")}
+          assembly={assembly} links={hierarchy.data.links} openAssembly={chooseAssembly}
+          openSource={link => chooseAssembly(link.parent_id, link)} />}
         <div className="assembly-tree">
           {visibleAssemblies.map(item =>
             <div key={item.assembly_number}>
@@ -229,20 +265,23 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
           <LoadState {...drawing} />
           {drawing.data && <>
             <div className="sheet-tabs">
-              <Button type={sheetMode === "drawing" ? "primary" : "default"} onClick={() => update({ sheet: "drawing" })}>装配图 {drawing.data.drawing_pdf_page ?? "—"}</Button>
-              <Button type={sheetMode === "bom" ? "primary" : "default"} onClick={() => update({ sheet: "bom" })}>BOM {row?.pdf_page || drawing.data.bom_pdf_page || "—"}</Button>
+              <Button type={sheetMode === "drawing" && !candidatePage ? "primary" : "default"}
+                onClick={() => update({ sheet: "drawing", candidate: null })}>装配图 {drawing.data.drawing_pdf_page ?? "—"}</Button>
+              <Button type={sheetMode === "bom" ? "primary" : "default"}
+                onClick={() => update({ sheet: "bom", candidate: null })}>BOM {row?.pdf_page || drawing.data.bom_pdf_page || "—"}</Button>
               {sheetReady && onOriginalDrawing && row && <Button onClick={() => {
                 setSequence(sequence + 1); setPreview({ key: previewKey, sequence: sequence + 1 });
               }}>预览引线</Button>}
             </div>
-            {!page || drawing.data.verification !== "verified" ?
-              <Alert type="warning" title="无法唯一核验该图面，请回查证据并人工核对。" /> : null}
+            <DrawingCandidates drawing={drawing.data} selected={candidatePage}
+              inspect={value => update({ sheet: "drawing", candidate: String(value) })} />
+            {!page || !canRender ? <Alert type="warning" title="无法唯一核验该图面，请回查证据并人工核对。" /> : null}
             <LoadState {...pageResult} />
             {sheet && !sheetReady && <Alert type="error" title="原页与版次哈希不一致，已清除图层。" />}
             {sheetReady && sheet && <Viewport key={previewKey} sheet={sheet} layer={layer} position={row?.bom_position} pick={() => {
               setBomFilter(""); setRevealRow(true);
             }} />}
-            {sheetReady && <div className="sheet-note"><span>{onOriginalDrawing ? layerText : "原页证据"}
+            {sheetReady && <div className="sheet-note"><span>{onOriginalDrawing ? layerText : candidatePage ? "候选原页 · 仅供核对" : "原页证据"}
               {onOriginalDrawing && previewRun.loading && " · 正在核对引线"}
               {onOriginalDrawing && previewRun.error && " · 引线读取失败"}</span>
               <span>PDF 第 {page} 页</span>
@@ -253,7 +292,10 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
           <div className="panel-head"><h2>BOM 明细</h2><span>{bom.data?.row_count ?? 0} 行</span></div>
           <Input aria-label="筛选 BOM" placeholder="筛选位号、料号或描述" value={bomFilter} onChange={event => setBomFilter(event.target.value)} />
           <LoadState {...bom} />
-          <Table<Row> size="small" rowKey="occurrence_id" dataSource={lines} pagination={lines.length > 60 ? { pageSize: 60, hideOnSinglePage: true } : false}
+          <Table<Row> size="small" rowKey="occurrence_id" dataSource={lines} pagination={lines.length > BOM_PAGE_SIZE ? {
+            pageSize: BOM_PAGE_SIZE, current: bomPage, showSizeChanger: false,
+            onChange: next => { setRevealRow(false); setBomNavigation({ context: tableContext, page: next }); },
+          } : false}
             scroll={{ x: 430, y: 280 }} rowClassName={item => item.occurrence_id === entry ? "selected-row" : ""}
             columns={[
               { title: "位号", dataIndex: "bom_position", width: 95,

@@ -18,9 +18,16 @@ type Point = [number, number];
 type Box = [number, number, number, number];
 export type Hotspot = { bbox: Box; leader?: Point[]; page_rect?: Box };
 export type Drawing = {
-  found: boolean; verification: string; reason?: string; drawing_pdf_page?: number;
+  assembly_number: string; found: boolean; verification: string; reason?: string; drawing_pdf_page?: number;
   occurrence_pdf_page?: number; bom_pdf_page?: number; drawing_reference?: string;
-  pdf_sha256?: string; expected_pdf_sha256?: string; hotspots?: Hotspot[];
+  drawing_reference_source?: "bom_page_metadata" | "bom_page_header_recovery" | "absent";
+  pdf_sha256?: string; expected_pdf_sha256?: string; hotspots?: Hotspot[]; candidates: number[];
+  disambiguation?: { kind: "duplicate_sheets" | "different_sheets" };
+};
+export type AssemblyLink = {
+  assembly_number: string; parent_id: string; node_id: string; position: string;
+  pdf_page: number; evidence_id: string; document_version_id: string; document_id: string;
+  source: "bom_row_exact_part_number";
 };
 export type Sheet = {
   page: number; png_base64: string; width: number; height: number; page_rect: Box;

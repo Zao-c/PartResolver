@@ -18,6 +18,7 @@ Nothing here writes. The SQLite handle is mode=ro&immutable=1.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -262,18 +263,6 @@ def bom_page_metadata(assembly_number, document_version=None, db_path=None) -> l
         conn.close()
 
 
-def _pdf_identity(path) -> dict:
-    """Physical identity of the file we are about to read.
-
-    R01-C: the old locator trusted page TEXT only, so a decoy PDF with a similar
-    drawing number passed. A citation has to name the bytes, not the page.
-    """
-    p = Path(path)
-    if not p.is_file():
-        return {"exists": False, "sha256": None}
-    return {"exists": True, "sha256": sources.sha256_file(p), "bytes": p.stat().st_size}
-
-
 def _drawing_sheet_verdict(text, ref) -> dict:
     """Decide whether one page IS the drawing sheet for this exact reference.
 
@@ -420,8 +409,11 @@ def _locate_drawing_core(meta, doc, search_radius=4) -> dict:
         "drawing_pdf_page": candidates[0] if found else None,
         "candidates": candidates,
         "rejected": rejected,
-        "disambiguation": ({"kind": "duplicate_sheets", "picked": "first",
-                            "candidates": candidates} if duplicate else None),
+        "disambiguation": (
+            {"kind": "duplicate_sheets", "picked": "first", "candidates": candidates}
+            if duplicate else
+            {"kind": "different_sheets", "candidates": candidates} if len(candidates) > 1 else None
+        ),
         "found": found,
         "verification": "verified" if found else "pending",
         "reason": None if found else (
@@ -450,42 +442,51 @@ def locate_drawing_page(assembly_number, document_version=None, db_path=None,
       * several candidate pages converge to the first one only when the drawing
         content matches, ignoring a standalone printed page number.
     """
+    return locate_drawing_pages([assembly_number], document_version, db_path,
+                                search_radius, pdf_path)[0]
+
+
+def locate_drawing_pages(assemblies, document_version=None, db_path=None,
+                         search_radius=4, pdf_path=None):
+    """Use one authorized byte snapshot for every page check in this request."""
     version = resolve_version(document_version)
     pdf = Path(pdf_path) if pdf_path else config.W3_PDF_ISSUE_B
-    meta = bom_page_metadata(assembly_number, version, db_path)
-    if not meta:
-        return {"assembly_number": assembly_number, "found": False,
-                "reason": "assembly has no BOM page in this version"}
-
+    requested = [(assembly, bom_page_metadata(assembly, version, db_path)) for assembly in assemblies]
+    missing = "assembly has no BOM page in this version"
+    if not any(meta for _, meta in requested):
+        return [{"assembly_number": assembly, "found": False, "reason": missing}
+                for assembly, _ in requested]
     sources.require_path(pdf, "read_local", "drawing_page")
-    identity = _pdf_identity(pdf)
+    try:
+        snapshot = pdf.read_bytes()
+    except FileNotFoundError:
+        snapshot = None
+    digest = hashlib.sha256(snapshot).hexdigest() if snapshot is not None else None
     expected = version_sha(version, db_path)
     base = {
-        "assembly_number": assembly_number,
         "pdf_path": str(pdf),
-        "pdf_sha256": identity["sha256"],
+        "pdf_sha256": digest,
         "expected_pdf_sha256": expected,
     }
-    # R01-C (round 2): a MISSING expected SHA used to skip verification entirely,
-    # so an unstamped document could still be reported as verified. Verification
-    # now requires an expectation to compare against.
-    if not expected:
-        return dict(base, found=False, drawing_pdf_page=None, candidates=[],
-                    verification="pending",
-                    reason="no expected sha256 for this document version; nothing to verify against")
-    if identity["sha256"] is None or identity["sha256"] != expected:
-        return dict(base, found=False, drawing_pdf_page=None, candidates=[],
-                    verification="pending",
-                    reason="pdf_sha256 does not match the document version")
+    def pending(reason, verification="pending"):
+        return [dict(base, assembly_number=assembly, found=False, drawing_pdf_page=None,
+                     bom_pdf_page=meta[0]["pdf_page"] if meta else None,
+                     candidates=[], verification=verification, reason=reason if meta else missing)
+                for assembly, meta in requested]
+
+    if not expected or digest != expected:
+        reason = ("no expected sha256 for this document version; nothing to verify against"
+                  if not expected else "pdf_sha256 does not match the document version")
+        return pending(reason)
     try:
         import fitz
     except ImportError:
-        return dict(base, found=False, drawing_pdf_page=None, candidates=[],
-                    verification="unverified", reason="PyMuPDF not available")
+        return pending("PyMuPDF not available", "unverified")
 
-    with fitz.open(str(pdf)) as doc:
-        core = _locate_drawing_core(meta, doc, search_radius)
-    return dict(base, **core)
+    with fitz.open(stream=snapshot, filetype="pdf") as doc:
+        return [dict(base, **_locate_drawing_core(meta, doc, search_radius)) if meta
+                else {"assembly_number": assembly, "found": False, "reason": missing}
+                for assembly, meta in requested]
 
 
 def version_sha(document_version=None, db_path=None):

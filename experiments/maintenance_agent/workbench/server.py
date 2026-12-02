@@ -306,6 +306,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "result": adapters.product_catalogue(
                 query.get("version"), query.get("configuration"), query.get("principal"))})
 
+        if path == "/api/product/assembly-links":
+            return self._send(200, {"ok": True, "result": adapters.product_assembly_links(
+                query.get("version"), query.get("configuration"), principal)})
+
+        if path == "/api/product/drawing-check":
+            return self._send(200, {"ok": True, "result": adapters.product_drawing_check(
+                query.get("assemblies"), query.get("version"), query.get("configuration"), principal)})
+
         if path == "/api/product/bom":
             return self._send(200, {"ok": True, "result": adapters.product_bom(
                 query.get("assembly"), query.get("version"), query.get("configuration"),

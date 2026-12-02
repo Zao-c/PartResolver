@@ -112,6 +112,37 @@ def assemblies_in_configuration(configuration_id, document_version=None, db_path
         conn.close()
 
 
+def assembly_links(configuration_id, document_version=None, db_path=None) -> list:
+    """Direct BOM references to another indexed assembly in the same scope."""
+    version = evidence.resolve_version(document_version)
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """SELECT o.assembly_number AS parent_id, o.part_number AS assembly_number,
+                      o.occurrence_id AS node_id, o.bom_pos AS position, e.pdf_page,
+                      e.evidence_id, e.document_version_id, e.document_id
+               FROM bom_occurrence_v o
+               JOIN bom_evidence_v e ON e.occurrence_id=o.occurrence_id
+                    AND e.document_version_id=o.document_version_id
+                    AND e.document_id=o.document_id AND e.pdf_page=o.pdf_page
+               JOIN source_document_version v ON v.document_version_id=e.document_version_id
+                    AND v.source_sha256=e.pdf_sha256
+               WHERE o.document_version_id=? AND o.configuration_id=?
+                 AND e.evidence_kind='bom_row'
+                 AND EXISTS (
+                     SELECT 1 FROM bom_occurrence_v child
+                     WHERE child.document_version_id=o.document_version_id
+                       AND child.configuration_id=o.configuration_id
+                       AND child.assembly_number=o.part_number
+                 )
+               ORDER BY o.assembly_number, o.pdf_page, o.row_ordinal, o.occurrence_id""",
+            (version, configuration_id),
+        )
+        return [dict(row, source="bom_row_exact_part_number") for row in rows]
+    finally:
+        conn.close()
+
+
 def occurrences_by_description(description, document_version=None, db_path=None) -> list:
     """Every physical occurrence that carries this description.
 
