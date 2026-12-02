@@ -95,7 +95,11 @@ function DraftAction({ row, citation, scope, enabled }: { row: Row; citation?: R
         occurrence_id: row.occurrence_id, evidence_id: row.evidence_id, document_version_id: row.document_version_id,
       });
       if (result.status !== "REQUEST_DRAFTED" || !result.request?.request_id) {
-        throw new Error(result.reasons?.map(reason => typeof reason === "string" ? reason : (reason.message || reason.code)).join("、") || "未生成需求单，请检查证据与配置。");
+        throw new Error(result.reasons?.map(reason => {
+          const code = typeof reason === "string" ? reason : reason.code;
+          if (code === "inventory_insufficient") return "申请数量超过可用库存，请核对库存并调整数量。";
+          return typeof reason === "string" ? reason : reason.message || code;
+        }).join("、") || "未生成需求单，请检查证据与配置。");
       }
       sessionStorage.removeItem(key);
       navigate("/requests/" + encodeURIComponent(result.request.request_id));

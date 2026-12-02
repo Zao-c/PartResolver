@@ -1505,15 +1505,97 @@ def product_bom(assembly, version, configuration, principal):
             "row_count": len(lines), "returned": len(lines), "complete": True, "lines": lines}
 
 
-def product_request(store_path, request_id, principal):
-    require_permission(principal, "case:observe")
+def _product_request_scope(principal):
+    _require_case_reader(principal, "需求申请")
+    return "case:read" in policy.resolve_principal(principal)["permissions"]
+
+
+def product_request_queue(store_path, status, page, principal):
+    audit_reader = _product_request_scope(principal)
+    try:
+        page = int(page or "1")
+    except ValueError:
+        page = 0
+    if not 1 <= page <= 100000 or status not in (None, "DRAFT", "APPROVED", "DELIVERED", "BLOCKED"):
+        raise WorkbenchRefused("invalid_queue_filter", "请选择有效的申请状态和页码")
+    result = {"items": [], "total": 0, "page": page, "page_size": 20}
+    if not Path(store_path).is_file():
+        return result
+    conditions, params = [], []
+    if not audit_reader:
+        conditions.append("r.requested_by=?")
+        params.append(principal)
+    if status:
+        conditions.append("r.status=?")
+        params.append(status)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    with closing(open_store_readonly(store_path)) as conn:
+        if request_mod._has_requests_table(conn):
+            line_columns = {row["name"] for row in conn.execute("PRAGMA table_info(part_request_line)")}
+            asset_column = "l.asset_id" if "asset_id" in line_columns else "NULL AS asset_id"
+            result["total"] = conn.execute("SELECT COUNT(*) FROM part_request r" + where, params).fetchone()[0]
+            result["items"] = [dict(row) for row in conn.execute(
+                "SELECT r.request_id, r.status, r.updated_at, l.part_number, " + asset_column + ","
+                " l.request_quantity, l.unit FROM part_request r LEFT JOIN part_request_line l"
+                " ON l.request_id=r.request_id AND l.line_no=1" + where +
+                " ORDER BY r.updated_at DESC, r.request_id DESC LIMIT 20 OFFSET ?",
+                [*params, (page - 1) * 20])]
+    return result
+
+
+def product_request(store_path, request_id, principal, *, own=False):
+    audit_reader = _product_request_scope(principal) and not own
     if Path(store_path).is_file():
         with closing(open_store_readonly(store_path)) as conn:
             if request_mod._has_requests_table(conn):
                 data = request_mod.read_back(conn, request_id)
-                if data and data["request"]["requested_by"] == principal:
+                if data["found"] and (audit_reader or data["request"]["requested_by"] == principal):
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    decision = approval_mod.latest(conn, request_id) if {
+                        "part_request_approval", "approval_request_snapshot"} <= tables else None
+                    order = conn.execute(
+                        "SELECT w.work_order_id, w.part_number, w.quantity, w.created_at, w.synthetic,"
+                        " d.receipt_id, d.received_at FROM work_order w"
+                        " JOIN dispatch_receipt d ON d.work_order_id=w.work_order_id AND d.request_id=w.request_id"
+                        " WHERE w.request_id=?", (request_id,)).fetchone() if {
+                            "work_order", "dispatch_receipt"} <= tables else None
+                    data["approval"] = {key: decision[key] for key in (
+                        "approval_id", "decision", "approved_by", "approved_at")} if decision else None
+                    data["delivery"] = dict(order, synthetic=bool(order["synthetic"])) if order else None
                     return data
     raise WorkbenchRefused("not_authorised", "当前身份无法读取此申请")
+
+
+def product_request_action(store_path, request_id, principal, action, operation_id=None):
+    require_permission(principal, "check:approve" if action == "approve" else "request:submit")
+    data = product_request(store_path, request_id, principal, own=True)
+    version = data["lines"][0]["document_version_id"] if data["lines"] else None
+    if action == "approve":
+        if not data["delivery"]:
+            approve(store_path, request_id, principal, version)
+    elif not data["delivery"]:
+        result = submit(store_path, request_id, principal, version, operation_id)
+        if not result["submitted"]:
+            reason = (result.get("gate") or result.get("result") or {}).get("code") or result.get("code")
+            messages = {"not_approved": "需求申请须先审批", "version_changed_since_approval": "资料版次已变化，请重新核对",
+                        "payload_mismatch": "需求证据或数量已变化，请重新核对"}
+            raise WorkbenchRefused(reason or "delivery_pending",
+                                   messages.get(reason, "提报尚未完成，请刷新查询回执后重试"))
+    return product_request(store_path, request_id, principal, own=True)
+
+
+def product_work_order(store_path, work_order_id, principal):
+    _product_request_scope(principal)
+    if Path(store_path).is_file():
+        with closing(open_store_readonly(store_path)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_order'").fetchone():
+                order = conn.execute("SELECT request_id FROM work_order WHERE work_order_id=?",
+                                     (work_order_id,)).fetchone()
+                if order:
+                    data = product_request(store_path, order["request_id"], principal)
+                    if data["delivery"] and data["delivery"]["work_order_id"] == work_order_id:
+                        return data
+    raise WorkbenchRefused("not_authorised", "当前身份无法读取此工单回执")
 
 
 def product_overview(store_path, version, principal):

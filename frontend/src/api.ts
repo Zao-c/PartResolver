@@ -43,8 +43,11 @@ export type Catalogue = {
 };
 export type RequestRecord = { request_id: string; status: string };
 export type RequestDetail = {
-  request: RequestRecord;
-  lines: (Row & { bom_quantity: number; request_quantity: number; unit?: string })[];
+  request: RequestRecord & { requested_by: string; updated_at: string };
+  lines: (Row & { line_id: string; bom_quantity: number; request_quantity: number; unit?: string; asset_id?: string })[];
+  approval?: { approval_id: string; decision: string; approved_by: string; approved_at: string };
+  delivery?: { work_order_id: string; part_number: string; quantity: number; created_at: string;
+    receipt_id: string; received_at: string; synthetic: boolean };
 };
 export type Draft = {
   status: string; case_id?: string; request?: RequestRecord; readback?: RequestDetail;

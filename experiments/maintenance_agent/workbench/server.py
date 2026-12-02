@@ -323,9 +323,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "result": adapters.product_overview(
                 store, query.get("version"), query.get("principal"))})
 
+        if path == "/api/product/requests":
+            return self._send(200, {"ok": True, "result": adapters.product_request_queue(
+                store, query.get("status"), query.get("page"), query.get("principal"))})
+
         if path.startswith("/api/product/requests/"):
             return self._send(200, {"ok": True, "result": adapters.product_request(
                 store, unquote(path.removeprefix("/api/product/requests/")), query.get("principal"))})
+
+        if path.startswith("/api/product/work-orders/"):
+            return self._send(200, {"ok": True, "result": adapters.product_work_order(
+                store, unquote(path.removeprefix("/api/product/work-orders/")), query.get("principal"))})
 
         if path == "/api/inventory-risk":
             return self._send(200, {"ok": True, "result": adapters.ask_inventory_risk(
@@ -420,6 +428,21 @@ class Handler(BaseHTTPRequestHandler):
         # only in do_POST) because callers such as the acceptance probe invoke
         # _api_post directly and expect to inspect the answer.
         try:
+            if path == "/api/product/request-action":
+                action = body.get("action")
+                if action not in ("approve", "submit"):
+                    raise adapters.WorkbenchRefused("invalid_request_action", "请选择审批或提报")
+                operation = None
+                if action == "submit":
+                    try:
+                        operation = str(UUID(str(body.get("operation_id"))))
+                    except ValueError as exc:
+                        raise adapters.WorkbenchRefused("operation_required", "缺少有效的提报操作编号") from exc
+                with self.server.state.lock:
+                    result = adapters.product_request_action(store, body.get("request_id"),
+                                                             body.get("principal_id"), action, operation)
+                return self._send(200, {"ok": True, "result": result})
+
             if path in ("/api/case", "/api/product/case"):
                 if path == "/api/product/case":
                     principal = body.get("principal_id")

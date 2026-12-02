@@ -2,9 +2,9 @@ import { lazy, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider, Empty, Select } from "antd";
 import { XProvider } from "@ant-design/x";
-import { ApartmentOutlined, AppstoreOutlined, FileSearchOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined } from "@ant-design/icons";
-import { BrowserRouter, Link, NavLink, Route, Routes, useParams } from "react-router-dom";
-import { useResource, type Identity, type Overview, type RequestDetail } from "./api";
+import { ApartmentOutlined, AppstoreOutlined, FileSearchOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined, ToolOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router-dom";
+import { useResource, type Identity, type Overview } from "./api";
 import { LoadState, Principal, Title, usePrincipal } from "./shared";
 import "./style.css";
 
@@ -13,6 +13,11 @@ const DrawingWorkspace = lazy(() => import("./drawing").then(module => ({ defaul
 const DocumentCenter = lazy(() => import("./documents").then(module => ({ default: module.DocumentCenter })));
 const DocumentVersionPage = lazy(() => import("./documents").then(module => ({ default: module.DocumentVersionPage })));
 const BomManager = lazy(() => import("./documents").then(module => ({ default: module.BomManager })));
+const Assets = lazy(() => import("./assets").then(module => ({ default: module.Assets })));
+const AssetPage = lazy(() => import("./assets").then(module => ({ default: module.AssetPage })));
+const WorkOrders = lazy(() => import("./work-orders").then(module => ({ default: module.WorkOrders })));
+const RequestPage = lazy(() => import("./work-orders").then(module => ({ default: module.RequestPage })));
+const WorkOrderPage = lazy(() => import("./work-orders").then(module => ({ default: module.WorkOrderPage })));
 const roles = [
   { value: "eng:demo", label: "工程师" },
   { value: "tech:demo", label: "维修技师" },
@@ -46,23 +51,6 @@ function Workspace() {
     </div>}
   </div>;
 }
-function RequestPage() {
-  const principal = usePrincipal();
-  const { requestId } = useParams();
-  const result = useResource<RequestDetail>("product/requests/" + encodeURIComponent(requestId!), { principal });
-  return <div className="page"><Title name="需求申请" description="按申请编号从业务库读回。" />
-    <LoadState {...result} />
-    {result.data && <section className="surface request-detail">
-      <div className="panel-head"><h2>{result.data.request.request_id}</h2>
-        <span className="version-chip">{({ DRAFT: "待审批", APPROVED: "已审批", DELIVERED: "已送达" } as Record<string, string>)[result.data.request.status] || result.data.request.status}</span></div>
-      {result.data.lines.map(line => <div className="request-line" key={line.occurrence_id}>
-        <strong>{line.part_number}</strong><span>位号 {line.bom_position}</span>
-        <span>BOM 用量 {line.bom_quantity}</span><span>本次申请 {line.request_quantity} {line.unit}</span>
-        <span>BOM 原页 {line.pdf_page}</span>
-      </div>)}
-    </section>}
-  </div>;
-}
 function App() {
   const [principal, setPrincipal] = useState(() => roles.some(role => role.value === sessionStorage.getItem("pr-role"))
     ? sessionStorage.getItem("pr-role")! : "eng:demo");
@@ -76,6 +64,8 @@ function App() {
         <NavLink to="/drawings"><FileSearchOutlined />智能审图</NavLink>
         <NavLink to="/documents"><FolderOpenOutlined />文档中心</NavLink>
         <NavLink to="/bom"><TableOutlined />BOM 管理</NavLink>
+        <NavLink to="/assets"><ToolOutlined />设备与备件</NavLink>
+        <NavLink to="/work-orders"><UnorderedListOutlined />业务工单</NavLink>
       </nav>
       <a className="legacy" href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer">旧调试工作台 ↗</a>
     </aside>
@@ -90,7 +80,11 @@ function App() {
         <Route path="/" element={<Workspace />} />
         <Route path="/assistant/:sessionId?" element={<Assistant />} />
         <Route path="/drawings/:assembly?" element={<DrawingWorkspace canApprove={Boolean(profile.data?.current.permissions.includes("check:approve"))} />} />
-        <Route path="/requests/:requestId" element={<RequestPage />} />
+        <Route path="/requests/:requestId" element={<RequestPage identity={profile.data?.current} />} />
+        <Route path="/assets" element={<Assets />} />
+        <Route path="/assets/:assetId" element={<AssetPage canObserve={Boolean(profile.data?.current.permissions.includes("case:observe"))} />} />
+        <Route path="/work-orders" element={<WorkOrders />} />
+        <Route path="/work-orders/:workOrderId" element={<WorkOrderPage />} />
         <Route path="/documents" element={<DocumentCenter />} />
         <Route path="/documents/:documentId/versions/:versionId" element={<DocumentVersionPage />} />
         <Route path="/bom" element={<BomManager />} />
