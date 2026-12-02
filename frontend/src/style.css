@@ -27,6 +27,11 @@ h1,h2,h3,p{margin:0}h1{font-size:28px;line-height:1.2;letter-spacing:-.025em}h2{
 .business-panel .ant-descriptions,.business-panel>p{margin-bottom:12px}.business-panel h3{font-size:14px;margin-top:12px}
 .business-search{max-width:390px;margin-bottom:12px}.business-alert{margin-top:12px}.retrofit-list{padding-left:20px}
 .stock-form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin-bottom:12px}.stock-form label{display:grid;gap:4px}.stock-form label:first-child{width:min(240px,100%)}
+.analytics-form,.analytics-examples{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.analytics-form label{display:grid;gap:4px;min-width:min(165px,100%)}.analytics-form label:has(#stock-question),.analytics-form label:has(#audit-reference){width:min(460px,100%)}
+.analytics-summary{margin-top:14px}.edition-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;margin:12px 0}
+.edition-review,.audit-observation,.audit-request{padding:12px;border:1px solid #dce4ee;border-radius:8px;margin-bottom:8px}
+.edition-review p,.audit-observation p{margin:5px 0}.audit-observation summary,.audit-request summary{cursor:pointer}
 .load-state{display:flex;align-items:center;gap:10px;padding:16px;color:#50627b}
 .chat-layout{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:min(670px,calc(100vh - 163px));overflow:hidden}
 .chat-history{background:#f9fbff;border-right:1px solid #dce4ee;padding:15px 10px;min-width:0}.chat-history h2{padding:12px 7px 5px}

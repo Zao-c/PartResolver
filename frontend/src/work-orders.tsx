@@ -137,6 +137,7 @@ export function WorkOrderPage() {
         { key: "quantity", label: "申请数量", children: [delivery.quantity, result.data.lines[0]?.unit].filter(Boolean).join(" ") },
         { key: "received", label: "回执时间", children: new Date(delivery.received_at).toLocaleString("zh-CN") },
       ]} />
+      {principal === "auditor:demo" && <Link to={"/audit?" + new URLSearchParams({ reference: delivery.work_order_id })}>追溯工单审计</Link>}
     </section>}
   </div>;
 }

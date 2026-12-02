@@ -5,7 +5,7 @@ from . import bom, evidence, work_order_impact
 
 
 POSITION = re.compile(r"[A-Z0-9][A-Z0-9.:-]{0,23}")
-FIELDS = ("part_number", "quantity", "unit", "description", "pdf_page", "evidence_id")
+FIELDS = ("part_number", "quantity", "unit", "description", "pdf_page", "evidence_id", "occurrence_id")
 
 
 def _at_slot(assembly, position, version):

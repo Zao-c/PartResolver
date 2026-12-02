@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider, Empty, Select } from "antd";
 import { XProvider } from "@ant-design/x";
-import { ApartmentOutlined, AppstoreOutlined, FileSearchOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined, ToolOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { ApartmentOutlined, AppstoreOutlined, AuditOutlined, BarChartOutlined, FileSearchOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined, ToolOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router-dom";
 import { useResource, type Identity, type Overview } from "./api";
 import { LoadState, Principal, Title, usePrincipal } from "./shared";
@@ -18,6 +18,9 @@ const AssetPage = lazy(() => import("./assets").then(module => ({ default: modul
 const WorkOrders = lazy(() => import("./work-orders").then(module => ({ default: module.WorkOrders })));
 const RequestPage = lazy(() => import("./work-orders").then(module => ({ default: module.RequestPage })));
 const WorkOrderPage = lazy(() => import("./work-orders").then(module => ({ default: module.WorkOrderPage })));
+const Analytics = lazy(() => import("./analytics").then(module => ({ default: module.Analytics })));
+const AuditCatalogue = lazy(() => import("./audit").then(module => ({ default: module.AuditCatalogue })));
+const AuditCase = lazy(() => import("./audit").then(module => ({ default: module.AuditCase })));
 const roles = [
   { value: "eng:demo", label: "工程师" },
   { value: "tech:demo", label: "维修技师" },
@@ -55,6 +58,7 @@ function App() {
   const [principal, setPrincipal] = useState(() => roles.some(role => role.value === sessionStorage.getItem("pr-role"))
     ? sessionStorage.getItem("pr-role")! : "eng:demo");
   const profile = useResource<{ current: Identity }>("identity", { principal });
+  const permissions = profile.data?.current.permissions || [];
   return <Principal.Provider value={principal}><div className="product">
     <aside className="sidebar">
       <Link className="brand" to="/"><span className="brand-icon"><ApartmentOutlined /></span><span>PartResolver<small>工业备件与智能审图</small></span></Link>
@@ -66,8 +70,10 @@ function App() {
         <NavLink to="/bom"><TableOutlined />BOM 管理</NavLink>
         <NavLink to="/assets"><ToolOutlined />设备与备件</NavLink>
         <NavLink to="/work-orders"><UnorderedListOutlined />业务工单</NavLink>
+        <NavLink to="/analytics"><BarChartOutlined />企业问数</NavLink>
+        <NavLink to="/audit"><AuditOutlined />审计中心</NavLink>
       </nav>
-      <a className="legacy" href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer">旧调试工作台 ↗</a>
+      <a className="legacy" href="/legacy/" target="_blank" rel="noreferrer">旧调试工作台 ↗</a>
     </aside>
     <div className="main-frame">
       <header className="topbar"><span>备件工程</span><div><span className="demo-tag">本地演示</span>
@@ -85,6 +91,10 @@ function App() {
         <Route path="/assets/:assetId" element={<AssetPage canObserve={Boolean(profile.data?.current.permissions.includes("case:observe"))} />} />
         <Route path="/work-orders" element={<WorkOrders />} />
         <Route path="/work-orders/:workOrderId" element={<WorkOrderPage />} />
+        <Route path="/analytics" element={<Analytics canObserve={permissions.includes("case:observe")}
+          canInspectOrders={permissions.includes("case:read") || permissions.includes("request:submit")} />} />
+        <Route path="/audit" element={<AuditCatalogue />} />
+        <Route path="/audit/:caseId" element={<AuditCase />} />
         <Route path="/documents" element={<DocumentCenter />} />
         <Route path="/documents/:documentId/versions/:versionId" element={<DocumentVersionPage />} />
         <Route path="/bom" element={<BomManager />} />

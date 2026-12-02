@@ -40,7 +40,7 @@ for candidate in (str(APP_DIR), str(APP_DIR.parent)):
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
 
-from workbench import adapters  # noqa: E402
+from workbench import adapters, product_audit  # noqa: E402
 from partresolver import document_import  # noqa: E402
 
 STATIC_DIR = HERE / "static"
@@ -89,8 +89,9 @@ def _json_default(obj):
 class State:
     """Per-process server state. The store path is fixed at boot."""
 
-    def __init__(self, store_path):
+    def __init__(self, store_path, frontend_dir=None):
         self.store_path = Path(store_path)
+        self.frontend_dir = Path(frontend_dir).resolve() if frontend_dir else None
         self.lock = threading.Lock()
         self.requests = 0
         self.imports = document_import.Imports(store_path)
@@ -223,6 +224,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.startswith("/api/"):
                 return self._api_get(path, query)
+            if self.server.state.frontend_dir:
+                if path in ("/legacy", "/legacy/"):
+                    return self._static("index.html")
+                if path in ("/inventory-risk.html", "/work-order-impact.html", "/analytics.css"):
+                    return self._static(path[1:])
+                frontend = self.server.state.frontend_dir
+                relative = path.lstrip("/")
+                if not relative or not Path(relative).suffix:
+                    relative = "index.html"
+                return self._static(relative, frontend)
             if path == "/" or path == "/index.html":
                 return self._static("index.html")
             return self._static(path.lstrip("/"))
@@ -261,13 +272,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(500, "server_error", "%s: %s" % (type(exc).__name__, exc))
 
     # ------------------------------------------------------------- static files
-    def _static(self, relative):
-        target = (STATIC_DIR / relative).resolve()
-        if not str(target).startswith(str(STATIC_DIR.resolve())):
+    def _static(self, relative, root=STATIC_DIR):
+        target = (root / relative).resolve()
+        if root.resolve() not in target.parents:
             raise adapters.WorkbenchRefused("bad_path", "路径越界")
         if not target.is_file():
             raise FileNotFoundError(relative)
-        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        ctype = "application/javascript" if target.suffix in (".js", ".mjs") else (
+            mimetypes.guess_type(str(target))[0] or "application/octet-stream")
         if ctype.startswith("text/") or ctype == "application/javascript":
             ctype += "; charset=utf-8"
         self._send(200, target.read_bytes(), ctype)
@@ -322,6 +334,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/product/overview":
             return self._send(200, {"ok": True, "result": adapters.product_overview(
                 store, query.get("version"), query.get("principal"))})
+
+        if path == "/api/product/audit":
+            return self._send(200, {"ok": True, "result": product_audit.catalogue(
+                store, query.get("principal"), query.get("reference"), query.get("page"))})
+
+        if path.startswith("/api/product/audit/"):
+            detail = product_audit.detail(store, query.get("principal"),
+                                          unquote(path.removeprefix("/api/product/audit/")))
+            if not detail["found"]:
+                return self._error(404, "case_not_found", "没有找到这条维修审计记录")
+            return self._send(200, {"ok": True, "result": detail})
 
         if path == "/api/product/requests":
             return self._send(200, {"ok": True, "result": adapters.product_request_queue(
@@ -501,8 +524,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*refusal_response(exc))
 
 
-def build_server(store_path=None, host="127.0.0.1", port=8765):
-    state = State(store_path or DEFAULT_STORE)
+def build_server(store_path=None, host="127.0.0.1", port=8765, frontend_dir=None):
+    if frontend_dir and host not in ("127.0.0.1", "localhost"):
+        raise ValueError("新版演示工作台只允许监听回环地址")
+    if frontend_dir and not (Path(frontend_dir) / "index.html").is_file():
+        raise ValueError("找不到前端产物，请先运行 npm run build")
+    state = State(store_path or DEFAULT_STORE, frontend_dir)
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.state = state
     state.imports.recover()
@@ -516,13 +543,17 @@ def main(argv=None):
                         help="业务库路径；默认 %s" % DEFAULT_STORE)
     parser.add_argument("--host", default="127.0.0.1", help="默认只监听回环地址")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--frontend", type=Path, help="新版前端构建目录，例如 frontend/dist")
     args = parser.parse_args(argv)
 
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print("警告：本服务含模拟业务数据，默认只应监听回环地址；"
               "当前绑定 %s 会对局域网暴露。" % args.host, file=sys.stderr)
 
-    httpd = build_server(args.store, args.host, args.port)
+    try:
+        httpd = build_server(args.store, args.host, args.port, args.frontend)
+    except ValueError as exc:
+        parser.error(str(exc))
     url = "http://%s:%d/" % (args.host, args.port)
     print("PartResolver R09 工作台已启动")
     print("  地址：%s" % url)

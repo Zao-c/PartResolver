@@ -28,7 +28,7 @@ npm run dev
 1. 从首页进「AI 助手」，问 `359241-0228`。按设备配置和版次出现三个位置。点 `A022.1`，展开第 468 页图纸和第 469 页 BOM。页面说明当前能定位到位号。
 2. 继续查 `495765-0000 位号 100`，点来源进第 480 页图纸。试缩放、平移、预览引线、点位号看 BOM 行。
 3. 点「生成备件申请」，用量为 4，输入本次申请 1 件。明确确认后进入待审批详情，可刷新按原 ID 读回。
-4. 完整审批、正式投递与审计中心走旧入口，PR1 新入口交付至待审批需求。候选检索使用已存在的服务工具，支持带引用的选位与追问；会话只保存在当前浏览器标签页。未接外部模型和企业身份。
+4. 从新版「业务工单」继续确认审批和模拟投递，切换审计员后可追溯回执。助手支持带引用的选位与追问，会话保存在当前浏览器标签页。
 
 ### 多级装配与图面核对
 
@@ -41,6 +41,27 @@ npm run dev
 1. 打开「设备与备件」，搜索 `A1-SYN-02`。查看改装记录和摆动滚轮适用料号 `2543086-0000`，输入需求 5 件后查模拟库存。
 2. 跳到第 183 页 BOM 的位号 130，核对 BOM 用量。库存闸门会拦截 5 件申请，改为 3 件后确认生成，申请会进入「业务工单」队列。
 3. 使用工程师演示身份依次确认审批和模拟提报。打开工单回执并刷新，可读回同一张回执。审计员能回查演示申请和回执，申请和提报权限由后端角色与申请归属共同校验。
+
+### 企业问数和审计
+
+- 「企业问数」支持库存风险、同料号同版次的工单影响、两版 BOM 的工程变更。工程变更样例使用装配 `2524111-0100`、位号 `010`，2003 用量为 1，Issue B 用量为 3。
+- 切换为审计员，在已送达工单中点「追溯工单审计」。可看需求、审批、入队、回执时间线、工程检查、工具状态以及 BOM 证据编号。导出的 JSON 是业务摘要。
+
+## 本机发布运行
+
+在项目根目录运行。新站、API 和旧调试页面共用一个回环地址。
+
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run build
+$py = '.artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe'
+$run = New-Item -ItemType Directory -Force '.artifacts/pr-local-release'
+& $py -B experiments/maintenance_agent/workbench/server.py --frontend frontend/dist --store (Join-Path $run.FullName 'business.sqlite') --port 8765
+```
+
+打开 [新版工作台](http://127.0.0.1:8765/) 或 [旧调试台](http://127.0.0.1:8765/legacy/)。已有离线 npm 缓存时可使用 `npm --prefix frontend ci --offline`。如需从 Git 归档重建 Python 环境及复制已授权资料，先执行[干净检出准备](../experiments/maintenance_agent/demo/CLEAN_START.md)，再从新检出根目录使用它的 `.venv/Scripts/python.exe` 执行上述启动命令。准备脚本会分别核对 wheel 和资料文件的 SHA-256。
+
+部署入口限定本机。公开网络部署需要真实身份会话、组织和资源级授权；ERPNext 接入单独验证。保留旧环境时，启动参数可沿用旧版路径和数据库。
 
 ## 构建与验收
 
