@@ -46,6 +46,10 @@ experiments/w6_finalization/w6jsonrpc/**/*.sqlite-shm
 experiments/w6_finalization/w6jsonrpc/**/*.pyc
 
 # local scratch
+/backend/.runtime/
+/backend/.deps/
+/backend/output/
+/backend/**/*.sqlite*
 /.artifacts/
 /frontend/node_modules/
 /frontend/dist/

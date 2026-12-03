@@ -74,7 +74,7 @@
       "source_id": "SYN:KNOWLEDGE:WASHER@1",
       "kind": "synthetic_knowledge",
       "title": "SYN-FK-WASHER@1 -- washer missing/damaged triage procedure",
-      "path": "experiments/maintenance_agent/fixtures/knowledge_synthetic.jsonl",
+      "path": "backend/fixtures/knowledge_synthetic.jsonl",
       "sha256": null,
       "synthetic": true,
       "permissions": {
@@ -91,7 +91,7 @@
       "source_id": "SYN:KNOWLEDGE:SIGN@1",
       "kind": "synthetic_knowledge",
       "title": "SYN-FK-SIGN@1 -- unreadable nameplate triage procedure",
-      "path": "experiments/maintenance_agent/fixtures/knowledge_synthetic.jsonl",
+      "path": "backend/fixtures/knowledge_synthetic.jsonl",
       "sha256": null,
       "synthetic": true,
       "permissions": {
@@ -108,7 +108,7 @@
       "source_id": "SYN:INVENTORY:SNAPSHOT-01",
       "kind": "synthetic_inventory",
       "title": "Mock inventory snapshot for demo requests",
-      "path": "experiments/maintenance_agent/fixtures/mock_inventory.json",
+      "path": "backend/fixtures/mock_inventory.json",
       "sha256": null,
       "synthetic": true,
       "permissions": {
@@ -176,7 +176,7 @@
       "source_id": "SYN:ASSET:BINDINGS@1",
       "kind": "synthetic_asset_bindings",
       "title": "Synthetic A1 asset installation & retrofit bindings for R10 demo",
-      "path": "experiments/maintenance_agent/fixtures/asset_bindings.synthetic.json",
+      "path": "backend/fixtures/asset_bindings.synthetic.json",
       "sha256": null,
       "synthetic": true,
       "permissions": {

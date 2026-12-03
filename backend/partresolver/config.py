@@ -16,15 +16,16 @@ import os
 import sys
 from pathlib import Path
 
-# experiments/maintenance_agent/partresolver/config.py -> repo root
+# Resolve product and retained data paths from the repository root.
 APP_DIR = Path(__file__).resolve().parents[1]
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = APP_DIR.parent
+LEGACY_APP_DIR = ROOT / "experiments" / "maintenance_agent"
 
 # --- legacy, FROZEN assets. Never written by this application. -------------
 W3_DATA = ROOT / "experiments" / "w3_document_versioning" / "data"
 W3_VERSIONS_DB = W3_DATA / "w3_versions.sqlite"
 W3_PDF_ISSUE_B = W3_DATA / "testdocs" / "TP-A1-SPC-85603-0106-issue-B.pdf"
-W6_ROOT = ROOT / "experiments" / "w6_finalization"
+W6_ROOT = APP_DIR / "compat"
 D003_DB = ROOT / "experiments" / "d_003" / "artifacts" / "d003_joint.sqlite"
 
 # --- this round own artefacts. New files only. ----------------------------

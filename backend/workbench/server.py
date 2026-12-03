@@ -1,0 +1,573 @@
+# -*- coding: utf-8 -*-
+"""R09 browser workbench: one command, loopback only, its own SQLite store.
+
+Design constraints that come straight from the task book
+-------------------------------------------------------
+1. "从一个命令启动本机服务，默认监听回环地址并使用独立 SQLite."
+   -> argparse defaults to 127.0.0.1 and a store under experiments/pr_maintenance_r09.
+      Binding 0.0.0.0 is possible only by explicitly asking for it, and prints a
+      warning, because a LAN-reachable demo would expose synthetic business data.
+
+2. "浏览器的流程动作调用现有 Case、需求单、审批、提报和对账."
+   -> every write goes through adapters.py, which calls the accepted modules.
+      This server adds NO business rule.
+
+3. The browser is untrusted. It may POST {"principal_id": "eng:demo"} while the
+   user is a technician. The role is therefore resolved server-side; a forged
+   confirmation or a cross-role approval is refused with its real reason.
+
+Standard library only: this host has no Flask, and adding a web dependency to a
+demo that already runs on a frozen interpreter is a gratuitous risk.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import sys
+import threading
+import traceback
+from email import policy as mime_policy
+from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+from uuid import UUID
+
+HERE = Path(__file__).resolve().parent
+APP_DIR = HERE.parent
+for candidate in (str(APP_DIR), str(APP_DIR.parent)):
+    if candidate not in sys.path:
+        sys.path.insert(0, candidate)
+
+from workbench import adapters, product_audit  # noqa: E402
+from partresolver import document_import  # noqa: E402
+
+STATIC_DIR = HERE / "static"
+DEFAULT_STORE = APP_DIR.parent / "experiments" / "pr_maintenance_r09" / "workbench" / "workbench.sqlite"
+
+
+# Refusals about EVIDENCE (not identity) are answered 200 with ok=false: the call
+# was authorised and processed, and the business answer is "this citation does
+# not belong here". Permission problems stay 403 so the UI can distinguish
+# "you may not" from "this evidence is wrong".
+CITATION_CODES = {
+    "citation_version_conflict", "citation_not_in_claimed_version",
+    "citation_identity_mismatch", "citation_not_approved_by_this_revision",
+    "server_citation_diverged", "server_version_diverged",
+    "occurrence_not_found", "citation_without_case",
+    # A row that does not belong to the submitted evidence is an EVIDENCE
+    # answer too: the call was authorised and processed, and the business
+    # conclusion is "this citation is not the row you selected".
+    "citation_row_mismatch", "citation_position_mismatch",
+    "citation_not_approved_by_this_revision", "asset_option_mismatch",
+}
+
+
+def refusal_response(exc):
+    """Map a WorkbenchRefused onto (status, body) for both HTTP and direct calls."""
+    detail = dict(getattr(exc, "detail", None) or {})
+    if exc.code in CITATION_CODES:
+        return 200, {"ok": False, "code": exc.code, "error": str(exc),
+                     "result": {"status": "REFUSED",
+                                "reasons": [dict({"code": exc.code,
+                                                  "message": str(exc)}, **detail)]}}
+    payload = {"ok": False, "code": exc.code, "error": str(exc)}
+    if detail:
+        payload["detail"] = detail
+    return (403 if exc.code == "not_authorised" else 400), payload
+
+
+def _json_default(obj):
+    if isinstance(obj, (set, tuple)):
+        return list(obj)
+    if isinstance(obj, Path):
+        return str(obj)
+    return str(obj)
+
+
+class State:
+    """Per-process server state. The store path is fixed at boot."""
+
+    def __init__(self, store_path, frontend_dir=None):
+        self.store_path = Path(store_path)
+        self.frontend_dir = Path(frontend_dir).resolve() if frontend_dir else None
+        self.lock = threading.Lock()
+        self.requests = 0
+        self.imports = document_import.Imports(store_path)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "PartResolverWorkbench/1.0"
+    protocol_version = "HTTP/1.1"
+
+    # -------------------------------------------------------------- plumbing
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[workbench] %s - %s\n" % (self.address_string(), fmt % args))
+
+    def _send(self, status, body, content_type="application/json; charset=utf-8"):
+        if isinstance(body, (dict, list)):
+            raw = json.dumps(body, ensure_ascii=False, default=_json_default).encode("utf-8")
+        elif isinstance(body, str):
+            raw = body.encode("utf-8")
+        else:
+            raw = body
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        # A local demo still gets no-store: the audit view must always be fresh.
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if content_type == "application/pdf":
+            self.send_header("Content-Disposition", 'inline; filename="document.pdf"')
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _error(self, status, code, message, **detail):
+        payload = {"ok": False, "code": code, "error": message}
+        if detail:
+            payload["detail"] = detail
+        self._send(status, payload)
+
+    # Refusals about EVIDENCE (not identity) are answered 200 with ok=false: the
+    # call was authorised and processed, and the business answer is "this citation
+    # does not belong here". Permission problems stay 403 so the UI can still
+    # distinguish "you may not" from "this evidence is wrong".
+    def _refusal_response(self, exc):
+        # Delegates to the module-level function: callers (including the
+        # acceptance probe) construct a minimal handler object, so the refusal
+        # mapping must not depend on instance state beyond _send().
+        return refusal_response(exc)
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise adapters.WorkbenchRefused("bad_json", "请求体不是合法 JSON: %s" % exc)
+        if not isinstance(data, dict):
+            raise adapters.WorkbenchRefused("bad_json", "请求体必须是 JSON 对象")
+        return data
+
+    def _document_upload(self, query):
+        principal = self._document_role(query, "check:approve")
+        ctype = self.headers.get("Content-Type", "")
+        length = self.headers.get("Content-Length", "")
+        if not length.isascii() or not length.isdigit() or len(length) > 9:
+            raise document_import.Problem("invalid_body_length", "上传须提供有效的请求长度", 411)
+        size = int(length)
+        if not 0 < size <= document_import.MAX_BYTES + 65536:
+            self.close_connection = True
+            raise document_import.Problem("upload_size", "上传请求最大支持 20 MiB 的 PDF", 413)
+        if (not ctype.isascii() or not ctype.lower().startswith("multipart/form-data;")
+                or "\n" in ctype or "\r" in ctype):
+            self.close_connection = True
+            raise document_import.Problem("invalid_multipart", "请选择 PDF 并通过上传表单提交", 415)
+        raw = self.rfile.read(size)
+        body = BytesParser(policy=mime_policy.default).parsebytes(
+            ("Content-Type: " + ctype + "\r\nMIME-Version: 1.0\r\n\r\n").encode("ascii") + raw)
+        parts = {}
+        for item in body.iter_parts():
+            key = item.get_param("name", header="Content-Disposition")
+            if key not in ("file", "title", "edition") or key in parts:
+                raise document_import.Problem("invalid_multipart", "上传字段不正确")
+            parts[key] = item
+        if set(parts) != {"file", "title", "edition"} or not parts["file"].get_filename():
+            raise document_import.Problem("invalid_multipart", "需要文件、标题和版次")
+        try:
+            title = parts["title"].get_payload(decode=True).decode("utf-8", errors="strict")
+            edition = parts["edition"].get_payload(decode=True).decode("utf-8", errors="strict")
+        except UnicodeError as exc:
+            raise document_import.Problem("invalid_multipart", "上传字段须为 UTF-8") from exc
+        item = self.server.state.imports.import_pdf(
+            principal, parts["file"].get_filename(), title, edition, parts["file"].get_payload(decode=True))
+        return self._send(200 if item["duplicate"] else 202, {"ok": True, "result": item})
+
+    def _document_role(self, query, permission="case:observe"):
+        principal = query.get("principal")
+        if self.server.server_address[0] not in ("127.0.0.1", "::1"):
+            raise document_import.Problem("local_only", "文档导入仅在本机演示中开放", 403)
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            raise document_import.Problem("same_origin_required", "请从本站打开文档", 403)
+        adapters.require_permission(principal, permission)
+        return principal
+
+    def _document_get(self, path, query):
+        principal = self._document_role(query)
+        service = self.server.state.imports
+        if path == "/api/product/documents":
+            offset = query.get("offset", "0")
+            if not offset.isascii() or not offset.isdigit() or len(offset) > 6:
+                raise document_import.Problem("invalid_offset", "分页参数不正确")
+            result = service.list(principal, query.get("q", "")[:100], int(offset))
+        elif path.startswith("/api/product/parse-jobs/"):
+            result = service.job(principal, path.split("/")[-1])
+        else:
+            tail = path.removeprefix("/api/product/documents/").split("/")
+            if len(tail) not in (3, 4) or tail[1] != "versions" or (len(tail) == 4 and tail[3] != "pdf"):
+                raise document_import.Problem("not_found", "找不到该文档接口", 404)
+            document, _, version = tail[:3]
+            if len(tail) == 4:
+                return self._send(200, service.pdf(principal, document, version), "application/pdf")
+            result = service.version(principal, document, version)
+        return self._send(200, {"ok": True, "result": result})
+
+    # ----------------------------------------------------------------- routes
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+        try:
+            if path.startswith("/api/"):
+                return self._api_get(path, query)
+            if self.server.state.frontend_dir:
+                if path in ("/legacy", "/legacy/"):
+                    return self._static("index.html")
+                if path in ("/inventory-risk.html", "/work-order-impact.html", "/analytics.css"):
+                    return self._static(path[1:])
+                frontend = self.server.state.frontend_dir
+                relative = path.lstrip("/")
+                if not relative or not Path(relative).suffix:
+                    relative = "index.html"
+                return self._static(relative, frontend)
+            if path == "/" or path == "/index.html":
+                return self._static("index.html")
+            return self._static(path.lstrip("/"))
+        except adapters.WorkbenchRefused as exc:
+            return self._send(*refusal_response(exc))
+        except document_import.Problem as exc:
+            return self._error(exc.status, exc.code, str(exc))
+        except FileNotFoundError:
+            return self._error(404, "not_found", "没有这个资源: %s" % path)
+        except Exception as exc:  # noqa: BLE001 - surfaced to the operator
+            traceback.print_exc()
+            return self._error(500, "server_error", "%s: %s" % (type(exc).__name__, exc))
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
+            if path == "/api/product/documents":
+                self.close_connection = True
+                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                return self._document_upload(query)
+            if path.startswith("/api/product/parse-jobs/") and path.endswith("/retry"):
+                self.close_connection = True
+                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                principal = self._document_role(query, "check:approve")
+                result = self.server.state.imports.retry(principal, path.split("/")[-2])
+                return self._send(202, {"ok": True, "result": result})
+            body = self._body()
+            return self._api_post(path, body)
+        except adapters.WorkbenchRefused as exc:
+            return self._send(*refusal_response(exc))
+        except document_import.Problem as exc:
+            return self._error(exc.status, exc.code, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return self._error(500, "server_error", "%s: %s" % (type(exc).__name__, exc))
+
+    # ------------------------------------------------------------- static files
+    def _static(self, relative, root=STATIC_DIR):
+        target = (root / relative).resolve()
+        if root.resolve() not in target.parents:
+            raise adapters.WorkbenchRefused("bad_path", "路径越界")
+        if not target.is_file():
+            raise FileNotFoundError(relative)
+        ctype = "application/javascript" if target.suffix in (".js", ".mjs") else (
+            mimetypes.guess_type(str(target))[0] or "application/octet-stream")
+        if ctype.startswith("text/") or ctype == "application/javascript":
+            ctype += "; charset=utf-8"
+        self._send(200, target.read_bytes(), ctype)
+
+    # --------------------------------------------------------------- GET /api
+    def _api_get(self, path, query):
+        store = self.server.state.store_path
+        principal = query.get("principal", "tech:demo")
+
+        if (path == "/api/product/documents" or path.startswith("/api/product/documents/")
+                or path.startswith("/api/product/parse-jobs/")):
+            return self._document_get(path, query)
+
+        if path == "/api/health":
+            return self._send(200, {
+                "ok": True, "store": str(store),
+                "store_exists": store.is_file(),
+                "python": sys.version.split()[0],
+            })
+
+        if path == "/api/identity":
+            # Every id the demo knows, with the permissions the SERVICE grants.
+            known = []
+            for pid in ("tech:demo", "eng:demo", "auditor:demo"):
+                known.append(adapters.resolve_principal(pid))
+            return self._send(200, {
+                "ok": True,
+                "principals": known,
+                "current": adapters.resolve_principal(principal),
+            })
+
+        if path == "/api/assets":
+            return self._send(200, {"ok": True, "result": adapters.list_assets(store, principal)})
+
+        if path == "/api/product/catalogue":
+            return self._send(200, {"ok": True, "result": adapters.product_catalogue(
+                query.get("version"), query.get("configuration"), query.get("principal"))})
+
+        if path == "/api/product/assembly-links":
+            return self._send(200, {"ok": True, "result": adapters.product_assembly_links(
+                query.get("version"), query.get("configuration"), principal)})
+
+        if path == "/api/product/drawing-check":
+            return self._send(200, {"ok": True, "result": adapters.product_drawing_check(
+                query.get("assemblies"), query.get("version"), query.get("configuration"), principal)})
+
+        if path == "/api/product/bom":
+            return self._send(200, {"ok": True, "result": adapters.product_bom(
+                query.get("assembly"), query.get("version"), query.get("configuration"),
+                query.get("principal"))})
+
+        if path == "/api/product/overview":
+            return self._send(200, {"ok": True, "result": adapters.product_overview(
+                store, query.get("version"), query.get("principal"))})
+
+        if path == "/api/product/audit":
+            return self._send(200, {"ok": True, "result": product_audit.catalogue(
+                store, query.get("principal"), query.get("reference"), query.get("page"))})
+
+        if path.startswith("/api/product/audit/"):
+            detail = product_audit.detail(store, query.get("principal"),
+                                          unquote(path.removeprefix("/api/product/audit/")))
+            if not detail["found"]:
+                return self._error(404, "case_not_found", "没有找到这条维修审计记录")
+            return self._send(200, {"ok": True, "result": detail})
+
+        if path == "/api/product/requests":
+            return self._send(200, {"ok": True, "result": adapters.product_request_queue(
+                store, query.get("status"), query.get("page"), query.get("principal"))})
+
+        if path.startswith("/api/product/requests/"):
+            return self._send(200, {"ok": True, "result": adapters.product_request(
+                store, unquote(path.removeprefix("/api/product/requests/")), query.get("principal"))})
+
+        if path.startswith("/api/product/work-orders/"):
+            return self._send(200, {"ok": True, "result": adapters.product_work_order(
+                store, unquote(path.removeprefix("/api/product/work-orders/")), query.get("principal"))})
+
+        if path == "/api/inventory-risk":
+            return self._send(200, {"ok": True, "result": adapters.ask_inventory_risk(
+                query.get("question", ""), query.get("principal"))})
+
+        if path == "/api/work-order-impact":
+            return self._send(200, {"ok": True, "result": adapters.find_work_order_impact(
+                store, query.get("part_number"), query.get("version"), query.get("principal"))})
+
+        if path == "/api/engineering-change":
+            return self._send(200, {"ok": True, "result": adapters.compare_engineering_change(
+                store, query.get("assembly"), query.get("position"), query.get("principal"))})
+
+        if path == "/api/asset":
+            return self._send(200, {"ok": True, "result": adapters.resolve_asset(
+                store, query.get("asset_id", ""), query.get("text", ""),
+                query.get("version"), principal)})
+
+        if path == "/api/search":
+            return self._send(200, {"ok": True, "result": adapters.search_candidates(
+                query.get("text", ""), query.get("configuration"),
+                query.get("version"), principal,
+                asset_id=query.get("asset_id"), store_path=store)})
+
+        if path == "/api/bom":
+            return self._send(200, {"ok": True, "result": adapters.bom_rows(
+                query.get("assembly", ""), query.get("version"),
+                query.get("configuration"), principal)})
+
+        if path == "/api/drawing":
+            return self._send(200, {"ok": True, "result": adapters.drawing_page(
+                query.get("assembly", ""), query.get("version"), principal,
+                occurrence_id=query.get("occurrence"))})
+
+        if path == "/api/leader-preview":
+            # PR-DRAWING-WORKBENCH: candidate leader overlay for the BOM row the
+            # browser has selected. Read-only; the occurrence must already be
+            # bound, and every refusal comes back as a reason plus zero overlay.
+            return self._send(200, {"ok": True, "result": adapters.leader_preview(
+                query.get("occurrence", ""), query.get("version"), principal,
+                require_demo_permission=True)})
+
+        if path == "/api/evidence":
+            return self._send(200, {"ok": True, "result": adapters.occurrence_evidence(
+                query.get("occurrence", ""), query.get("version"), principal)})
+
+        if path == "/api/page":
+            # Real catalogue page, rendered as PNG. Gated by public_demo.
+            return self._send(200, {"ok": True, "result": adapters.render_page(
+                query.get("version"), query.get("page"),
+                int(query.get("dpi") or 150), principal)})
+
+        if path == "/api/row":
+            # Resolve the BOM row a position names, BEFORE any confirmation is
+            # written. Read-only; refuses ambiguity instead of guessing.
+            return self._send(200, {"ok": True, "result": adapters.resolve_row(
+                version=query.get("version"),
+                assembly_number=query.get("assembly", ""),
+                position=query.get("position", ""),
+                configuration=query.get("configuration"),
+                principal_id=principal)})
+
+        if path == "/api/case-state":
+            return self._send(200, {"ok": True, "result": adapters.case_state(
+                store, query.get("case_id", ""), principal)})
+
+        if path == "/api/workorder":
+            return self._send(200, {"ok": True, "result": adapters.work_order_chain(
+                store, query.get("work_order_id", ""), principal)})
+
+        if path == "/api/overview":
+            return self._send(200, {"ok": True, "result": adapters.workflow_overview(store)})
+
+        if path == "/api/request":
+            return self._send(200, {"ok": True, "result": adapters.read_request(
+                store, query.get("request_id", ""), principal)})
+
+        if path == "/api/trace":
+            return self._send(200, {"ok": True, "result": adapters.trace_chain(
+                store, query.get("case_id", ""), query.get("request_id"), principal)})
+
+        if path == "/api/reconcile":
+            return self._send(200, {"ok": True, "result": adapters.reconcile(store, principal)})
+
+        raise adapters.WorkbenchRefused("not_found", "没有这个接口: %s" % path)
+
+    # -------------------------------------------------------------- POST /api
+    def _api_post(self, path, body):
+        store = self.server.state.store_path
+        principal = body.get("principal_id") or "tech:demo"
+        # Refusals are business answers, not crashes. They are converted HERE (not
+        # only in do_POST) because callers such as the acceptance probe invoke
+        # _api_post directly and expect to inspect the answer.
+        try:
+            if path == "/api/product/request-action":
+                action = body.get("action")
+                if action not in ("approve", "submit"):
+                    raise adapters.WorkbenchRefused("invalid_request_action", "请选择审批或提报")
+                operation = None
+                if action == "submit":
+                    try:
+                        operation = str(UUID(str(body.get("operation_id"))))
+                    except ValueError as exc:
+                        raise adapters.WorkbenchRefused("operation_required", "缺少有效的提报操作编号") from exc
+                with self.server.state.lock:
+                    result = adapters.product_request_action(store, body.get("request_id"),
+                                                             body.get("principal_id"), action, operation)
+                return self._send(200, {"ok": True, "result": result})
+
+            if path in ("/api/case", "/api/product/case"):
+                if path == "/api/product/case":
+                    principal = body.get("principal_id")
+                    adapters.require_permission(principal, "check:approve")
+                    if body.get("confirmed_by") != principal:
+                        raise adapters.WorkbenchRefused(
+                            "not_authorised", "申请必须由当前工程师本人确认")
+                    try:
+                        operation = str(UUID(str(body.get("operation_id"))))
+                    except ValueError as exc:
+                        raise adapters.WorkbenchRefused("operation_required", "缺少有效的申请操作编号") from exc
+                    body = dict(body, thread="PR1-" + operation, operation_id=operation)
+                with self.server.state.lock:
+                    result = adapters.replay_product_request(store, body) if path == "/api/product/case" else None
+                    if result is None:
+                        result = adapters.run_request(
+                            store,
+                            text=body.get("text") or "",
+                            thread=body.get("thread") or "WORKBENCH",
+                            principal_id=principal,
+                            confirmed_by=body.get("confirmed_by"),
+                            configuration=body.get("configuration"),
+                            version=body.get("version"),
+                            position=body.get("position"),
+                            quantity=body.get("quantity"),
+                            operation_id=body.get("operation_id"),
+                            # Verify the browser's evidence against the claimed
+                            # edition and this revision's engineering check.
+                            occurrence_id=body.get("occurrence_id"),
+                            evidence_id=body.get("evidence_id"),
+                            document_version_id=body.get("document_version_id"),
+                            asset_id=body.get("asset_id"),
+                        )
+                return self._send(200, {"ok": True, "result": result})
+
+            if path == "/api/asset/retrofit":
+                with self.server.state.lock:
+                    result = adapters.update_asset_retrofit(store, body, principal)
+                return self._send(200, {"ok": True, "result": result})
+
+            if path == "/api/approve":
+                with self.server.state.lock:
+                    result = adapters.approve(store, body.get("request_id"),
+                                              principal, body.get("version"))
+                return self._send(200, {"ok": True, "result": result})
+
+            if path == "/api/submit":
+                with self.server.state.lock:
+                    result = adapters.submit(
+                        store, body.get("request_id"), principal,
+                        body.get("version"), body.get("operation_id"),
+                        bool(body.get("simulate_lost_reply")))
+                return self._send(200, {"ok": True, "result": result})
+
+            raise adapters.WorkbenchRefused("not_found", "没有这个接口: %s" % path)
+        except adapters.WorkbenchRefused as exc:
+            return self._send(*refusal_response(exc))
+
+
+def build_server(store_path=None, host="127.0.0.1", port=8765, frontend_dir=None):
+    if frontend_dir and host not in ("127.0.0.1", "localhost"):
+        raise ValueError("新版演示工作台只允许监听回环地址")
+    if frontend_dir and not (Path(frontend_dir) / "index.html").is_file():
+        raise ValueError("找不到前端产物，请先运行 npm run build")
+    state = State(store_path or DEFAULT_STORE, frontend_dir)
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.state = state
+    state.imports.recover()
+    return httpd
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="workbench", description="PartResolver R09 浏览器查件工作台（本地模拟）")
+    parser.add_argument("--store", default=None,
+                        help="业务库路径；默认 %s" % DEFAULT_STORE)
+    parser.add_argument("--host", default="127.0.0.1", help="默认只监听回环地址")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--frontend", type=Path, help="新版前端构建目录，例如 frontend/dist")
+    args = parser.parse_args(argv)
+
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print("警告：本服务含模拟业务数据，默认只应监听回环地址；"
+              "当前绑定 %s 会对局域网暴露。" % args.host, file=sys.stderr)
+
+    try:
+        httpd = build_server(args.store, args.host, args.port, args.frontend)
+    except ValueError as exc:
+        parser.error(str(exc))
+    url = "http://%s:%d/" % (args.host, args.port)
+    print("PartResolver R09 工作台已启动")
+    print("  地址：%s" % url)
+    print("  业务库：%s" % httpd.state.store_path)
+    print("  停止：Ctrl+C")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止。")
+    finally:
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

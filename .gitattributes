@@ -3,4 +3,4 @@
 # CRLF in the commit tree, and the pinned hash could never match a clean
 # checkout -- which is precisely how the leader preview failed its first L2
 # check. Binary keeps the bytes; the SHA stays honest.
-experiments/maintenance_agent/fixtures/leader_positions.reviewed.json binary
+backend/fixtures/leader_positions.reviewed.json binary

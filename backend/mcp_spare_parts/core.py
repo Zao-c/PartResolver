@@ -24,8 +24,8 @@ import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)                    # experiments/maintenance_agent
-PROJECT = os.path.dirname(os.path.dirname(APP))
-W6_ROOT = os.path.join(PROJECT, 'experiments', 'w6_finalization')
+PROJECT = os.path.dirname(APP)
+W6_ROOT = os.path.join(APP, 'compat')
 
 # Path order is load-bearing: the PRODUCT partresolver (experiments/maintenance_agent)
 # must win over the legacy src/partresolver copy, otherwise `inventory`/`asset_context`

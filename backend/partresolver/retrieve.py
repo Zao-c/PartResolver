@@ -30,7 +30,7 @@ def _ensure_w6():
     global _W6_READY
     if _W6_READY:
         return
-    for path in (str(config.ROOT), str(config.ROOT / "src"), str(config.W6_ROOT)):
+    for path in (str(config.ROOT), str(config.W6_ROOT)):
         if path not in sys.path:
             sys.path.insert(0, path)
     _W6_READY = True

@@ -23,8 +23,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 W6_ROOT = os.path.dirname(HERE)
 PROJECT = os.path.dirname(os.path.dirname(W6_ROOT))
-for _p in (PROJECT, os.path.join(PROJECT, "src"), W6_ROOT,
-           os.path.join(PROJECT, "experiments", "eval_004", "_env", "site")):
+for _p in (PROJECT, os.path.join(PROJECT, "backend"), W6_ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 

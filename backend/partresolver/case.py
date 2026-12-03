@@ -24,6 +24,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .config import LEGACY_APP_DIR
+
 STATES = (
     "CASE_CREATED",
     "EVIDENCE_GATHERING",
@@ -121,7 +123,7 @@ _CASE_DDL = CASE_DDL
 
 
 def store_path(path=None):
-    return (Path(path) if path else Path(__file__).resolve().parents[1] / ".runtime" / "cases.sqlite").resolve()
+    return (Path(path) if path else LEGACY_APP_DIR / ".runtime" / "cases.sqlite").resolve()
 
 
 def validate_store_path(path):

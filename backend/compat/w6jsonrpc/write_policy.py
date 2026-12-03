@@ -23,7 +23,8 @@ import json
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-W6_ROOT = os.path.dirname(HERE)
+PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+W6_ROOT = os.path.join(PROJECT, "experiments", "w6_finalization")
 FLAG_PATH = os.path.join(W6_ROOT, "data", "mcp_write_enabled.json")
 
 REQUIRED_SCOPE = "part_request:create"

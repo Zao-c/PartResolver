@@ -1,2 +1,8 @@
-# -*- coding: utf-8 -*-
-"""PartResolver maintenance agent application package (R01)."""
+"""Historical package entry point for the relocated backend."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from backend._compat import forward_package
+
+forward_package(globals(), ".")

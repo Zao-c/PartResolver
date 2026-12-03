@@ -23,7 +23,7 @@ $dest = Join-Path $PWD ('.artifacts/pr-stage5-clean/demo-' + [guid]::NewGuid().T
 
 ```powershell
 Push-Location $dest
-& '.venv/Scripts/python.exe' -I -B experiments/maintenance_agent/run.py doctor --strict
+& '.venv/Scripts/python.exe' -I -B backend/run.py doctor --strict
 & '.venv/Scripts/python.exe' -I -B -X utf8 experiments/maintenance_agent/demo/five_minutes.py
 Push-Location experiments/maintenance_agent
 & ../../.venv/Scripts/python.exe -E -B -m evaluation.stage4_business
@@ -38,7 +38,7 @@ Pop-Location
 
 ```powershell
 $store = Join-Path $dest ('walkthrough-' + [guid]::NewGuid().ToString('N') + '.sqlite')
-& '.venv/Scripts/python.exe' -I -B experiments/maintenance_agent/workbench/server.py --store $store --port 8765
+& '.venv/Scripts/python.exe' -I -B backend/workbench/server.py --store $store --port 8765
 ```
 
 浏览器打开 `http://127.0.0.1:8765/`，以工程师身份查「进料机构更换垫圈 495765-0000 位号 100」，选中候选。先看 BOM 页，再切图纸并点「预览引线」。生成待审核单，直接提报应被拦截，审批后提报，再点「对账」。然后查「标牌 359241-0228 损坏，请确认备件」，补选 `A022.1`，在同一维修单恢复。点击「已交付工单」里的 P01 工单回放。

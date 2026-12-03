@@ -15,8 +15,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 
-APP = Path(__file__).resolve().parents[1]
-ROOT = APP.parents[1]
+ROOT = Path(__file__).resolve().parents[3]
+APP = ROOT / "backend"
 sys.path.insert(0, str(APP))
 from partresolver import sources  # noqa: E402
 

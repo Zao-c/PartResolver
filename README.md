@@ -10,6 +10,14 @@
 
 ## 一、先跑起来（实测过）
 
+新版从仓库根目录启动。先按[发布说明](frontend/README.md#本机发布运行)准备授权资料、Python 环境和前端构建产物。以下命令使用洁净检出的 Python 环境。
+
+```powershell
+& .venv/Scripts/python.exe -I -B backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/business.sqlite --port 8765
+```
+
+浏览器打开 [PartResolver](http://127.0.0.1:8765/)。[旧调试台](http://127.0.0.1:8765/legacy/)共用业务库。CLI 入口为 `python -B backend/run.py`，MCP 入口为 `backend/mcp_spare_parts/server.py`。
+
 <a id="run-it"></a>
 
 环境：Windows PowerShell，Python 3.9.13（`D:\anaconda\python.exe`），已装 `PyMuPDF 1.26.5`、`pytest 8.4.2`。
@@ -22,10 +30,10 @@ cd 'D:/work/AI-Development/PartResolver'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 
-python -B experiments/maintenance_agent/run.py --help
-python -B experiments/maintenance_agent/run.py anchors
-python -B experiments/maintenance_agent/run.py negative
-python -B experiments/maintenance_agent/run.py trace "359241-0228" --version 2003
+python -B backend/run.py --help
+python -B backend/run.py anchors
+python -B backend/run.py negative
+python -B backend/run.py trace "359241-0228" --version 2003
 ```
 
 | 命令 | 实测结果（2026-11-27） | 退出码 |
@@ -41,12 +49,12 @@ python -B experiments/maintenance_agent/run.py trace "359241-0228" --version 200
 
 ```powershell
 $store = 'D:/work/AI-Development/PartResolver/.artifacts/pr-product-baseline/p01.sqlite'
-python -B experiments/maintenance_agent/run.py request --store $store `
+python -B backend/run.py request --store $store `
   --thread BL-P01 --principal eng:demo --confirmed-by eng:demo --quantity 1 `
   --text "495765-0000 Pos 100" --version issue-B
-python -B experiments/maintenance_agent/run.py approve --store $store --request-id <上一步的 request_id>
-python -B experiments/maintenance_agent/run.py submit  --store $store --request-id <同上>
-python -B experiments/maintenance_agent/run.py reconcile --store $store
+python -B backend/run.py approve --store $store --request-id <上一步的 request_id>
+python -B backend/run.py submit  --store $store --request-id <同上>
+python -B backend/run.py reconcile --store $store
 ```
 
 | 阶段 | 实测结果（2026-11-28） |
@@ -66,8 +74,8 @@ python -B experiments/maintenance_agent/run.py reconcile --store $store
 正式产品前端 PR1 的安装、运行和浏览器复跑见 [frontend/README.md](frontend/README.md)。以下命令启动原工作台及两套界面共用的本地后端。
 
 ```powershell
-cd 'D:/work/AI-Development/PartResolver/experiments/maintenance_agent'
-python -B -m workbench.server --store "D:/work/AI-Development/PartResolver/.tmp-workbench.sqlite" --port 8765
+cd 'D:/work/AI-Development/PartResolver'
+python -B backend/workbench/server.py --store "D:/work/AI-Development/PartResolver/.tmp-workbench.sqlite" --port 8765
 ```
 
 浏览器打开 <http://127.0.0.1:8765/>。实测：首页 `200`（约 83 KB HTML），标题 `PartResolver · 工业备件与图纸决策工作台`；
@@ -133,15 +141,15 @@ python -B experiments/maintenance_agent/demo/five_minutes.py
 
 ## 三、源码怎么读
 
-唯一工程目录是 [experiments/maintenance_agent/](experiments/maintenance_agent/README.md)。
+产品前端位于 [frontend/](frontend/README.md)，现役后端见下表。历史评测与洁净启动脚本位于原实验目录。
 
 | 读什么 | 从这里进 |
 |---|---|
-| 浏览器链（R09 工作台） | [workbench/server.py](experiments/maintenance_agent/workbench/server.py) · [workbench/adapters.py](experiments/maintenance_agent/workbench/adapters.py) · [runtime/graph.py](experiments/maintenance_agent/runtime/graph.py) |
-| CLI 链 | [run.py](experiments/maintenance_agent/run.py) · [partresolver/cli.py](experiments/maintenance_agent/partresolver/cli.py) |
-| 检索与证据 | [retrieve.py](experiments/maintenance_agent/partresolver/retrieve.py) · [evidence.py](experiments/maintenance_agent/partresolver/evidence.py) · [bom.py](experiments/maintenance_agent/partresolver/bom.py) |
-| 出单与提报 | [request.py](experiments/maintenance_agent/partresolver/request.py) · [approval.py](experiments/maintenance_agent/partresolver/approval.py) · [dispatch.py](experiments/maintenance_agent/partresolver/dispatch.py) |
-| 资产级选件（R10） | [asset_context.py](experiments/maintenance_agent/partresolver/asset_context.py) |
+| 浏览器链（R09 工作台） | [workbench/server.py](backend/workbench/server.py) · [workbench/adapters.py](backend/workbench/adapters.py) · [runtime/graph.py](backend/runtime/graph.py) |
+| CLI 链 | [run.py](backend/run.py) · [partresolver/cli.py](backend/partresolver/cli.py) |
+| 检索与证据 | [retrieve.py](backend/partresolver/retrieve.py) · [evidence.py](backend/partresolver/evidence.py) · [bom.py](backend/partresolver/bom.py) |
+| 出单与提报 | [request.py](backend/partresolver/request.py) · [approval.py](backend/partresolver/approval.py) · [dispatch.py](backend/partresolver/dispatch.py) |
+| 资产级选件（R10） | [asset_context.py](backend/partresolver/asset_context.py) |
 | 评测与纠错 | [evaluation/contract.py](experiments/maintenance_agent/evaluation/contract.py) · [evaluation/runner.py](experiments/maintenance_agent/evaluation/runner.py) |
 
 ### 一个输入，走完全程（P01）
@@ -150,11 +158,11 @@ python -B experiments/maintenance_agent/demo/five_minutes.py
 
 | 步 | 发生什么 | 看哪个文件 |
 |---|---|---|
-| 1 | 从正文抽料号角色、配置、位号、数量；配置与版次先定，再检索 | [retrieve.py](experiments/maintenance_agent/partresolver/retrieve.py) |
-| 2 | 命中垫圈 `495765-0000`，绑定 `issue-B`、BOM 第 481 页、图纸第 480 页 | [evidence.py](experiments/maintenance_agent/partresolver/evidence.py) |
-| 3 | 证据身份门禁：缺 occurrence / 缺版本 ID / SHA 不符一律零候选 | [bom.py](experiments/maintenance_agent/partresolver/bom.py) |
-| 4 | 技师确认 1 件（BOM 用量是 4，两个数分开存） | [request.py](experiments/maintenance_agent/partresolver/request.py) |
-| 5 | 未审批时投递数为 0；批准后 1 工单 / 1 回执 / 1 复核任务 | [dispatch.py](experiments/maintenance_agent/partresolver/dispatch.py) |
+| 1 | 从正文抽料号角色、配置、位号、数量；配置与版次先定，再检索 | [retrieve.py](backend/partresolver/retrieve.py) |
+| 2 | 命中垫圈 `495765-0000`，绑定 `issue-B`、BOM 第 481 页、图纸第 480 页 | [evidence.py](backend/partresolver/evidence.py) |
+| 3 | 证据身份门禁：缺 occurrence / 缺版本 ID / SHA 不符一律零候选 | [bom.py](backend/partresolver/bom.py) |
+| 4 | 技师确认 1 件（BOM 用量是 4，两个数分开存） | [request.py](backend/partresolver/request.py) |
+| 5 | 未审批时投递数为 0；批准后 1 工单 / 1 回执 / 1 复核任务 | [dispatch.py](backend/partresolver/dispatch.py) |
 
 想看**失败例**：`F01`（标牌 `359241-0228`）口述配置与实配冲突、且缺位号 → 停在待补证、零草稿；
 只补 `A022.1` 后在同一维修单恢复出单。

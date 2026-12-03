@@ -12,6 +12,7 @@ Switching to Postgres later means changing the branch below, nothing else:
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import json
 import sqlite3
@@ -19,13 +20,15 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-DEPS = Path(__file__).resolve().parents[1] / ".deps"
-RUNTIME_DIR = Path(__file__).resolve().parents[1] / ".runtime"
+LEGACY_APP = Path(__file__).resolve().parents[2] / "experiments" / "maintenance_agent"
+DEPS = LEGACY_APP / ".deps"
+RUNTIME_DIR = LEGACY_APP / ".runtime"
 
 
 def ensure_deps_on_path():
     """langgraph is installed into the app's isolated .deps, not the system env."""
-    if DEPS.is_dir() and str(DEPS) not in sys.path:
+    if (DEPS.is_dir() and str(DEPS) not in sys.path
+            and importlib.util.find_spec("langgraph") is None):
         sys.path.insert(0, str(DEPS))
 
 

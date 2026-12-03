@@ -10,7 +10,7 @@
 $py = '.artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe'
 $run = New-Item -ItemType Directory -Force '.artifacts/pr-fullstack-pr1'
 $store = Join-Path $run.FullName ('demo-' + [guid]::NewGuid().ToString('N') + '.sqlite')
-& $py -B experiments/maintenance_agent/workbench/server.py --store $store --port 8765
+& $py -B backend/workbench/server.py --store $store --port 8765
 ```
 
 终端二在项目根目录执行。
@@ -56,7 +56,7 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 $py = '.artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe'
 $run = New-Item -ItemType Directory -Force '.artifacts/pr-local-release'
-& $py -B experiments/maintenance_agent/workbench/server.py --frontend frontend/dist --store (Join-Path $run.FullName 'business.sqlite') --port 8765
+& $py -B backend/workbench/server.py --frontend frontend/dist --store (Join-Path $run.FullName 'business.sqlite') --port 8765
 ```
 
 打开 [新版工作台](http://127.0.0.1:8765/) 或 [旧调试台](http://127.0.0.1:8765/legacy/)。已有离线 npm 缓存时可使用 `npm --prefix frontend ci --offline`。如需从 Git 归档重建 Python 环境及复制已授权资料，先执行[干净检出准备](../experiments/maintenance_agent/demo/CLEAN_START.md)，再从新检出根目录使用它的 `.venv/Scripts/python.exe` 执行上述启动命令。准备脚本会分别核对 wheel 和资料文件的 SHA-256。
