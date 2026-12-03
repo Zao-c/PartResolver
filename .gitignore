@@ -51,6 +51,10 @@ experiments/w6_finalization/w6jsonrpc/**/*.pyc
 /backend/output/
 /backend/**/*.sqlite*
 /.artifacts/
+/archive/local-experiments/
+/.pytest_cache/
+/output/
+/experiments/maintenance_agent/pip-*/
 /frontend/node_modules/
 /frontend/dist/
 /frontend/test-results/

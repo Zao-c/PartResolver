@@ -44,15 +44,18 @@
 
 ## 入口
 
+先按照[根 README](../../README.md#run-it)准备发布目录。在发布目录根执行以下命令。MCP 客户端若支持仓库的 `.mcp.json`，将工作目录设为同一个发布目录。
+
 ```powershell
-$PY = ".artifacts\pr-mainline-candidate\r5-install\venv\Scripts\python.exe"
-$env:PYTHONPATH = "experiments\maintenance_agent;experiments\w6_finalization;."
+$PY = ".venv/Scripts/python.exe"
+$run = New-Item -ItemType Directory -Force ".artifacts/mcp"
+$store = Join-Path $run.FullName ("demo-" + [guid]::NewGuid().ToString("N") + ".sqlite")
 
 # 1) MCP stdio 服务（真实 JSON-RPC：initialize / tools/list / tools/call）
-& $PY -B experiments/maintenance_agent/mcp_spare_parts/server.py --store <新路径>
+& $PY -I -B -X utf8 backend/mcp_spare_parts/server.py --store $store
 
 # 2) 业务链演示（默认自建临时库）
-& $PY -B experiments/maintenance_agent/mcp_spare_parts/demo.py
+& $PY -I -B -X utf8 backend/mcp_spare_parts/demo.py
 ```
 
 ## 工具

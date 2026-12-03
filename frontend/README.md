@@ -4,11 +4,11 @@
 
 ## 从项目根目录启动
 
-终端一使用已经按 [干净启动流程](../experiments/maintenance_agent/demo/CLEAN_START.md) 配好的 Python 解释器。以下路径适用于本工作区留存的虚拟环境。
+在按[根 README](../README.md#run-it)准备好的发布目录打开两个终端。终端一启动本机后端。
 
 ```powershell
-$py = '.artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe'
-$run = New-Item -ItemType Directory -Force '.artifacts/pr-fullstack-pr1'
+$py = '.venv/Scripts/python.exe'
+$run = New-Item -ItemType Directory -Force '.artifacts/runtime'
 $store = Join-Path $run.FullName ('demo-' + [guid]::NewGuid().ToString('N') + '.sqlite')
 & $py -B backend/workbench/server.py --store $store --port 8765
 ```
@@ -49,17 +49,7 @@ npm run dev
 
 ## 本机发布运行
 
-在项目根目录运行。新站、API 和旧调试页面共用一个回环地址。
-
-```powershell
-npm --prefix frontend ci
-npm --prefix frontend run build
-$py = '.artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe'
-$run = New-Item -ItemType Directory -Force '.artifacts/pr-local-release'
-& $py -B backend/workbench/server.py --frontend frontend/dist --store (Join-Path $run.FullName 'business.sqlite') --port 8765
-```
-
-打开 [新版工作台](http://127.0.0.1:8765/) 或 [旧调试台](http://127.0.0.1:8765/legacy/)。已有离线 npm 缓存时可使用 `npm --prefix frontend ci --offline`。如需从 Git 归档重建 Python 环境及复制已授权资料，先执行[干净检出准备](../experiments/maintenance_agent/demo/CLEAN_START.md)，再从新检出根目录使用它的 `.venv/Scripts/python.exe` 执行上述启动命令。准备脚本会分别核对 wheel 和资料文件的 SHA-256。
+[根 README](../README.md#run-it)提供从授权资料准备、构建到本机发布的命令。新版工作台、API 和旧调试台共用一个回环地址。
 
 部署入口限定本机。公开网络部署需要真实身份会话、组织和资源级授权；ERPNext 接入单独验证。保留旧环境时，启动参数可沿用旧版路径和数据库。
 
@@ -67,19 +57,6 @@ $run = New-Item -ItemType Directory -Force '.artifacts/pr-local-release'
 
 文档中心可用工程师演示身份上传已授权 PDF。解析候选和原页按文档、版次及权限读取，可从候选 BOM 跳到原文行框。导入件只用于资料核对，既有业务查件和审批仍使用受控手册。
 
-从项目根目录生成 PR2 浏览器样本。
-
-```powershell
-& '.artifacts/pr-mainline-candidate/r5-install/venv/Scripts/python.exe' -B experiments/maintenance_agent/demo/document_fixture.py .artifacts/pr-fullstack-pr2/fixture
-```
-
-```powershell
-npm run typecheck
-npm run build
-npm run preview
-npm run test:e2e
-```
-
-正式构建本地预览为 http://127.0.0.1:4173/。首次跑 E2E 需要本机 Chrome 和新的空业务库，测试会实际创建一张待审批申请。可用 `PR_FRONTEND_URL` 改测构建预览。Windows 沙箱若限制系统临时目录，可将本次构建的 `TEMP`、`TMP` 指向工作区 `.artifacts` 下的目录。
+从发布目录运行 `npm --prefix frontend run typecheck` 检查类型。浏览器整组复跑按[根 README](../README.md#run-it)准备测试夹具，并使用本机 Chrome 和新的空业务库。
 
 若既有端口已被另一套试用站占用，可换后端 `--port`，并在 Vite 启动前设置同一个 `PR_API_PORT`。当前导入以单个本机服务独占业务库运行。重启后继续处理排队任务，正在解析的任务标记为中断，可按原文件和版次重试。

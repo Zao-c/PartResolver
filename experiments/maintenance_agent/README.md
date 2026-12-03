@@ -102,7 +102,7 @@ node experiments/pr_maintenance_r10/tools/browser_acceptance.js
 公开测试从仓库根目录执行。测试入口附带历史库只读保护。
 
 ~~~powershell
-python -B experiments/pr_maintenance_r04_acceptance2/run_suite.py
+python -B archive/local-experiments/pr_maintenance_r04_acceptance2/run_suite.py
 ~~~
 
 R07 独立终验实测全量回归 453/453，已注册命令 22/22。 [终验记录](../pr_maintenance_r07_acceptance/ACCEPTANCE.md)

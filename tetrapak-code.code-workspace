@@ -5,6 +5,7 @@
   "settings": {
     "files.exclude": {
       "experiments": true,
+      "archive/local-experiments": true,
       ".artifacts": true,
       "frontend/node_modules": true,
       "frontend/dist": true,
@@ -14,6 +15,7 @@
     },
     "search.exclude": {
       "experiments": true,
+      "archive/local-experiments": true,
       ".artifacts": true
     },
     "workbench.editorAssociations": {
