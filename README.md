@@ -2,6 +2,8 @@
 
 面向维修技师与售后工程师的**工业备件决策 Demo**：把一句维修描述变成带原厂 BOM 依据的待审核备件需求单，工程师确认后可模拟提报，全过程可回放。
 
+产品源码在 `backend/` 和 `frontend/`。用 VS Code 打开 [PartResolver 源码工作区](tetrapak-code.code-workspace)，可以在资源管理器中直接浏览产品代码、文档和仓库入口。
+
 <a id="run-it"></a>
 
 ## 一、从空目录启动新版
