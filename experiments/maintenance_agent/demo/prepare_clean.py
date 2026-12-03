@@ -63,14 +63,15 @@ def install_wheels(wheels):
     return list(paths.values())
 
 
-def verified_assets():
+def verified_assets(asset_root=ROOT):
+    asset_root = asset_root.resolve()
     registry = sources.load_registry()
     for source_id in ASSET_IDS:
         item = sources.require(registry, source_id, "read_local")
         relative = Path(item["path"])
-        original = ROOT / relative
-        if relative.is_absolute() or not original.resolve().is_relative_to(ROOT):
-            raise ValueError("Asset path outside the source checkout: " + source_id)
+        original = asset_root / relative
+        if relative.is_absolute() or ".." in relative.parts or not original.resolve().is_relative_to(asset_root):
+            raise ValueError("Asset path outside the authorized asset root: " + source_id)
         if original.suffix == ".sqlite":
             for suffix in ("-wal", "-journal"):
                 side = original.with_name(original.name + suffix)
@@ -83,10 +84,10 @@ def verified_assets():
         yield relative, actual
 
 
-def prepare(destination, python, wheel_dir, wheel_manifest):
+def prepare(destination, python, wheel_dir, wheel_manifest, asset_root=ROOT):
     wheels = verified_wheels(wheel_dir, wheel_manifest)
     selected = install_wheels(wheels)
-    assets = dict(verified_assets())
+    assets = dict(verified_assets(asset_root))
     archive = subprocess.check_output(["git", "archive", "--format=zip", "HEAD"], cwd=ROOT)
     with ZipFile(io.BytesIO(archive)) as tree:
         revision = tree.comment.decode("ascii")
@@ -95,7 +96,7 @@ def prepare(destination, python, wheel_dir, wheel_manifest):
     for relative, expected in assets.items():
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / relative, target)
+        shutil.copyfile(asset_root / relative, target)
         if digest(target) != expected:
             raise ValueError("Asset changed while copying: " + str(relative))
 
@@ -128,13 +129,15 @@ def main():
     parser.add_argument("--python", type=Path, required=True)
     parser.add_argument("--wheels", type=Path, required=True)
     parser.add_argument("--wheel-manifest", type=Path, required=True)
+    parser.add_argument("--asset-root", type=Path, default=ROOT,
+                        help="directory containing the registered relative data paths")
     args = parser.parse_args()
     destination = args.destination.resolve()
     if destination.exists():
         parser.error("destination must be a new directory")
     try:
         result = prepare(destination, args.python.resolve(), args.wheels.resolve(),
-                         args.wheel_manifest.resolve())
+                         args.wheel_manifest.resolve(), args.asset_root.resolve())
     except subprocess.CalledProcessError as exc:
         parser.exit(1, "Clean demo subprocess exited %d; see the preceding output.\n" % exc.returncode)
     except (OSError, ValueError, sources.SourceNotAuthorized) as exc:
