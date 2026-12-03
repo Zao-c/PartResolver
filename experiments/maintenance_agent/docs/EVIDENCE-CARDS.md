@@ -5,7 +5,7 @@
 ~~~powershell
 $runner = 'experiments/maintenance_agent/run.py'
 $tests = 'archive/local-experiments/pr_maintenance_r04_acceptance2/run_suite.py'
-python -B experiments/maintenance_agent/demo/five_minutes.py
+python -B tools/release/five_minutes.py
 ~~~
 
 ## AI 应用工程

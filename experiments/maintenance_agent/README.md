@@ -9,7 +9,7 @@
 ~~~powershell
 Set-Location 'D:/work/Tetra Pak Project'
 $env:PYTHONIOENCODING = 'utf-8'
-python -B experiments/maintenance_agent/demo/five_minutes.py
+python -B tools/release/five_minutes.py
 ~~~
 
 | 步骤 | 屏幕上会看到什么 |

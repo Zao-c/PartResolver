@@ -1,15 +1,11 @@
-import sys
 from contextlib import closing
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from partresolver import bom, engineering_change, evidence, sources, work_order_impact  # noqa: E402
-from workbench import adapters, server  # noqa: E402
+from partresolver import bom, engineering_change, evidence, sources, work_order_impact
+from workbench import adapters, server
 
 
 PART = "495765-0000"

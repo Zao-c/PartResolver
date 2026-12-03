@@ -1,14 +1,9 @@
 import hashlib
 import sqlite3
-import sys
-from pathlib import Path
-
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from demo.document_fixture import sample_bytes  # noqa: E402
-from partresolver import document_import  # noqa: E402
+from partresolver import document_import
+from tools.release.document_fixture import sample_bytes
 
 
 def wait_for_job(service, job):

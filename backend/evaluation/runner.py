@@ -288,7 +288,10 @@ def run_suite(suite, contract, freeze_record=None, require_frozen=True, workdir=
     cases = suite["cases"][:limit]
     results = []
     hard = {label: {"checked": 0, "passed": 0} for label in contract_mod.REQUIRED_HARD}
-    with tempfile.TemporaryDirectory(prefix="r06-run-", dir=workdir or APP) as folder:
+    if workdir is None:
+        workdir = APP.parent / ".artifacts" / "runtime"
+        workdir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="r06-run-", dir=workdir) as folder:
         for index, case in enumerate(cases):
             store = Path(folder) / ("%04d.sqlite" % index)
             try:

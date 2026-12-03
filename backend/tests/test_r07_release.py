@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from demo import five_minutes as demo
 from partresolver import cli
+from tools.release import five_minutes as demo
 
 
 def invoke(capsys, command, *args):

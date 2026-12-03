@@ -30,7 +30,7 @@ $wheels = 'D:/authorized/partresolver-env/wheels'
 $manifest = 'D:/authorized/partresolver-env/WHEELSET.txt'
 $dest = Join-Path $PWD ('.artifacts/clean-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 
-& $python -I -B -X utf8 experiments/maintenance_agent/demo/prepare_clean.py `
+& $python -I -B -X utf8 tools/release/prepare_clean.py `
   --destination $dest --python $python --asset-root $assets --wheels $wheels --wheel-manifest $manifest
 if ($LASTEXITCODE) { throw 'PartResolver preparation failed' }
 Set-Location -LiteralPath $dest
@@ -55,7 +55,7 @@ npm 使用锁文件安装。已有完整 npm 缓存时可加 `--offline`。运�
 整组浏览器复跑使用空业务库。若已完成手工试走，用新的 `--store .artifacts/runtime/browser.sqlite` 重启服务，再在另一终端进入同一发布目录并执行以下命令。
 
 ```powershell
-& .venv/Scripts/python.exe -I -B -X utf8 experiments/maintenance_agent/demo/document_fixture.py .artifacts/pr-fullstack-pr2/fixture
+& .venv/Scripts/python.exe -I -B -X utf8 tools/release/document_fixture.py .artifacts/pr-fullstack-pr2/fixture
 $env:PR_FRONTEND_URL = 'http://127.0.0.1:8765'
 Set-Location frontend
 npm run test:e2e -- --output ../.artifacts/chrome
@@ -66,13 +66,10 @@ npm run test:e2e -- --output ../.artifacts/chrome
 | 路径 | 当前用途 |
 | --- | --- |
 | `experiments/w3_document_versioning/data/`、`experiments/d_003/artifacts/` | 授权的运行资料，从外部资料目录准备 |
-| `experiments/maintenance_agent/demo/` | 洁净准备、全组浏览器的 PDF 夹具和离线演示 |
-| `experiments/maintenance_agent/tests/`、`evaluation/` | Python 回归及 HTTP 对账。评测输入来自上表的 W5/W6 目录 |
+| `experiments/maintenance_agent/tests/` | 历史 Python 回归。独立启动和正式产品回归使用下方入口 |
 | `experiments/w6_finalization/data/` | W6 检索模式和 MCP 写入开关的兼容路径。全新部署按代码默认值运行 |
 | `experiments/pr_maintenance_r09/workbench/`、`experiments/maintenance_agent/.runtime/`、`output/`、`.deps/` | 旧默认业务库、CLI 检查点、CLI 输出及 LangGraph 兼容回退。新版启动显式指定业务库，Python 依赖从独立虚拟环境加载 |
 | `experiments/pr_maintenance_r01/`、`experiments/eval_004/`、`experiments/eval_005/` | 历史证据及 CLI 保护路径 |
-
-以下 CLI 和旧工作台命令用于已有环境中的排查和历史记录。
 
 ## 二、源码和验收入口
 
@@ -82,7 +79,9 @@ npm run test:e2e -- --output ../.artifacts/chrome
 | 跟读工作台请求 | [HTTP 服务](backend/workbench/server.py) → [业务适配](backend/workbench/adapters.py) → [运行图](backend/runtime/graph.py) |
 | 跟读备件证据 | [检索](backend/partresolver/retrieve.py) → [证据与版次](backend/partresolver/evidence.py) |
 | 跟读申请到回执 | [申请](backend/partresolver/request.py) → [审批](backend/partresolver/approval.py) → [投递](backend/partresolver/dispatch.py) |
-| 跑离线 CLI 演示 | [五分钟演示](experiments/maintenance_agent/demo/CLEAN_START.md) |
+| 跑离线 CLI 演示 | [五分钟演示](tools/release/CLEAN_START.md) |
+| 跑后端产品回归 | [backend/tests/](backend/tests/) · `.venv/Scripts/python.exe -I -B -m pytest backend/tests` |
+| 跑业务评测 | [评测执行与冻结](backend/evaluation/) |
 | 本地 MCP 调试 | [MCP 启动与工具](backend/mcp_spare_parts/README.md) |
 | 查看交付边界与本地目录处置 | [仓库导航](NAVIGATION.md) |
 

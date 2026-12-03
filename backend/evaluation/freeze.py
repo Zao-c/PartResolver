@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
-ROOT = APP.parents[1]
+ROOT = APP.parent
 
 def _sha256(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -25,8 +25,7 @@ def _now() -> str:
 
 def build_files():
     files = [APP / "run.py", ROOT / "experiments/w3_document_versioning/data/w3_versions.sqlite"]
-    folders = [APP / name for name in ("partresolver", "runtime", "evaluation", "fixtures")]
-    folders += [ROOT / "experiments/w6_finalization/w6", ROOT / "src"]
+    folders = [APP / name for name in ("partresolver", "runtime", "evaluation", "fixtures", "compat")]
     for folder in folders:
         files.extend(p for p in folder.rglob("*")
                      if p.is_file() and p.suffix in (".py", ".json", ".jsonl"))

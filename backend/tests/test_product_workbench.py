@@ -1,11 +1,7 @@
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from workbench import adapters, server  # noqa: E402
+from workbench import adapters, server
 
 
 def test_product_catalogue_and_configured_bom():

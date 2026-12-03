@@ -4,16 +4,7 @@
 
 ## 1. 准备检出与依赖
 
-在 PartResolver 项目根目录执行。若 Python 安装在其他路径，改用相应解释器。
-
-```powershell
-$basePython = 'D:/anaconda/python.exe'
-$wheelBase = '.artifacts/pr-mainline-candidate'
-$dest = Join-Path $PWD ('.artifacts/pr-stage5-clean/demo-' + [guid]::NewGuid().ToString('N').Substring(0,8))
-& $basePython -I -B experiments/maintenance_agent/demo/prepare_clean.py `
-  --destination $dest --python $basePython `
-  --wheels "$wheelBase/r5-install/wheels" --wheel-manifest "$wheelBase/WHEELSET.txt"
-```
+按[根 README](../../README.md#run-it)准备授权资料并运行 `tools/release/prepare_clean.py`。在生成的发布目录打开终端。
 
 脚本使用当前 `HEAD` 的 Git 归档，新建不继承系统包的 `.venv`。逐项核对 wheel 的大小与 SHA-256，离线安装验收版本并运行 `pip check`。本机 wheel 集有 50 个文件，含 `packaging` 的两个版本，安装选择已验收的 25.0，共 49 个包。
 
@@ -22,11 +13,9 @@ $dest = Join-Path $PWD ('.artifacts/pr-stage5-clean/demo-' + [guid]::NewGuid().T
 ## 2. 跑 CLI 与业务回归
 
 ```powershell
-Push-Location $dest
-& '.venv/Scripts/python.exe' -I -B backend/run.py doctor --strict
-& '.venv/Scripts/python.exe' -I -B -X utf8 experiments/maintenance_agent/demo/five_minutes.py
-Push-Location experiments/maintenance_agent
-& ../../.venv/Scripts/python.exe -E -B -m evaluation.stage4_business
+& .venv/Scripts/python.exe -I -B -X utf8 tools/release/five_minutes.py
+Push-Location backend
+& ../.venv/Scripts/python.exe -E -B -X utf8 -m evaluation.stage4_business
 Pop-Location
 ```
 
@@ -37,7 +26,8 @@ Pop-Location
 保持在干净检出根目录，启动服务。
 
 ```powershell
-$store = Join-Path $dest ('walkthrough-' + [guid]::NewGuid().ToString('N') + '.sqlite')
+$runtime = New-Item -ItemType Directory -Force '.artifacts/runtime'
+$store = Join-Path $runtime.FullName ('walkthrough-' + [guid]::NewGuid().ToString('N') + '.sqlite')
 & '.venv/Scripts/python.exe' -I -B backend/workbench/server.py --store $store --port 8765
 ```
 
@@ -48,6 +38,6 @@ $store = Join-Path $dest ('walkthrough-' + [guid]::NewGuid().ToString('N') + '.s
 ```powershell
 New-Item -ItemType Directory -Force output/playwright | Out-Null
 playwright-cli -s=partresolver-clean open http://127.0.0.1:8765/ --browser chrome
-playwright-cli -s=partresolver-clean run-code --filename experiments/maintenance_agent/demo/workbench_walkthrough.js
+playwright-cli -s=partresolver-clean run-code --filename tools/release/workbench_walkthrough.js
 playwright-cli -s=partresolver-clean close
 ```

@@ -8,8 +8,10 @@
 | --- | --- |
 | [backend/](backend/) | 正式服务、查件 CLI、授权与证据校验、工程规则、审批、模拟投递和 MCP |
 | [frontend/](frontend/) | 正式工作台源码、npm 锁文件和浏览器测试 |
-| [experiments/maintenance_agent/demo/](experiments/maintenance_agent/demo/) | 从 Git 源码准备洁净发布目录、五分钟演示、浏览器 PDF 夹具 |
-| [experiments/maintenance_agent/tests/](experiments/maintenance_agent/tests/) 与 [evaluation/](experiments/maintenance_agent/evaluation/) | 现有后端回归和评测。余下旧入口和 W6 兼容代码继续保留，迁出前需核对独立检出 |
+| [tools/release/](tools/release/) | 从 Git 源码准备洁净发布目录、五分钟演示、浏览器 PDF 夹具 |
+| [backend/tests/](backend/tests/) | 正式后端产品回归，覆盖导入、审图、库存、工单和发布演示 |
+| [backend/evaluation/](backend/evaluation/) | 评测样本冻结、纠错复验和本机 HTTP 业务评测 |
+| [experiments/maintenance_agent/tests/](experiments/maintenance_agent/tests/) | 历史回归。旧入口和 W6 兼容代码继续保留 |
 | [reports/](reports/) | Git 已跟踪的专项验收报告。运行日志、原图和截图按授权在本机留存 |
 | [pyproject.toml](pyproject.toml)、[uv.lock](uv.lock)、[requirements-tetra.txt](requirements-tetra.txt) | 早期工程基线复现入口使用。正式后端依赖说明在 [backend/pyproject.toml](backend/pyproject.toml) |
 | [AGENTS.md](AGENTS.md)、[VS Code 工作区](tetrapak-code.code-workspace)、[MCP 配置](.mcp.json) | 仓库协作、源码导览和可选本机 MCP 启动 |

@@ -1,10 +1,8 @@
-# -*- coding: utf-8 -*-
-"""R06 evaluation package.
+"""Compatibility entry point for the relocated evaluation package."""
+import sys
+from pathlib import Path
 
-This package holds the EXECUTOR and the CONTRACTS. It deliberately does not hold
-the truth values for the formal suite: per the task book, the frozen truth stays
-outside DSH's reach and is supplied by the owner.
-"""
-from . import contract, correction, freeze, runner  # noqa: F401
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from backend._compat import forward_package
 
-__all__ = ["contract", "runner", "correction", "freeze"]
+forward_package(globals(), "evaluation")

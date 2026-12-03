@@ -1,12 +1,9 @@
 """Frozen page checks and BOM relation checks for the product drawing desk."""
 from collections import Counter
 from pathlib import Path
-import sys
 from unittest.mock import patch
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from partresolver import config, evidence, relations
 from workbench import adapters

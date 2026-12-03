@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Run the repair walkthrough on disposable D-drive SQLite stores."""
+"""Run the repair walkthrough using disposable local SQLite stores."""
 from __future__ import annotations
 
 import hashlib
@@ -13,9 +13,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-APP = Path(__file__).resolve().parents[1]
-ROOT = APP.parents[1]
-RUN = APP / "run.py"
+ROOT = Path(__file__).resolve().parents[2]
+RUN = ROOT / "backend" / "run.py"
 ENGINEER = ("--principal", "eng:demo", "--confirmed-by", "eng:demo", "--quantity", "1")
 DRAFT_TABLES = ("part_request", "part_request_line", "audit_event")
 DELIVERY_TABLES = ("outbox_event", "work_order", "dispatch_receipt", "submission_review_task")
@@ -189,7 +188,9 @@ def _audit(state):
 
 
 def main():
-    with TemporaryDirectory(prefix="partresolver-demo-", dir=APP / "demo") as folder:
+    runtime = ROOT / ".artifacts" / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="partresolver-demo-", dir=runtime) as folder:
         state = {"store": Path(folder) / "p01.sqlite", "recovery_store": Path(folder) / "f01.sqlite"}
         print("PartResolver · 维修备件五分钟演示（本地模拟）")
         for title, run in STEPS:
