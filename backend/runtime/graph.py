@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, TypedDict
 from partresolver import asset_context, bom, case, evidence, policy, retrieve
 
 from . import provider as provider_mod
+from .observability import timed
 
 
 class CaseState(TypedDict, total=False):
@@ -44,6 +45,7 @@ class CaseState(TypedDict, total=False):
     principal_id: str
     # request
     requested_text: str
+    routed_intent: Optional[str]
     requested_text_inherited: bool
     requested_configuration: Optional[str]
     requested_version: Optional[str]
@@ -97,6 +99,7 @@ class CaseState(TypedDict, total=False):
 TOOL_WHITELIST = ("search_candidates", "get_bom", "get_evidence", "get_drawing_page")
 
 
+@timed("retrieval_ms")
 def _tool_search(text, version, configuration, inherited=False):
     result = retrieve.search(text, version, configuration, inherited=inherited)
     return {
@@ -118,9 +121,11 @@ def _tool_search(text, version, configuration, inherited=False):
         ],
         "constraints": result.get("constraints") or {},
         "clarification": result.get("clarification"),
+        "positions": result.get("positions") or [],
     }
 
 
+@timed("retrieval_ms")
 def _tool_bom(assembly, version):
     data = evidence.full_bom(assembly, version)
     return {"assembly_number": assembly, "row_count": data["row_count"],
@@ -134,6 +139,7 @@ def _tool_bom(assembly, version):
                        for l in data["lines"][:5]]}
 
 
+@timed("retrieval_ms")
 def _tool_evidence(occurrence_id, version):
     rec = bom.record_by_occurrence(occurrence_id, version)
     if rec is None:
@@ -146,6 +152,7 @@ def _tool_evidence(occurrence_id, version):
             "quantity": rec["quantity"]}
 
 
+@timed("retrieval_ms")
 def _tool_drawing(assembly, version):
     return evidence.locate_drawing_page(assembly, version)
 
@@ -258,6 +265,10 @@ def node_intake(state, store_path=None):
                 "reasons": [{"code": "provider_schema_invalid",
                              "detail": suggestion.get("error")}],
                 "trace": trace + [{"step": "intake", "verdict": "provider_rejected"}]}
+
+    intent = state.get("routed_intent")
+    if intent in ("lookup_part", "list_bom", "clarify") and not state.get("confirmed_by"):
+        provider_info.update(intent=intent, source="routed_model")
 
     with closing(_store(store_path)) as store:
         merged = {**cleared, **_intake_observation(state, store, budget, provider_info)}
@@ -1094,6 +1105,7 @@ class _ConfirmedGraph:
 
     def invoke(self, payload, config=None, **kwargs):
         marked = dict(payload)
+        marked["routed_intent"] = payload.get("routed_intent")
         # A confirmation is only "supplied" when the caller provided the WHOLE
         # thing: confirmer, position and quantity. Passing just confirmed_by used
         # to let the node spend the previous revision's position and quantity.

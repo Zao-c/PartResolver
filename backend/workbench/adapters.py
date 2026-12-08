@@ -41,6 +41,8 @@ from partresolver import dispatch as dispatch_mod  # noqa: E402
 from partresolver import request as request_mod  # noqa: E402
 from partresolver import engineering_change, relations, work_order_impact  # noqa: E402
 from runtime import graph as rgraph  # noqa: E402
+from runtime import model_routing, routing  # noqa: E402
+from runtime.observability import timed  # noqa: E402
 
 
 class WorkbenchRefused(RuntimeError):
@@ -123,7 +125,11 @@ def _require_case_reader(principal_id, subject):
 def ask_inventory_risk(question, principal_id="tech:demo"):
     _require_case_reader(principal_id, "库存问数")
     try:
-        return inventory_risk.answer(question)
+        params = inventory_risk.parse(question)
+        action = ("clarify" if params is None else
+                  "stock_for_part" if params["part_number"] else "low_stock")
+        return model_routing.execute_business(action, "Inventory: " + model_routing.redact(question),
+                                              inventory_risk.answer_plan, params)
     except sources.SourceNotAuthorized as exc:
         raise WorkbenchRefused("not_authorised", "模拟库存快照未授权读取") from exc
 
@@ -136,13 +142,24 @@ def _require_work_order_reader(principal_id):
 
 def find_work_order_impact(store_path, part_number, version, principal_id):
     _require_work_order_reader(principal_id)
-    return work_order_impact.find(store_path, part_number, version)
+    exact = work_order_impact.PART_NUMBER.fullmatch(str(part_number or "").strip()) and version
+    action = "work_order_impact" if exact else "clarify"
+    description = ("Read confirmed work orders for one part and one version."
+                   if exact else "Read confirmed work orders with missing or malformed fields.")
+    return model_routing.execute_business(action, description,
+                                          work_order_impact.find, store_path, part_number, version)
 
 
 def compare_engineering_change(store_path, assembly, position, principal_id):
     _require_work_order_reader(principal_id)
+    exact = (work_order_impact.PART_NUMBER.fullmatch(str(assembly or "").strip())
+             and engineering_change.POSITION.fullmatch(str(position or "").strip().upper()))
+    action = "compare_slot" if exact else "clarify"
+    description = ("Compare one assembly's one exact BOM slot across two editions."
+                   if exact else "Compare editions with missing or conflicting assembly/slot fields.")
     try:
-        return engineering_change.compare(store_path, assembly, position)
+        return model_routing.execute_business(action, description,
+                                              engineering_change.compare, store_path, assembly, position)
     except sources.SourceNotAuthorized as exc:
         raise WorkbenchRefused("not_authorised", "BOM 版次来源未授权读取") from exc
 
@@ -208,8 +225,18 @@ def search_candidates(text, configuration=None, version=None, principal_id="tech
                       asset_id=None, store_path=None):
     """Read-only candidate lookup. Uses the SAME retrieval tool the graph uses."""
     require_permission(principal_id, "case:observe")
+    intent = model_routing.lookup_intent(text, contextual=bool(asset_id))
+    result = _search_candidates(text, configuration, version, asset_id, store_path)
+    if intent is not None:
+        result["query_intent"] = intent
+    return result
+
+
+@timed("retrieval_ms")
+def _search_candidates(text, configuration, version, asset_id, store_path):
     asset_ctx = None
-    query_text = text
+    explicit_slot = routing.explicit_slot(text) and not asset_id
+    query_text = text.strip() + " BOM" if explicit_slot else text
     if asset_id or asset_context.match_option_rule(text) is not None:
         if store_path and Path(store_path).is_file():
             with closing(open_store_readonly(store_path)) as conn:
@@ -282,17 +309,11 @@ def search_candidates(text, configuration=None, version=None, principal_id="tech
     payload, calls, ok = result
     if not ok:
         raise WorkbenchRefused("tool_error", "检索工具失败", tool="search_candidates")
-    # The tool wrapper in runtime/graph.py projects only a fixed key set, so the
-    # clarify "positions" never reached us. Re-read the raw result ONCE here so
-    # the UI can offer the exact positions the retrieval layer refused to guess.
-    raw_positions = []
-    try:
-        from partresolver import retrieve as _retrieve
-        raw = _retrieve.search(query_text.strip(), version, configuration)
-        raw_positions = raw.get("positions") or []
-    except Exception:
-        raw_positions = []
-
+    if explicit_slot and len(payload.get("candidates") or []) > 1:
+        payload.update(status="clarify", decision="clarify", candidates=[],
+                       verdict_reason="slot_not_unique",
+                       clarification={"ask": "该装配位号对应多条 BOM 行，请核对版次与证据。",
+                                      "policy": "slot_requires_unique_occurrence"})
     return {
         "status": payload.get("status"),
         "decision": payload.get("decision"),
@@ -315,8 +336,7 @@ def search_candidates(text, configuration=None, version=None, principal_id="tech
         # clarify payload instead).
         "part_numbers": sorted({c.get("part_number") for c in payload.get("candidates") or []
                                 if c.get("part_number")}),
-        "position_options": _position_options({"positions": raw_positions,
-                                             "constraints": payload.get("constraints") or {}}),
+        "position_options": _position_options(payload),
         "asset_context": asset_ctx,
         "tool_calls": [{"tool": c["tool"], "ok": c["ok"]} for c in calls],
     }
@@ -352,6 +372,7 @@ def _position_options(payload, version=None):
     return out[:12]
 
 
+@timed("retrieval_ms")
 def resolve_row(version=None, assembly_number="", position="", configuration=None,
                 principal_id="tech:demo"):
     """Resolve ONE BOM row from (edition, assembly, position). READ-ONLY.
@@ -430,6 +451,7 @@ def resolve_row(version=None, assembly_number="", position="", configuration=Non
     }
 
 
+@timed("retrieval_ms")
 def bom_rows(assembly_number, version=None, configuration=None, principal_id="tech:demo"):
     """Full BOM page listing for one assembly, with the occurrence identity."""
     require_permission(principal_id, "case:observe")
@@ -458,6 +480,7 @@ def bom_rows(assembly_number, version=None, configuration=None, principal_id="te
     }
 
 
+@timed("retrieval_ms")
 def drawing_page(assembly_number, version=None, principal_id="tech:demo",
                  occurrence_id=None):
     """The assembly drawing sheet, with byte identity and page verdict.
@@ -506,6 +529,7 @@ def _drawing_review(located):
     }
 
 
+@timed("render_ms")
 def leader_preview(occurrence_id, version=None, principal_id="tech:demo",
                    require_demo_permission=True):
     """Candidate leader overlay for ONE bound BOM occurrence. Read-only.
@@ -593,6 +617,7 @@ def evidence_version_pdf(version=None):
         "无法为版次 %r 找到匹配的 PDF（recorded sha=%s）" % (version, str(sha)[:16]))
 
 
+@timed("render_ms")
 def render_page(version=None, page=None, dpi=150, principal_id="tech:demo"):
     """Render ONE real catalogue page to PNG, gated by public_demo permission."""
     require_permission(principal_id, "case:observe")
@@ -642,6 +667,7 @@ def render_page(version=None, page=None, dpi=150, principal_id="tech:demo"):
     }
 
 
+@timed("retrieval_ms")
 def occurrence_evidence(occurrence_id, version=None, principal_id="tech:demo"):
     """Evidence for ONE occurrence: the identity triple the UI must display."""
     require_permission(principal_id, "case:observe")
@@ -873,7 +899,7 @@ def _assert_citation_belongs(store_path, case_id, revision, *, version,
 def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
                 configuration=None, version=None, position=None, quantity=None,
                 operation_id=None, budget=8, occurrence_id=None,
-                evidence_id=None, document_version_id=None, asset_id=None):
+                evidence_id=None, document_version_id=None, asset_id=None, routed_intent=None):
     """One maintenance case -> (maybe) an evidence-backed draft.
 
     This is the SAME graph invoke() the accepted CLI uses (cli.cmd_request).
@@ -1013,6 +1039,7 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
         "thread_id": thread,
         "principal_id": principal_id,
         "requested_text": text,
+        "routed_intent": routed_intent,
         "requested_text_inherited": inherited,
         "requested_configuration": configuration,
         "requested_version": version,
@@ -1455,6 +1482,7 @@ def _product_version(version):
         raise WorkbenchRefused("unknown_version", "请选择已登记的资料版次") from exc
 
 
+@timed("retrieval_ms")
 def product_catalogue(version, configuration, principal):
     require_permission(principal, "case:observe")
     version_id = _product_version(version)
@@ -1475,6 +1503,7 @@ def product_assembly_links(version, configuration, principal):
             "links": relations.assembly_links(configuration, version_id)}
 
 
+@timed("retrieval_ms")
 def product_drawing_check(assemblies, version, configuration, principal):
     catalogue = product_catalogue(version, configuration, principal)
     requested = list(dict.fromkeys(item.strip() for item in (assemblies or "").split(",") if item.strip()))
@@ -1492,6 +1521,7 @@ def product_drawing_check(assemblies, version, configuration, principal):
             "results": [_drawing_review(item) for item in located]}
 
 
+@timed("retrieval_ms")
 def product_bom(assembly, version, configuration, principal):
     require_permission(principal, "case:observe")
     version_id = _product_version(version)

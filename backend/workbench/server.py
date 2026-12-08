@@ -42,6 +42,7 @@ for candidate in (str(APP_DIR), str(APP_DIR.parent)):
 
 from workbench import adapters, product_audit  # noqa: E402
 from partresolver import document_import  # noqa: E402
+from runtime import model_routing, observability  # noqa: E402
 
 STATIC_DIR = HERE / "static"
 DEFAULT_STORE = APP_DIR.parent / "experiments" / "pr_maintenance_r09" / "workbench" / "workbench.sqlite"
@@ -118,6 +119,20 @@ class Handler(BaseHTTPRequestHandler):
         # A local demo still gets no-store: the audit view must always be fresh.
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        ledger = observability.current()
+        if ledger is not None:
+            record = ledger.record
+            self.send_header("X-PR-Request-ID", record["request_id"])
+            self.send_header("X-Route-Tier", record["route_tier"])
+            self.send_header("X-Route-Model", record["model"] or "none")
+            if record["usage_complete"]:
+                self.send_header("X-Prompt-Tokens", str(record["prompt_tokens"]))
+                self.send_header("X-Completion-Tokens", str(record["completion_tokens"]))
+                self.send_header("X-Estimated-Cost-USD", "%.8f" % record["estimated_cost_usd"])
+            durations = [(key[:-3], record[key]) for key in observability.STAGES]
+            durations.append(("backend", ledger.elapsed_ms()))
+            self.send_header("Server-Timing", ", ".join(
+                "%s;dur=%.3f" % (name, duration) for name, duration in durations))
         if content_type == "application/pdf":
             self.send_header("Content-Disposition", 'inline; filename="document.pdf"')
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
@@ -217,7 +232,31 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True, "result": result})
 
     # ----------------------------------------------------------------- routes
+    _OBSERVED_PATHS = frozenset({
+        "/api/search", "/api/bom", "/api/row", "/api/drawing",
+        "/api/leader-preview", "/api/page", "/api/evidence", "/api/case",
+        "/api/product/case", "/api/product/catalogue", "/api/product/bom",
+        "/api/product/drawing-check", "/api/inventory-risk", "/api/work-order-impact",
+        "/api/engineering-change",
+    })
+
+    def _observe(self, method, handler):
+        path = urlparse(self.path).path
+        if path not in self._OBSERVED_PATHS:
+            return handler()
+        with observability.request(method, path):
+            return handler()
+
+    def send_response(self, code, message=None):
+        ledger = observability.current()
+        if ledger is not None:
+            ledger.status = code
+        super().send_response(code, message)
+
     def do_GET(self):
+        return self._observe("GET", self._do_GET)
+
+    def _do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
         query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
@@ -248,6 +287,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(500, "server_error", "%s: %s" % (type(exc).__name__, exc))
 
     def do_POST(self):
+        return self._observe("POST", self._do_POST)
+
+    def _do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
         try:
@@ -478,6 +520,13 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         raise adapters.WorkbenchRefused("operation_required", "缺少有效的申请操作编号") from exc
                     body = dict(body, thread="PR1-" + operation, operation_id=operation)
+                # Model inference is outside the store lock. Only a new, unconfirmed
+                # observation can request a model intent, after permission checks.
+                routed_intent = None
+                if body.get("text") and not body.get("confirmed_by"):
+                    adapters.require_permission(principal, "case:observe")
+                    routed_intent = model_routing.lookup_intent(
+                        body["text"], contextual=bool(body.get("asset_id")))
                 with self.server.state.lock:
                     result = adapters.replay_product_request(store, body) if path == "/api/product/case" else None
                     if result is None:
@@ -498,6 +547,7 @@ class Handler(BaseHTTPRequestHandler):
                             evidence_id=body.get("evidence_id"),
                             document_version_id=body.get("document_version_id"),
                             asset_id=body.get("asset_id"),
+                            routed_intent=routed_intent,
                         )
                 return self._send(200, {"ok": True, "result": result})
 

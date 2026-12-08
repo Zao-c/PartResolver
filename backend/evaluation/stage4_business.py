@@ -117,14 +117,16 @@ def differences(expected, actual, path="$"):
         f"{path}: expected {expected!r}, got {actual!r}"]
 
 
-def run_case(test, base, opener):
+def run_case(test, base, opener, *, telemetry=False):
     url = base + ROUTES[test["domain"]] + "?" + urlencode(test["query"])
+    request_id = None
     try:
         try:
-            response = opener.open(url, timeout=10)
+            response = opener.open(url, timeout=20 if telemetry else 10)
         except HTTPError as exc:
             response = exc
         with response:
+            request_id = response.headers.get("X-PR-Request-ID")
             status, actual = response.code, json.load(response)
         issues = differences(test["http"], status, "HTTP")
         issues.extend(differences(test["expected"], actual))
@@ -132,10 +134,13 @@ def run_case(test, base, opener):
             issues.append("Forbidden response returned business result")
     except (OSError, ValueError) as exc:
         status, actual, issues = None, None, [str(exc)]
-    return {**test, "actual_http": status, "actual": actual, "issues": issues}
+    result = {**test, "actual_http": status, "actual": actual, "issues": issues}
+    if telemetry:
+        result["request_id"] = request_id
+    return result
 
 
-def run(reference=REFERENCE):
+def run(reference=REFERENCE, *, telemetry=False):
     raw = reference.read_bytes().replace(b"\r\n", b"\n")
     suite = json.loads(raw)
     with tempfile.TemporaryDirectory(prefix="partresolver-stage4-") as location:
@@ -151,7 +156,7 @@ def run(reference=REFERENCE):
         opener = build_opener(ProxyHandler({}))
         for name, store in stores.items():
             with live_workbench(store) as base:
-                cases.extend(run_case(test, base, opener) for test in suite["cases"]
+                cases.extend(run_case(test, base, opener, telemetry=telemetry) for test in suite["cases"]
                              if test["store"] == name)
         after = fingerprints(stores)
 

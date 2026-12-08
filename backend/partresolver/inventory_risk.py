@@ -37,11 +37,11 @@ _STOCK_SQL = """
 """
 
 
-def answer(question):
+def parse(question):
     text = (question or "").strip().rstrip("？?").rstrip()
     query = _LOW_STOCK.fullmatch(text) or _PART_STOCK.fullmatch(text)
     if not query or int(query["quantity"]) <= 0:
-        return {"status": "clarify", "examples": list(EXAMPLES)}
+        return None
 
     params = {key: None for key in ("warehouse", "part_number")}
     params.update(query.groupdict())
@@ -49,6 +49,16 @@ def answer(question):
     if params["warehouse"]:
         params["warehouse"] = params["warehouse"].upper()
 
+    return params
+
+
+def answer(question):
+    return answer_plan(parse(question))
+
+
+def answer_plan(params):
+    if params is None:
+        return {"status": "clarify", "examples": list(EXAMPLES)}
     snapshot = inventory.load()
     columns = ("part_number", "description", "warehouse", "unit", "on_hand")
     with closing(sqlite3.connect(":memory:")) as conn:
