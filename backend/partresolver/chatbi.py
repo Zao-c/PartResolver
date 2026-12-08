@@ -1,0 +1,134 @@
+"""Plan a scoped analytical read and execute it against an immutable snapshot."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict
+from pathlib import Path
+from time import monotonic
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from runtime import model_routing, observability, routing
+
+from .chatbi_plan import Planner
+from .sql_guard import QueryRefused, SQLGuard, load_semantics
+
+
+class ChatBI:
+    def __init__(self, database, *, model_enabled=None):
+        self.database = Path(database)
+        self.semantics = load_semantics()
+        self.planner = Planner(self.semantics)
+        self.guard = SQLGuard(self.semantics)
+        self.model_enabled = os.getenv("PR_CHATBI_MODEL") == "deepseek" if model_enabled is None else model_enabled
+
+    def query(self, question: str, *, role: str) -> dict:
+        result = {"status": "refused", "original_sql": None, "rewritten_sql": None,
+                  "rows": [], "columns": [], "metric_definitions": {},
+                  "semantics_version": self.semantics["version"]}
+        ledger = observability.current()
+        if ledger is not None:
+            ledger.record["route_reason"] = "chatbi_local_plan"
+        try:
+            if role not in self.semantics["roles"]:
+                raise QueryRefused("UNAUTHORIZED_ROLE", "当前角色未开放问数权限。")
+            plan = self.planner.parse(question)
+            sql, definitions = self.planner.compile(plan)
+            if self.model_enabled:
+                sql = self._model_sql(plan, sql, role)
+            result.update(original_sql=sql, metric_definitions=definitions)
+            with observability.stage("retrieval_ms"):
+                result["rewritten_sql"] = self.guard.rewrite(sql, role)
+                columns, rows = self._execute(result["rewritten_sql"], role)
+            result.update(status="ok", rows=rows, columns=columns)
+        except QueryRefused as exc:
+            result.update(refusal_code=exc.code, message=str(exc))
+        return result
+
+    def _model_sql(self, plan, expected, role):
+        # Approve the deterministic plan before a remote call, including its
+        # role and budget. The model receives validated fields/values only.
+        canonical = self.guard.rewrite(expected, role)
+        model = model_routing.MODELS[routing.LIGHT]
+        usage = None
+        outcome = "transport_error"
+        ledger = observability.current()
+        if ledger is not None:
+            ledger.record.update(route_tier=routing.LIGHT, route_reason="chatbi_model_sql")
+        instructions = (
+            'Convert the typed analytics plan to SQLite SELECT and return only JSON {"sql":"..."}. '
+            "Use the semantics contract exactly. Alias the primary table s, related tables j1 onwards. "
+            "Alias dimensions and metric by their keys. For stable ties sort by grouping dimensions "
+            "or the primary key for a detail query. Top-N groups without an explicit sort order use "
+            "descending metric. Leave scope and the default limit to the server. Do not use subqueries."
+        )
+        schema = {key: self.semantics[key] for key in ("tables", "fields", "metrics", "joins")}
+        body = {"model": model, "thinking": {"type": "disabled"}, "max_tokens": 512,
+                "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": instructions},
+                             {"role": "user", "content": json.dumps({"plan": asdict(plan), "schema": schema})}]}
+        try:
+            key = model_routing.api_key()
+            request = Request("https://api.deepseek.com/chat/completions", data=json.dumps(body).encode(),
+                              headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+            with observability.stage("llm_ms"):
+                with urlopen(request, timeout=6) as response:
+                    payload = json.load(response)
+            outcome = "invalid_plan"
+            usage = model_routing._usage(model, payload.get("usage"))
+            choice = payload["choices"][0]
+            reply = json.loads(choice["message"]["content"])
+            candidate = reply.get("sql")
+            if choice["finish_reason"] == "stop" and isinstance(candidate, str):
+                if self.guard.rewrite(candidate, role) == canonical:
+                    outcome = "accepted"
+                    return candidate
+        except HTTPError as exc:
+            outcome = f"http_{exc.code}"
+            exc.close()
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            pass
+        finally:
+            observability.record_model_call(model, outcome, usage)
+            if ledger is not None:
+                ledger.record["fallback_used"] = outcome != "accepted"
+        return expected
+
+    def _execute(self, sql, role):
+        deadline = monotonic() + 0.25
+        interrupted = False
+        policy = self.semantics["roles"][role]
+
+        def progress():
+            nonlocal interrupted
+            interrupted = monotonic() >= deadline
+            return int(interrupted)
+
+        def authorize(action, subject, argument, database, origin):
+            if action == sqlite3.SQLITE_SELECT:
+                return sqlite3.SQLITE_OK
+            if action == sqlite3.SQLITE_READ and database == "main" and origin is None:
+                if subject in policy["tables"] and (
+                        not argument or argument in self.semantics["tables"][subject]["columns"]):
+                    return sqlite3.SQLITE_OK
+            if action == sqlite3.SQLITE_FUNCTION and argument.upper() in self.semantics["functions"]:
+                return sqlite3.SQLITE_OK
+            return sqlite3.SQLITE_DENY
+
+        uri = self.database.resolve().as_uri() + "?mode=ro&immutable=1"
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as connection:
+                connection.execute("PRAGMA query_only = ON")
+                connection.execute("PRAGMA trusted_schema = OFF")
+                connection.set_progress_handler(progress, 1000)
+                connection.set_authorizer(authorize)
+                cursor = connection.execute(sql)
+                columns = [column[0] for column in cursor.description]
+                return columns, [dict(zip(columns, row)) for row in cursor.fetchall()]
+        except sqlite3.Error as exc:
+            if interrupted:
+                raise QueryRefused("QUERY_TIMEOUT", "查询超过只读沙箱执行时间。") from exc
+            raise QueryRefused("QUERY_EXECUTION_ERROR", "查询未能在只读快照中执行。") from exc

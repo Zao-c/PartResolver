@@ -4,6 +4,40 @@
   "as_of": "2026-11-21",
   "entries": [
     {
+      "source_id": "SYN:CHATBI:P3@1",
+      "kind": "synthetic_analytics_seed",
+      "title": "Synthetic BOM, inventory and work orders for P3",
+      "path": "backend/fixtures/p3_chatbi_seed.json",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized"
+      },
+      "notes": "Invented site, assembly, material, warehouse and work order identifiers."
+    },
+    {
+      "source_id": "SYN:EQUIPMENT:SPEC@1",
+      "kind": "synthetic_equipment_specification",
+      "path": "backend/evaluation/fixtures/p3_equipment_selection/tech_spec_v1.pdf",
+      "synthetic": true,
+      "permissions": {"read_local": "authorized", "index": "authorized", "public_demo": "authorized", "redistribution": "authorized"}
+    },
+    {
+      "source_id": "SYN:EQUIPMENT:CATALOG@1",
+      "kind": "synthetic_equipment_catalogue",
+      "path": "backend/evaluation/fixtures/p3_equipment_selection/vendor_catalog_a.pdf",
+      "synthetic": true,
+      "permissions": {"read_local": "authorized", "index": "authorized", "public_demo": "authorized", "redistribution": "authorized"}
+    },
+    {
+      "source_id": "SYN:EQUIPMENT:SHEET@1",
+      "kind": "synthetic_equipment_selection",
+      "path": "backend/evaluation/fixtures/p3_equipment_selection/selection_sheet.xlsx",
+      "synthetic": true,
+      "permissions": {"read_local": "authorized", "index": "authorized", "public_demo": "authorized", "redistribution": "authorized"}
+    },
+    {
       "source_id": "DOC:TP-A1-SPC-85603-0106:issue-B",
       "kind": "industrial_manual_pdf",
       "title": "A1 spare parts catalogue, issue-B (experimental edition)",

@@ -40,7 +40,7 @@ for candidate in (str(APP_DIR), str(APP_DIR.parent)):
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
 
-from workbench import adapters, audit_api, product_audit  # noqa: E402
+from workbench import adapters, audit_api, p3_api, product_audit  # noqa: E402
 from partresolver import document_import  # noqa: E402
 from runtime import model_routing, observability  # noqa: E402
 
@@ -90,12 +90,13 @@ def _json_default(obj):
 class State:
     """Per-process server state. The store path is fixed at boot."""
 
-    def __init__(self, store_path, frontend_dir=None):
+    def __init__(self, store_path, frontend_dir=None, chatbi_role="technician"):
         self.store_path = Path(store_path)
         self.frontend_dir = Path(frontend_dir).resolve() if frontend_dir else None
         self.lock = threading.Lock()
         self.requests = 0
         self.imports = document_import.Imports(store_path)
+        self.chatbi_role = chatbi_role
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -155,8 +156,10 @@ class Handler(BaseHTTPRequestHandler):
         # mapping must not depend on instance state beyond _send().
         return refusal_response(exc)
 
-    def _body(self):
+    def _body(self, max_bytes=None):
         length = int(self.headers.get("Content-Length") or 0)
+        if max_bytes is not None and not 0 <= length <= max_bytes:
+            raise adapters.WorkbenchRefused("invalid_length", "请求体超出大小限制")
         if not length:
             return {}
         raw = self.rfile.read(length)
@@ -282,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/product/case", "/api/product/catalogue", "/api/product/bom",
         "/api/product/drawing-check", "/api/inventory-risk", "/api/work-order-impact",
         "/api/engineering-change",
-    })
+    }) | p3_api.PATHS
     # /api/audit/excel-bom is deliberately NOT listed above: audit_api opens its
     # own ledger (it records rows scanned and findings per request), so adding
     # the path here would emit two telemetry rows for one audit.
@@ -353,6 +356,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/audit/excel-bom":
                 self.close_connection = True
                 return self._audit_upload()
+            if path in p3_api.PATHS:
+                self.close_connection = True
+                return self._p3_post(path)
             body = self._body()
             return self._api_post(path, body)
         except adapters.WorkbenchRefused as exc:
@@ -362,6 +368,21 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             return self._error(500, "server_error", "%s: %s" % (type(exc).__name__, exc))
+
+    def _p3_post(self, path):
+        if (self.server.server_address[0] not in p3_api.LOOPBACK_HOSTS
+                or self.client_address[0] not in p3_api.LOOPBACK_HOSTS
+                or not p3_api.local_host_header(self.headers.get("Host", ""))
+                or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+            return self._error(403, "local_only", "P3 演示接口仅接受本机请求")
+        if self.headers.get_content_type() != "application/json":
+            return self._error(415, "unsupported_media_type", "请求体须为 application/json")
+        length = self.headers.get("Content-Length", "")
+        if (not length.isascii() or not length.isdigit() or len(length) > 5
+                or self.headers.get("Transfer-Encoding") is not None):
+            return self._error(400, "invalid_length", "请提供有效的 Content-Length")
+        body = self._body(max_bytes=16_384)
+        return self._send(*p3_api.answer(path, body, self.server.state.chatbi_role))
 
     # ------------------------------------------------------------- static files
     def _static(self, relative, root=STATIC_DIR):
@@ -625,12 +646,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*refusal_response(exc))
 
 
-def build_server(store_path=None, host="127.0.0.1", port=8765, frontend_dir=None):
+def build_server(store_path=None, host="127.0.0.1", port=8765, frontend_dir=None, *,
+                 chatbi_role="technician"):
     if frontend_dir and host not in ("127.0.0.1", "localhost"):
         raise ValueError("新版演示工作台只允许监听回环地址")
     if frontend_dir and not (Path(frontend_dir) / "index.html").is_file():
         raise ValueError("找不到前端产物，请先运行 npm run build")
-    state = State(store_path or DEFAULT_STORE, frontend_dir)
+    if chatbi_role not in p3_api.CHATBI_ROLES:
+        raise ValueError("ChatBI 角色必须由服务启动配置指定")
+    state = State(store_path or DEFAULT_STORE, frontend_dir, chatbi_role)
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.state = state
     state.imports.recover()
@@ -645,6 +669,8 @@ def main(argv=None):
     parser.add_argument("--host", default="127.0.0.1", help="默认只监听回环地址")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--frontend", type=Path, help="新版前端构建目录，例如 frontend/dist")
+    parser.add_argument("--chatbi-role", choices=p3_api.CHATBI_ROLES, default="technician",
+                        help="P3 本机合成库的固定查询角色")
     args = parser.parse_args(argv)
 
     if args.host not in ("127.0.0.1", "localhost", "::1"):
@@ -652,7 +678,8 @@ def main(argv=None):
               "当前绑定 %s 会对局域网暴露。" % args.host, file=sys.stderr)
 
     try:
-        httpd = build_server(args.store, args.host, args.port, args.frontend)
+        httpd = build_server(args.store, args.host, args.port, args.frontend,
+                             chatbi_role=args.chatbi_role)
     except ValueError as exc:
         parser.error(str(exc))
     url = "http://%s:%d/" % (args.host, args.port)
