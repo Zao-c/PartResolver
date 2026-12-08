@@ -1,0 +1,1208 @@
+# -*- coding: utf-8 -*-
+"""Cross-document audit: a procurement workbook checked against the BOM evidence library.
+
+Why this module exists
+----------------------
+A buyer sends an .xlsx line list ("please quote / please install these parts").
+Every line makes three separate claims: this part exists, it is the current
+issue, and this many pieces are needed. Nothing checked those claims against
+the frozen BOM, so a wrong part number or an outdated issue reached the order
+in the same shape as a correct one.
+
+This module answers all three claims from ONE read of the evidence library and
+returns, for every claim that does not hold, a TWO-SIDED citation:
+
+    excel: which sheet, which row, which raw values the human actually typed
+    pdf:   which catalogue file, which page, which BOM row the library holds
+
+Design rules (the whole point)
+------------------------------
+1. Data drives the rules. There is no string literal naming a document, an
+   issue, a part or an expected page anywhere below. "Current issue" is read
+   from source_document_version.lifecycle_state / superseded_by; the part
+   dictionary is the distinct part_number set of bom_occurrence_v; the typo
+   tolerance is a configurable similarity, not a special case.
+2. Nothing is auto-corrected. Every finding carries needs_human_review=True.
+   The audit is a reviewer's worklist, not a writer.
+3. Thresholds are injected. policy is a plain mapping merged over
+   DEFAULT_POLICY, so an evaluation run can tighten or loosen a rule without
+   touching this file.
+4. Read-only. The database is opened through config.guarded_uri()
+   (mode=ro&immutable=1); this module never opens a write handle.
+"""
+from __future__ import annotations
+
+import io
+import re
+import sqlite3
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from . import config
+
+# --------------------------------------------------------------- issue codes
+PART_NOT_FOUND = "PART_NOT_FOUND"
+PART_TYPO = "PART_TYPO"
+ISSUE_OUTDATED = "ISSUE_OUTDATED"
+QTY_EXCEEDS_BOM = "QTY_EXCEEDS_BOM"
+SPEC_MISMATCH = "SPEC_MISMATCH"
+
+ISSUE_CODES = (PART_NOT_FOUND, PART_TYPO, ISSUE_OUTDATED, QTY_EXCEEDS_BOM, SPEC_MISMATCH)
+
+# ------------------------------------------------------------------- policy
+# Every knob a reviewer or an evaluation may want to move. Nothing below this
+# block hard-codes a threshold; _threshold() is the only reader.
+DEFAULT_POLICY = {
+    # PART_TYPO: how close a written part number must be to a real one before
+    # we call it a typo instead of an unknown part. 0.86 admits one character
+    # substitution on a 9-12 character part number (1 - 1/12 = 0.917,
+    # 1 - 2/12 = 0.833) and refuses two.
+    "typo_min_similarity": 0.86,
+    "typo_top_k": 5,
+    # A typo citation may only point at a candidate that sits in the SAME
+    # assembly the workbook line names. Pointing at a similar part in an
+    # unrelated assembly is how a reviewer gets misled, so cross-assembly
+    # citation is refused and the finding becomes an honest "no counterpart".
+    "typo_requires_same_assembly": True,
+    # SPEC_MISMATCH: token Dice similarity between the written description and
+    # the catalogue description.
+    "description_min_similarity": 0.55,
+    # QTY_EXCEEDS_BOM: requested > bom_quantity * factor + slack.
+    "qty_tolerance_factor": 1.0,
+    "qty_absolute_slack": 0.0,
+    # Which lifecycle_state counts as the authoritative issue. Read from data;
+    # this tuple only says which label means "in force".
+    "current_lifecycle_states": ("active",),
+    # ISSUE_OUTDATED: a part that physically changed between issues (quantity or
+    # description) is riskier than a plain issue rollover, so it escalates.
+    "issue_outdated_escalates_on_change": True,
+    "issue_outdated_escalated_severity": "high",
+    # Workbook reading.
+    "header_scan_rows": 12,
+    "max_rows": 5000,
+    "max_upload_bytes": 20 * 1024 * 1024,
+    # A part number must contain a digit; otherwise the row is a header or a
+    # footer ("合计", "TOTAL") and is skipped rather than reported missing.
+    "require_digit_in_part_number": True,
+    # Dirty data: part_number_raw carries an A/B prefix on 348 real rows. The
+    # prefix set is DERIVED from the data, never listed here.
+    "strip_raw_prefixes": True,
+    # Trace text kept for the reviewer.
+    "trace_text_chars": 240,
+    "severity": {
+        PART_NOT_FOUND: "high",
+        PART_TYPO: "high",
+        ISSUE_OUTDATED: "medium",
+        QTY_EXCEEDS_BOM: "medium",
+        SPEC_MISMATCH: "medium",
+    },
+}
+
+
+def resolve_policy(policy=None):
+    """Merge an injected policy over DEFAULT_POLICY and validate it.
+
+    Returns a NEW dict; the caller's mapping is never mutated. Validation is
+    strict on purpose: a typo in a threshold would silently disable a rule and
+    turn a real defect into a clean report.
+    """
+    merged = dict(DEFAULT_POLICY)
+    merged["severity"] = dict(DEFAULT_POLICY["severity"])
+    for key, value in dict(policy or {}).items():
+        if key not in merged:
+            raise ValueError("unknown audit policy key: %r" % (key,))
+        if key == "severity":
+            unknown = set(value) - set(ISSUE_CODES)
+            if unknown:
+                raise ValueError("unknown severity code(s): %r" % sorted(unknown))
+            merged["severity"].update(value)
+            continue
+        merged[key] = value
+    for key in ("typo_min_similarity", "description_min_similarity"):
+        value = merged[key]
+        if not isinstance(value, (int, float)) or not 0.0 < float(value) <= 1.0:
+            raise ValueError("%s must be in (0, 1], got %r" % (key, value))
+    if int(merged["typo_top_k"]) < 1:
+        raise ValueError("typo_top_k must be >= 1")
+    if float(merged["qty_tolerance_factor"]) < 1.0:
+        raise ValueError("qty_tolerance_factor must be >= 1.0")
+    if int(merged["max_rows"]) < 1:
+        raise ValueError("max_rows must be >= 1")
+    return merged
+
+
+class AuditInputError(ValueError):
+    """The workbook cannot be audited at all (unreadable, no part column)."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+# ------------------------------------------------------- text normalisation
+def _nfkc(text):
+    return unicodedata.normalize("NFKC", str(text))
+
+
+def _alnum_tokens(text):
+    """Upper-case alphanumeric tokens. NFKC folds full-width digits/letters.
+
+    Written as a character loop rather than a regex so that the equivalence is
+    obvious and the module stays free of escape sequences.
+    """
+    out, buf = [], []
+    for ch in _nfkc(text or "").upper():
+        if ch.isalnum():
+            buf.append(ch)
+        elif buf:
+            out.append("".join(buf))
+            buf = []
+    if buf:
+        out.append("".join(buf))
+    return out
+
+
+def normalize_header(value):
+    """Column header -> lookup key (spaces, punctuation, case, width folded)."""
+    if value is None:
+        return ""
+    return "".join(_alnum_tokens(value))
+
+
+def normalize_part(value):
+    """Part number -> comparison key.
+
+    Folds width/case and drops the A/B raw prefix that bom_occurrence_v shows in
+    part_number_raw. The hyphen is KEPT: '1515495-0100' and '15154950100' are
+    different keys, and the dictionary only ever holds the hyphenated form.
+    """
+    if value is None:
+        return ""
+    text = _nfkc(value).upper().strip()
+    text = "".join(ch for ch in text if not ch.isspace())
+    return text
+
+
+def _strip_prefix(value, prefixes):
+    """Drop a leading letter run that the data itself showed as a raw prefix."""
+    if not value or not prefixes:
+        return value
+    index = 0
+    while index < len(value) and value[index].isalpha():
+        index += 1
+    if 0 < index < len(value) and value[:index] in prefixes:
+        return value[index:]
+    return value
+
+
+def normalize_description(value):
+    return " ".join(_alnum_tokens(value))
+
+
+def edit_distance(left, right):
+    """Levenshtein distance, iterative two-row form."""
+    if left == right:
+        return 0
+    if not left:
+        return len(right)
+    if not right:
+        return len(left)
+    previous = list(range(len(right) + 1))
+    for i in range(1, len(left) + 1):
+        current = [i] + [0] * len(right)
+        char = left[i - 1]
+        for j in range(1, len(right) + 1):
+            cost = 0 if char == right[j - 1] else 1
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+        previous = current
+    return previous[len(right)]
+
+
+def similarity(left, right):
+    """1.0 for identical strings, 0.0 for nothing in common, length-normalised."""
+    if not left and not right:
+        return 1.0
+    if not left or not right:
+        return 0.0
+    longest = max(len(left), len(right))
+    return 1.0 - (float(edit_distance(left, right)) / float(longest))
+
+
+def token_similarity(left, right):
+    """Dice coefficient over the token SETS of two descriptions."""
+    a, b = set(_alnum_tokens(left)), set(_alnum_tokens(right))
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    return 2.0 * float(len(a & b)) / float(len(a) + len(b))
+
+
+_MEASURE_TOKEN = None
+
+
+def measure_tokens(text):
+    """Dimension-like tokens: 15X32X9, M10X21, 3,2, 15. Digits joined by X.
+
+    A description whose measurements differ is a DIFFERENT specification even
+    when every word matches, so this is checked separately from word overlap.
+    """
+    global _MEASURE_TOKEN
+    if _MEASURE_TOKEN is None:
+        _MEASURE_TOKEN = re.compile("[0-9]+(?:[.,][0-9]+)?(?:X[0-9]+(?:[.,][0-9]+)?)*")
+    return set(_MEASURE_TOKEN.findall(_nfkc(text or "").upper()))
+
+
+# ------------------------------------------------------------ column mapping
+# One MAP table, normalised on both sides. Order inside a tuple does not matter;
+# a header is matched by full normalised equality first, then by containment
+# with the LONGEST alias winning ('申请数量' beats '数量').
+COLUMN_ALIASES = {
+    "part_number": (
+        "料号", "物料编码", "物料号", "物料编号", "物料代码", "零件号", "零件编码",
+        "图号", "编号", "物料", "part number", "part no", "partno", "p/n", "pn",
+        "item code", "item number", "material number", "material no", "partnumber",
+    ),
+    "description": (
+        "名称", "描述", "品名", "物料描述", "零件名称", "规格", "规格描述", "品名规格",
+        "description", "desc", "name", "part description", "material description",
+    ),
+    "assembly": (
+        "装配", "装配号", "装配体", "总成", "总成号", "所属装配", "assembly",
+        "assembly number", "assy", "assy no", "parent part",
+    ),
+    "position": (
+        "位号", "位置", "位置号", "序号", "项号", "项目号", "bom位号",
+        "position", "pos", "item", "item no", "bom pos", "bom position", "ref",
+    ),
+    "issue": (
+        "版次", "版本", "修订", "版次号", "图纸版次", "issue", "rev", "revision",
+        "edition", "version",
+    ),
+    "quantity": (
+        "数量", "申请数量", "需求数量", "用量", "装机量", "采购数量", "请购数量",
+        "quantity", "qty", "requested qty", "requested quantity", "amount",
+    ),
+}
+
+FIELD_ORDER = ("part_number", "description", "assembly", "position", "issue", "quantity")
+
+
+def _alias_index():
+    """normalised alias -> field, plus its length for containment scoring."""
+    table = {}
+    for name in FIELD_ORDER:
+        for alias in COLUMN_ALIASES[name]:
+            key = normalize_header(alias)
+            if key and key not in table:
+                table[key] = (name, len(key))
+    return table
+
+
+_ALIASES = None
+
+
+def map_columns(headers):
+    """Header cells -> {field: column index} for whatever this sheet provides.
+
+    A sheet is not required to carry every field: a maintenance list may have no
+    issue column, and then the issue rule simply never fires for that sheet.
+    """
+    global _ALIASES
+    if _ALIASES is None:
+        _ALIASES = _alias_index()
+    mapping, taken = {}, set()
+    candidates = []
+    for index, header in enumerate(headers):
+        key = normalize_header(header)
+        if not key:
+            continue
+        hit = _ALIASES.get(key)
+        if hit is not None:
+            candidates.append((hit[1], index, hit[0], key))
+    # Exact matches first, then longest alias, so '申请数量' wins over '数量'.
+    for _length, index, name, _key in sorted(candidates, key=lambda item: -item[0]):
+        if name in mapping or index in taken:
+            continue
+        mapping[name] = index
+        taken.add(index)
+    return mapping
+
+
+def _cell(headers, mapping, field, values):
+    index = mapping.get(field)
+    if index is None or index >= len(values):
+        return None
+    value = values[index]
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    return value
+
+
+def _as_number(value):
+    """Cell -> float or None. Accepts '12', '12.0', '12 个', '1,5'."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = _nfkc(value).strip().replace(",", ".").replace(" ", "")
+    if not text:
+        return None
+    digits = []
+    for ch in text:
+        if ch.isdigit() or ch == ".":
+            digits.append(ch)
+        elif digits:
+            break
+    if not digits:
+        return None
+    try:
+        return float("".join(digits))
+    except ValueError:
+        return None
+
+
+def _as_text(value):
+    if value is None:
+        return ""
+    return _nfkc(value).strip()
+
+
+def _json_safe(value):
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
+
+
+# ------------------------------------------------------------ evidence index
+class EvidenceIndex:
+    """One read of the frozen BOM library, shaped for line-by-line lookup.
+
+    Nothing here is a rule; it is a projection of bom_occurrence_v plus the
+    version lifecycle rows. The audit rules live in cross_doc_audit itself.
+    """
+
+    def __init__(self, db_path, policy=None):
+        self.policy = policy or resolve_policy()
+        self.db_path = Path(db_path or config.W3_VERSIONS_DB)
+        self.versions = []
+        self.by_version = {}
+        self.current = None
+        self.issue_lookup = {}
+        self.by_part = {}
+        self.part_pool = []
+        self._length_buckets = {}
+        self.raw_prefixes = set()
+        self._conn = None
+        self.row_count = 0
+        self._load()
+
+    # -- loading ---------------------------------------------------------
+    def _connect(self):
+        handle = sqlite3.connect(config.guarded_uri(self.db_path), uri=True)
+        handle.row_factory = sqlite3.Row
+        return handle
+
+    def _load(self):
+        handle = self._connect()
+        try:
+            for row in handle.execute(
+                    "SELECT document_version_id, document_id, issue, lifecycle_state,"
+                    " superseded_by, source_filename, page_count, source_bytes"
+                    " FROM source_document_version ORDER BY document_version_id"):
+                entry = {key: row[key] for key in row.keys()}
+                self.versions.append(entry)
+                self.by_version[entry["document_version_id"]] = entry
+                if entry.get("issue"):
+                    self.issue_lookup[normalize_header(entry["issue"])] = entry
+                if entry["document_version_id"]:
+                    self.issue_lookup[normalize_header(entry["document_version_id"])] = entry
+            self.current = self._pick_current()
+            self._load_occurrences(handle)
+        finally:
+            handle.close()
+
+    def _pick_current(self):
+        """The in-force issue, decided from lifecycle_state / superseded_by only."""
+        states = tuple(self.policy.get("current_lifecycle_states") or ())
+        open_versions = [entry for entry in self.versions if not entry.get("superseded_by")]
+        for entry in open_versions:
+            if entry.get("lifecycle_state") in states:
+                return entry
+        if open_versions:
+            return open_versions[0]
+        return self.versions[-1] if self.versions else None
+
+    def _load_occurrences(self, handle):
+        query = (
+            "SELECT occurrence_id, part_number, part_number_raw, description,"
+            " assembly_number, bom_pos, quantity, unit, pdf_page, printed_page,"
+            " document_version_id, configuration_id"
+            " FROM bom_occurrence_v"
+            " ORDER BY document_version_id, assembly_number, bom_pos, occurrence_id")
+        for row in handle.execute(query):
+            entry = {key: row[key] for key in row.keys()}
+            entry["part_key"] = self.part_key(entry.get("part_number"))
+            raw = normalize_part(entry.get("part_number_raw"))
+            if raw and entry["part_key"] and raw != entry["part_key"]:
+                prefix = raw[:len(raw) - len(entry["part_key"])] if raw.endswith(entry["part_key"]) else ""
+                if prefix and prefix.isalpha():
+                    self.raw_prefixes.add(prefix)
+            self.by_part.setdefault(entry["part_key"], []).append(entry)
+            self.row_count += 1
+        self.part_pool = sorted(self.by_part)
+        for part in self.part_pool:
+            self._length_buckets.setdefault(len(part), []).append(part)
+
+    # -- lookups ---------------------------------------------------------
+    def part_key(self, value):
+        key = normalize_part(value)
+        if self.policy.get("strip_raw_prefixes"):
+            key = _strip_prefix(key, self.raw_prefixes)
+        return key
+
+    def version_of_issue(self, declared):
+        """Declared issue text -> version row, or None when the sheet is silent."""
+        key = normalize_header(declared)
+        if not key:
+            return None
+        return self.issue_lookup.get(key)
+
+    def is_current(self, version):
+        if version is None or self.current is None:
+            return None
+        states = tuple(self.policy.get("current_lifecycle_states") or ())
+        if version.get("superseded_by"):
+            return False
+        return version.get("lifecycle_state") in states
+
+    def occurrences(self, part_key, version_id=None):
+        found = self.by_part.get(part_key) or []
+        if version_id is None:
+            return list(found)
+        return [entry for entry in found if entry["document_version_id"] == version_id]
+
+    def versions_of(self, part_key):
+        return {entry["document_version_id"] for entry in self.by_part.get(part_key) or []}
+
+    def nearest_parts(self, part_key, limit=None, cutoff=0.0):
+        """[(similarity, part_number)] best-first, within a length band.
+
+        The band is what keeps this cheap: an insertion or substitution moves
+        the length by at most a couple of characters, so only 9..13 character
+        parts are ever compared against a 12 character key.
+        """
+        limit = int(limit or self.policy["typo_top_k"])
+        if not part_key:
+            return []
+        best = []
+        for length in range(len(part_key) - 2, len(part_key) + 3):
+            for candidate in self._length_buckets.get(length) or ():
+                score = similarity(part_key, candidate)
+                if score >= cutoff:
+                    best.append((score, candidate))
+        best.sort(key=lambda item: (-item[0], item[1]))
+        return best[:limit]
+
+    def pick_occurrence(self, part_key, assembly=None, position=None, version_id=None):
+        """The BOM row a citation should point at.
+
+        Preference order is explicit so two runs of the same workbook always
+        cite the same page: the preferred version, then exact assembly+position,
+        then assembly, and finally a row that is actually resolvable (page,
+        printed page and position present). A citation a reviewer cannot open
+        is worse than no citation, which is why completeness outranks page
+        order here.
+        """
+        pool = self.occurrences(part_key, version_id) or self.occurrences(part_key)
+        if not pool:
+            return None
+        prefer_current = self.current["document_version_id"] if self.current else None
+        if version_id is None and prefer_current is not None:
+            current_rows = [row for row in pool if row["document_version_id"] == prefer_current]
+            if current_rows:
+                pool = current_rows
+        assembly_key = normalize_part(assembly) if assembly else ""
+        position_key = normalize_part(position) if position else ""
+        if assembly_key:
+            same_assembly = [row for row in pool if normalize_part(row.get("assembly_number")) == assembly_key]
+            if same_assembly:
+                pool = same_assembly
+        if position_key:
+            same_position = [row for row in pool if normalize_part(row.get("bom_pos")) == position_key]
+            if same_position:
+                pool = same_position
+        return sorted(pool, key=self._citation_order)[0]
+
+    @staticmethod
+    def _citation_order(row):
+        """Sort key: fully resolvable citations first, then stable by page."""
+        complete = all(row.get(key) not in (None, "") for key in
+                       ("pdf_page", "printed_page", "bom_pos", "assembly_number"))
+        return (0 if complete else 1, row.get("pdf_page") or 0,
+                row.get("assembly_number") or "", row.get("bom_pos") or "",
+                row.get("occurrence_id") or "")
+
+    def evidence_of(self, occurrence):
+        if not occurrence:
+            return None
+        if self._conn is None:
+            self._conn = self._connect()
+        row = self._conn.execute(
+            "SELECT evidence_id, pdf_sha256, text_raw, evidence_kind, printed_page"
+            " FROM bom_evidence_v WHERE occurrence_id=? AND document_version_id=?"
+            " ORDER BY row_ordinal LIMIT 1",
+            (occurrence["occurrence_id"], occurrence["document_version_id"])).fetchone()
+        return {key: row[key] for key in row.keys()} if row else None
+
+    def close(self):
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+
+# ---------------------------------------------------------------- findings
+# What the PDF side of a finding honestly is.
+TRACE_COMPLETE = "complete"          # a real catalogue row a reviewer can open
+TRACE_NO_COUNTERPART = "no_counterpart"   # nothing in the library corresponds
+TRACE_PARTIAL = "partial"            # a row exists but a field is missing
+
+TRACE_STATUSES = (TRACE_COMPLETE, TRACE_NO_COUNTERPART, TRACE_PARTIAL)
+
+TRACE_REQUIRED = ("pdf_file", "page", "printed_page", "occurrence_id",
+                  "assembly_number", "bom_pos")
+
+
+def _trace_complete(trace):
+    """A citation is complete only when both sides can be opened by a human."""
+    if not trace:
+        return False
+    return all(trace.get(key) not in (None, "") for key in TRACE_REQUIRED)
+
+
+def describe_trace(trace):
+    """Classify a PDF side as complete / partial / explicitly absent.
+
+    The "absent" branch is keyed on the structured basis the rule wrote, not on
+    a missing page: a trace that deliberately says "nothing corresponds" is a
+    different fact from a trace that leaked a half-filled citation.
+    """
+    if not trace:
+        return TRACE_NO_COUNTERPART
+    if trace.get("basis") == "absent_from_catalogue" or trace.get("is_evidence") is False:
+        return TRACE_NO_COUNTERPART
+    return TRACE_COMPLETE if _trace_complete(trace) else TRACE_PARTIAL
+
+
+@dataclass
+class Issue:
+    """One claim that did not hold, with both sides of the citation.
+
+    trace_status is not decoration: it is the difference between "here is the
+    catalogue row" and "there is no such row". Collapsing the two is what makes
+    a report look complete while citing unrelated pages.
+    """
+
+    code: str
+    severity: str
+    message: str
+    excel: Dict[str, Any]
+    pdf: Optional[Dict[str, Any]]
+    detail: Dict[str, Any] = field(default_factory=dict)
+    needs_human_review: bool = True
+    trace_status: str = TRACE_COMPLETE
+    trace_reason: Optional[str] = None
+
+    def to_dict(self):
+        return {
+            "code": self.code,
+            "severity": self.severity,
+            "needs_human_review": True,
+            "message": self.message,
+            "excel": self.excel,
+            "pdf": self.pdf,
+            "detail": self.detail,
+            "trace_status": self.trace_status,
+            "trace_reason": self.trace_reason,
+        }
+
+
+@dataclass
+class AuditReport:
+    """The whole audit: counts, findings, and the policy that produced them."""
+
+    workbook: Dict[str, Any]
+    issues: List[Issue]
+    rows_scanned: int
+    rows_audited: int
+    summary: Dict[str, Any]
+    diagnostics: Dict[str, Any]
+    policy: Dict[str, Any]
+    elapsed_ms: float = 0.0
+
+    def to_dict(self):
+        return {
+            "workbook": self.workbook,
+            "summary": dict(self.summary, elapsed_ms=round(self.elapsed_ms, 3)),
+            "issues": [issue.to_dict() for issue in self.issues],
+            "diagnostics": self.diagnostics,
+            "policy": self.policy,
+        }
+
+    def to_review_queue(self):
+        """Flatten the findings into a reviewer worklist. Nothing is approved.
+
+        This is a projection only: it carries no approval, no work order and no
+        write intent, so a caller cannot mistake it for a transaction.
+        """
+        queue = []
+        for number, issue in enumerate(self.issues, start=1):
+            excel = issue.excel or {}
+            pdf = issue.pdf or {}
+            queue.append({
+                "item": number,
+                "code": issue.code,
+                "severity": issue.severity,
+                "requires_human_review": True,
+                "requires_approval": False,
+                "sheet": excel.get("sheet"),
+                "row": excel.get("row"),
+                "part_number": (excel.get("raw_values") or {}).get("part_number"),
+                "message": issue.message,
+                "trace_status": issue.trace_status,
+                "excel_ref": {"sheet": excel.get("sheet"), "row": excel.get("row")},
+                "pdf_ref": ({key: pdf.get(key) for key in
+                             ("pdf_file", "page", "printed_page", "occurrence_id",
+                              "assembly_number", "bom_pos")}
+                            if issue.trace_status == TRACE_COMPLETE else None),
+                "search_result": (pdf or {}).get("nearest_candidate")
+                if issue.trace_status == TRACE_NO_COUNTERPART else None,
+                "suggested_action": ("review_against_catalogue"
+                                     if issue.trace_status == TRACE_COMPLETE
+                                     else "confirm_part_number_with_supplier"),
+            })
+        return queue
+
+
+def _now_ms(started):
+    return (time.perf_counter() - started) * 1000.0
+
+
+# --------------------------------------------------------------- the audit
+class _Auditor:
+    """Per-report state. Holds the index and the policy; applies the rules."""
+
+    def __init__(self, index, policy):
+        self.index = index
+        self.policy = policy
+        self.diagnostics = {
+            "rows_without_part_number": 0,
+            "rows_skipped_no_digit": 0,
+            "sheets_without_header": [],
+            "unresolved_issue_values": [],
+            "qty_not_numeric": [],
+            "current_version": None,
+            "current_issue": None,
+            "version_count": len(index.versions),
+        }
+
+    # -- citation --------------------------------------------------------
+    def _trace(self, occurrence, version, basis):
+        """The PDF side of the citation, or None when nothing can be cited."""
+        if occurrence is None:
+            return None
+        evidence = self.index.evidence_of(occurrence)
+        source = self.index.by_version.get(occurrence["document_version_id"]) or version or {}
+        text = ""
+        if evidence and evidence.get("text_raw"):
+            text = evidence["text_raw"][:int(self.policy["trace_text_chars"])]
+        printed = occurrence.get("printed_page")
+        if printed is None and evidence:
+            printed = evidence.get("printed_page")
+        return {
+            "pdf_file": source.get("source_filename") or source.get("document_id"),
+            "page": occurrence.get("pdf_page"),
+            "pdf_page": occurrence.get("pdf_page"),
+            "printed_page": printed,
+            "occurrence_id": occurrence.get("occurrence_id"),
+            "bom_row_id": occurrence.get("occurrence_id"),
+            "assembly_number": occurrence.get("assembly_number"),
+            "bom_pos": occurrence.get("bom_pos"),
+            "description": occurrence.get("description"),
+            "quantity": occurrence.get("quantity"),
+            "unit": occurrence.get("unit"),
+            "configuration_id": occurrence.get("configuration_id"),
+            "document_version_id": occurrence.get("document_version_id"),
+            "document_id": source.get("document_id"),
+            "issue": source.get("issue"),
+            "evidence_id": (evidence or {}).get("evidence_id"),
+            "pdf_sha256": (evidence or {}).get("pdf_sha256"),
+            "text_excerpt": text,
+            "basis": basis,
+        }
+
+    def _excel(self, row):
+        return {
+            "sheet": row["sheet"],
+            "row": row["row"],
+            "raw_values": row["values"],
+        }
+
+    def _finding(self, code, message, row, pdf, detail, reason=None, severity=None):
+        """Build an Issue whose trace_status follows the trace it actually has.
+
+        One place decides what "complete" means, so a rule cannot claim a
+        citation it did not produce. severity may be escalated by a rule, but
+        the default still comes from policy.
+        """
+        status = describe_trace(pdf)
+        return Issue(
+            code=code,
+            severity=severity or self.policy["severity"][code],
+            message=message,
+            excel=self._excel(row),
+            pdf=pdf,
+            detail=detail,
+            trace_status=status,
+            trace_reason=reason if status != TRACE_COMPLETE else None,
+        )
+
+    # -- one rule per condition -----------------------------------------
+    def _search_scope(self, row):
+        """What was actually searched, so an absent result is auditable.
+
+        An "absent from catalogue" verdict is only trustworthy if the reader can
+        see the scope it was pronounced over.
+        """
+        current = self.index.current or {}
+        return {
+            "dictionary_size": len(self.index.part_pool),
+            "versions_checked": [entry.get("issue") for entry in self.index.versions],
+            "current_version_id": current.get("document_version_id"),
+            "current_issue": current.get("issue"),
+            "assembly_filter": row["values"].get("assembly"),
+            "position_filter": row["values"].get("position"),
+            "part_number_written": row["values"].get("part_number"),
+            "normalized_part_number": self.index.part_key(row["values"].get("part_number")),
+        }
+
+    def _absent_trace(self, row, candidates, cutoff, reason):
+        """The honest PDF side when the library genuinely has no such part.
+
+        It carries NO page, NO occurrence id and NO assembly: those fields would
+        read as evidence. The nearest candidate is reported as a SEARCH RESULT
+        with explicitly_not_evidence=True so nothing downstream can mistake it
+        for a catalogue citation.
+        """
+        listed = [{"part_number": number, "similarity": round(score, 4),
+                   "page": None, "occurrence_id": None,
+                   "explicitly_not_evidence": True}
+                  for score, number in candidates[:int(self.policy["typo_top_k"])]]
+        best = listed[0] if listed else None
+        return {
+            "basis": "absent_from_catalogue",
+            "searched": self._search_scope(row),
+            "is_evidence": False,
+            "similarity_threshold": cutoff,
+            "nearest_candidate": best,
+            "search_result_count": len(listed),
+            "search_results": listed,
+            "note": "该料号在证据库中不存在，PDF 侧没有可引用的行；"
+                    "下面是检索结果，不是证据",
+        }
+
+    def _same_assembly_occurrence(self, candidate_part, row):
+        """The candidate's BOM row, only if it sits in the named assembly.
+
+        Returns (occurrence, refused_reason). A cross-assembly hit is exactly the
+        misleading evidence this rule must not emit, so it is refused and the
+        caller falls back to an honest absent trace.
+        """
+        occurrence = self.index.pick_occurrence(
+            candidate_part, row["values"].get("assembly"), row["values"].get("position"))
+        if occurrence is None:
+            return None, "candidate_has_no_bom_row"
+        written_assembly = self.index.part_key(row["values"].get("assembly"))
+        if not written_assembly:
+            return occurrence, None
+        if not self.policy.get("typo_requires_same_assembly"):
+            return occurrence, None
+        if self.index.part_key(occurrence.get("assembly_number")) != written_assembly:
+            return None, "candidate_sits_in_another_assembly"
+        return occurrence, None
+
+    def _check_part_identity(self, row, part_key):
+        """Part exists? Otherwise typo vs unknown, decided by similarity.
+
+        The two outcomes carry DIFFERENT kinds of PDF side:
+          * PART_TYPO     -> the candidate is the part the author probably meant,
+                             so its catalogue row is real evidence (if it lives
+                             in the same assembly).
+          * PART_NOT_FOUND-> nothing corresponds, so the PDF side is a search
+                             verdict, never a page.
+        """
+        occurrences = self.index.by_part.get(part_key) or []
+        if occurrences:
+            return None
+        candidates = self.index.nearest_parts(
+            part_key, self.policy["typo_top_k"], cutoff=0.0)
+        cutoff = float(self.policy["typo_min_similarity"])
+        close = [item for item in candidates if item[0] >= cutoff]
+        written = row["values"].get("part_number")
+        if close:
+            listed = [{"part_number": number, "similarity": round(score, 4),
+                       "page": None, "occurrence_id": None,
+                       "explicitly_not_evidence": True}
+                      for score, number in close]
+            occurrence, refused = self._same_assembly_occurrence(close[0][1], row)
+            if occurrence is not None:
+                return self._finding(
+                    PART_TYPO,
+                    "料号 %r 不在库中，最相近 %r（相似度 %.3f，同装配），疑似拼写错误"
+                    % (written, close[0][1], close[0][0]),
+                    row, self._trace(occurrence, None, "typo_candidate"),
+                    {"written_part_number": written,
+                     "normalized_part_number": part_key,
+                     "candidates": listed,
+                     "similarity_threshold": cutoff,
+                     "nearest_part_number": close[0][1],
+                     "citation_basis": "typo_candidate_same_assembly"})
+            return self._finding(
+                PART_TYPO,
+                "料号 %r 疑似 %r 的拼写错误（相似度 %.3f），但无法在同一装配中定位候选，"
+                "因此不给 PDF 页码" % (written, close[0][1], close[0][0]),
+                row, self._absent_trace(row, close, cutoff, refused),
+                {"written_part_number": written,
+                 "normalized_part_number": part_key,
+                 "candidates": listed,
+                 "similarity_threshold": cutoff,
+                 "nearest_part_number": close[0][1],
+                 "citation_basis": "typo_candidate_no_same_assembly_row"},
+                reason=refused or "candidate_has_no_usable_row")
+        return self._finding(
+            PART_NOT_FOUND,
+            "料号 %r 在证据库中不存在（最相近候选相似度 %.3f，低于阈值 %.3f），PDF 侧无对照"
+            % (written, candidates[0][0] if candidates else 0.0, cutoff),
+            row, self._absent_trace(row, candidates, cutoff, "no_candidate_above_threshold"),
+            {"written_part_number": written,
+             "normalized_part_number": part_key,
+             "candidates": [{"part_number": number, "similarity": round(score, 4)}
+                            for score, number in candidates],
+             "similarity_threshold": cutoff,
+             "nearest_part_number": candidates[0][1] if candidates else None},
+            reason="absent_from_catalogue")
+
+    def _check_issue(self, row, part_key):
+        """Declared issue vs the lifecycle of the catalogue that holds the part."""
+        declared = row["values"].get("issue")
+        if declared is None:
+            return None
+        version = self.index.version_of_issue(declared)
+        if version is None:
+            label = str(declared)
+            if label not in self.diagnostics["unresolved_issue_values"]:
+                self.diagnostics["unresolved_issue_values"].append(label)
+            return None
+        current = self.index.current
+        if self.index.is_current(version):
+            return None
+        if version.get("document_version_id") == (current or {}).get("document_version_id"):
+            return None
+        # The part may also have been retired from the current issue.
+        current_rows = self.index.occurrences(part_key, current["document_version_id"]) if current else []
+        old_rows = self.index.occurrences(part_key, version["document_version_id"])
+        changed = {}
+        if old_rows and current_rows:
+            old_row, new_row = old_rows[0], current_rows[0]
+            if old_row.get("quantity") != new_row.get("quantity"):
+                changed["quantity"] = [old_row.get("quantity"), new_row.get("quantity")]
+            if normalize_description(old_row.get("description")) != normalize_description(new_row.get("description")):
+                changed["description"] = [old_row.get("description"), new_row.get("description")]
+        reason = "part_retired_from_current_issue" if (old_rows and not current_rows) else (
+            "part_changed_in_current_issue" if changed else "issue_superseded")
+        # Escalation is a policy decision, not a branch: a part that actually
+        # moved between issues is riskier than a bare issue rollover.
+        severity = self.policy["severity"][ISSUE_OUTDATED]
+        if self.policy.get("issue_outdated_escalates_on_change") and (changed or (old_rows and not current_rows)):
+            severity = self.policy.get("issue_outdated_escalated_severity") or severity
+        cited = self.index.pick_occurrence(
+            part_key, row["values"].get("assembly"), row["values"].get("position"),
+            (current or version)["document_version_id"])
+        issue = self._finding(
+            ISSUE_OUTDATED,
+            "引用版次 %r 已失效（lifecycle_state=%r, superseded_by=%r），当前有效版次为 %r"
+                    % (declared, version.get("lifecycle_state"), version.get("superseded_by"),
+                       (current or {}).get("issue")),
+            row, self._trace(cited, current or version, "current_issue_row"),
+            detail={"declared_issue": declared,
+                    "declared_version_id": version.get("document_version_id"),
+                    "declared_lifecycle_state": version.get("lifecycle_state"),
+                    "superseded_by": version.get("superseded_by"),
+                    "current_version_id": (current or {}).get("document_version_id"),
+                    "current_issue": (current or {}).get("issue"),
+                    "reason": reason,
+                    "changed_fields": changed},
+            severity=severity)
+        return issue
+
+    def _check_quantity(self, row, part_key):
+        requested = row["values"].get("quantity")
+        if requested is None:
+            return None
+        amount = _as_number(requested)
+        if amount is None:
+            self.diagnostics["qty_not_numeric"].append(
+                {"sheet": row["sheet"], "row": row["row"], "value": str(requested)})
+            return None
+        cited = self.index.pick_occurrence(
+            part_key, row["values"].get("assembly"), row["values"].get("position"),
+            (self.index.current or {}).get("document_version_id"))
+        if cited is None:
+            return None
+        standard = cited.get("quantity")
+        try:
+            standard = float(standard) if standard is not None else None
+        except (TypeError, ValueError):
+            standard = None
+        if not standard:
+            return None
+        limit = standard * float(self.policy["qty_tolerance_factor"]) + float(self.policy["qty_absolute_slack"])
+        if amount <= limit:
+            return None
+        return self._finding(
+            QTY_EXCEEDS_BOM,
+            "申请数量 %s 超过 BOM 标准装机用量 %s（容差系数 %s）"
+                    % (_format_number(amount), _format_number(standard),
+                       self.policy["qty_tolerance_factor"]),
+            row, self._trace(cited, self.index.current, "bom_quantity_row"),
+            {"requested_quantity": amount,
+                    "bom_quantity": standard,
+                    "unit": cited.get("unit"),
+                    "tolerance_factor": self.policy["qty_tolerance_factor"],
+             "ratio": round(amount / standard, 4),
+             "assembly_number": cited.get("assembly_number"),
+             "bom_pos": cited.get("bom_pos")})
+
+    def _check_description(self, row, part_key):
+        written = row["values"].get("description")
+        if not written:
+            return None
+        cited = self.index.pick_occurrence(
+            part_key, row["values"].get("assembly"), row["values"].get("position"),
+            (self.index.current or {}).get("document_version_id"))
+        if cited is None or not cited.get("description"):
+            return None
+        score = token_similarity(written, cited["description"])
+        written_measures = measure_tokens(written)
+        catalogue_measures = measure_tokens(cited["description"])
+        measures_differ = bool(written_measures) and bool(catalogue_measures)             and written_measures != catalogue_measures
+        cutoff = float(self.policy["description_min_similarity"])
+        if score >= cutoff and not measures_differ:
+            return None
+        reason = "measurement_tokens_differ" if measures_differ else "token_overlap_below_threshold"
+        return self._finding(
+            SPEC_MISMATCH,
+            "描述 %r 与目录描述 %r 不一致（相似度 %.3f）"
+                    % (written, cited["description"], score),
+            row, self._trace(cited, self.index.current, "catalogue_description_row"),
+            {"written_description": written,
+                    "catalogue_description": cited["description"],
+                    "token_similarity": round(score, 4),
+                    "threshold": cutoff,
+                    "reason": reason,
+             "written_measures": sorted(written_measures),
+             "catalogue_measures": sorted(catalogue_measures),
+             "bom_pos": cited.get("bom_pos"),
+             "assembly_number": cited.get("assembly_number")})
+
+    # -- a whole row -----------------------------------------------------
+    def audit_row(self, row):
+        found = []
+        raw_part = row["values"].get("part_number")
+        if raw_part is None:
+            self.diagnostics["rows_without_part_number"] += 1
+            return found
+        part_key = self.index.part_key(raw_part)
+        if not part_key:
+            self.diagnostics["rows_without_part_number"] += 1
+            return found
+        if self.policy.get("require_digit_in_part_number") and not any(ch.isdigit() for ch in part_key):
+            self.diagnostics["rows_skipped_no_digit"] += 1
+            return found
+        identity = self._check_part_identity(row, part_key)
+        if identity is not None:
+            found.append(identity)
+            return found  # a part that is not in the library cannot be spec- or quantity-checked
+        for rule in (self._check_issue, self._check_description, self._check_quantity):
+            issue = rule(row, part_key)
+            if issue is not None:
+                found.append(issue)
+        return found
+
+
+def _format_number(value):
+    if value is None:
+        return "?"
+    if float(value) == int(float(value)):
+        return str(int(float(value)))
+    return ("%.3f" % float(value)).rstrip("0").rstrip(".")
+
+
+# ------------------------------------------------------------ workbook read
+def _open_workbook(source):
+    """Path, bytes or binary stream -> openpyxl workbook (read_only, values only)."""
+    from openpyxl import load_workbook
+
+    if isinstance(source, (bytes, bytearray)):
+        stream = io.BytesIO(bytes(source))
+        return load_workbook(filename=stream, read_only=True, data_only=True)
+    if hasattr(source, "read"):
+        return load_workbook(filename=source, read_only=True, data_only=True)
+    path = Path(source)
+    if not path.is_file():
+        raise AuditInputError("workbook_not_found", "料表文件不存在: %s" % path)
+    if path.suffix.lower() not in (".xlsx", ".xlsm"):
+        raise AuditInputError("workbook_format", "仅支持 .xlsx/.xlsm，收到 %r" % path.suffix)
+    return load_workbook(filename=str(path), read_only=True, data_only=True)
+
+
+def read_rows(workbook, policy):
+    """Read every sheet -> (data rows, sheet descriptors).
+
+    The header row is discovered, not assumed: any row inside the first
+    header_scan_rows that maps a part_number column plus at least one other
+    column is the header. A sheet with no such row yields no data rows and is
+    reported in the descriptors instead of failing the whole workbook.
+    """
+    rows = []
+    sheets = []
+    for sheet in workbook.worksheets:
+        mapping, header_row, header_values = {}, None, ()
+        for offset, values in enumerate(sheet.iter_rows(max_row=int(policy["header_scan_rows"]),
+                                                        values_only=True), start=1):
+            candidate = map_columns(values)
+            if "part_number" in candidate and len(candidate) >= 2:
+                mapping, header_row, header_values = candidate, offset, values
+                break
+        if header_row is None:
+            sheets.append({"sheet": sheet.title, "header_row": None, "columns": {}})
+            continue
+        columns = {}
+        for name, index in mapping.items():
+            columns[name] = _as_text(header_values[index]) if index < len(header_values) else ""
+        sheets.append({"sheet": sheet.title, "header_row": header_row, "columns": columns})
+        for offset, values in enumerate(sheet.iter_rows(min_row=header_row + 1, values_only=True),
+                                        start=header_row + 1):
+            record = {}
+            for name in FIELD_ORDER:
+                index = mapping.get(name)
+                if index is not None and index < len(values):
+                    record[name] = _json_safe(values[index])
+            if not any(value not in (None, "") for value in record.values()):
+                continue
+            rows.append({"sheet": sheet.title, "row": offset, "values": record,
+                         "headers": columns})
+    return rows, sheets
+
+
+def audit_workbook(source, db_path=None, policy=None, index=None):
+    """Audit one workbook against the frozen BOM library.
+
+    source : a path, the raw .xlsx bytes, or a binary stream.
+    db_path: evidence database; defaults to config.W3_VERSIONS_DB.
+    policy : mapping merged over DEFAULT_POLICY (thresholds, severities).
+    index  : a prebuilt EvidenceIndex, so a batch of workbooks loads the
+             library once instead of per file.
+    """
+    started = time.perf_counter()
+    resolved = resolve_policy(policy)
+    if index is None:
+        index = EvidenceIndex(db_path, resolved)
+        owns_index = True
+    else:
+        index.policy = resolved
+        owns_index = False
+    auditor = _Auditor(index, resolved)
+    auditor.diagnostics["current_version"] = (index.current or {}).get("document_version_id")
+    auditor.diagnostics["current_issue"] = (index.current or {}).get("issue")
+    workbook = _open_workbook(source)
+    issues = []
+    rows_scanned = 0
+    rows_audited = 0
+    sheets = []
+    try:
+        data_rows, sheets = read_rows(workbook, resolved)
+        for row in data_rows:
+            rows_scanned += 1
+            if rows_scanned > int(resolved["max_rows"]):
+                auditor.diagnostics["max_rows_hit"] = True
+                break
+            found = auditor.audit_row(row)
+            if found:
+                issues.extend(found)
+            if row["values"].get("part_number"):
+                rows_audited += 1
+    finally:
+        if hasattr(workbook, "close"):
+            workbook.close()
+        if owns_index:
+            index.close()
+    for entry in sheets:
+        if entry["header_row"] is None:
+            auditor.diagnostics["sheets_without_header"].append(entry["sheet"])
+    by_code = {code: 0 for code in ISSUE_CODES}
+    by_severity = {}
+    for issue in issues:
+        by_code[issue.code] = by_code.get(issue.code, 0) + 1
+        by_severity[issue.severity] = by_severity.get(issue.severity, 0) + 1
+    # Three DIFFERENT facts, counted separately. Rolling them into one
+    # "complete rate" is what let an unrelated page look like a citation.
+    trace_complete = sum(1 for issue in issues if issue.trace_status == TRACE_COMPLETE)
+    trace_absent = sum(1 for issue in issues if issue.trace_status == TRACE_NO_COUNTERPART)
+    trace_partial = sum(1 for issue in issues if issue.trace_status == TRACE_PARTIAL)
+    citable = trace_complete + trace_partial
+    summary = {
+        "total_rows": rows_scanned,
+        "audited_rows": rows_audited,
+        "issue_count": len(issues),
+        "by_code": by_code,
+        "by_severity": by_severity,
+        "by_trace_status": {
+            TRACE_COMPLETE: trace_complete,
+            TRACE_PARTIAL: trace_partial,
+            TRACE_NO_COUNTERPART: trace_absent,
+        },
+        "needs_human_review": len(issues),
+        "trace_complete": trace_complete,
+        "trace_absent": trace_absent,
+        "trace_partial": trace_partial,
+        # "complete" is measured over the findings that CLAIM a citation, and
+        # the absent ones are reported next to it instead of inside it.
+        "trace_citable": citable,
+        "trace_complete_rate": round(trace_complete / float(citable), 4) if citable else 1.0,
+    }
+    report = AuditReport(
+        workbook={"name": _workbook_name(source), "sheets": sheets},
+        issues=issues,
+        rows_scanned=rows_scanned,
+        rows_audited=rows_audited,
+        summary=summary,
+        diagnostics=auditor.diagnostics,
+        policy=dict(resolved, severity=dict(resolved["severity"])),
+    )
+    report.elapsed_ms = _now_ms(started)
+    return report
+
+
+def _workbook_name(source):
+    if hasattr(source, "name"):
+        return str(getattr(source, "name"))
+    if isinstance(source, (bytes, bytearray)):
+        return "<uploaded bytes>"
+    return Path(source).name

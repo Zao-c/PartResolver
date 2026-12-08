@@ -1,0 +1,128 @@
+{
+  "schema": "p2_vision_samples/3",
+  "description": "真实样本清单：Tetra Pak 原始 PDF 的 15 页，覆盖矢量 BOM / 纯图扫描 / 矢量路径化图纸页 / 矢量残缺但图内含表格 / 图页反例。pdf 路径相对仓库根，page 为 1-based PDF 物理页码。",
+  "generated_from": "data/private/tetrapak/raw/",
+  "selection_method": "先用小脚本按 chars/image_ratio/drawings/row_tokens 抽测，再逐页渲染 PNG 人工核对内容分类，避免凭页码猜类型。",
+  "samples": [
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "page": 13,
+      "class": "vector_bom",
+      "expected": "bom_table",
+      "route_hint": "vector_fast",
+      "note": "清晰矢量 BOM 页：90 行候选，Part No/UN Qty 完整，主链本应成功"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "page": 37,
+      "class": "vector_bom",
+      "expected": "bom_table",
+      "route_hint": "vector_fast",
+      "note": "第二张清晰矢量 BOM 页：82 行候选"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "page": 35,
+      "class": "vector_bom",
+      "expected": "bom_table",
+      "route_hint": "vector_fast",
+      "note": "字符数偏低(541)但确有 12 个料号的 BOM 页：用于验证不得过度降级"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A1-EM-80423-0106.pdf",
+      "page": 18,
+      "class": "vector_text",
+      "expected": "text_no_table",
+      "route_hint": "vector_fast",
+      "note": "EM 说明书正文页：矢量文本 1540 字符且无 BOM 行"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "page": 400,
+      "class": "drawing",
+      "expected": "drawing_no_table",
+      "route_hint": "vision_fallback",
+      "note": "ELEMENT 爆炸图页（207637-3_1_AA.tif），页面无表格：视觉兜底应返回 0 行而非幻觉"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "page": 12,
+      "class": "flattened_drawing",
+      "expected": "drawing_no_table",
+      "route_hint": "vision_fallback",
+      "note": "位号被转成矢量路径的爆炸图：chars=87 但 drawings=4909，矢量链 0 行；图上有 300/310/320/X115 等可读位号"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "page": 20,
+      "class": "flattened_drawing",
+      "expected": "drawing_no_table",
+      "route_hint": "vision_fallback",
+      "note": "同类路径化爆炸图：chars=86, drawings=1104"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "page": 1,
+      "class": "flattened_drawing",
+      "expected": "drawing_no_table",
+      "route_hint": "vision_fallback",
+      "note": "封面页：chars=64 但矢量对象 89112 条，验证 path-dense 判定"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-TBA19-EM-81569-0105.pdf",
+      "page": 69,
+      "class": "raster_scan",
+      "expected": "scan_no_table",
+      "route_hint": "vision_fallback",
+      "note": "纯图扫描页：文本 0 字符，位图覆盖 70%，扫描内容为损坏噪声"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-TBA19-EM-81569-0105.pdf",
+      "page": 100,
+      "class": "raster_scan",
+      "expected": "scan_no_table",
+      "route_hint": "vision_fallback",
+      "note": "纯图扫描页：文本 0 字符，正文全部为损坏位图"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-TBA19-EM-81569-0105.pdf",
+      "page": 12,
+      "class": "vector_partial_table",
+      "expected": "position_summary_table",
+      "route_hint": "vision_fallback",
+      "note": "矢量层仅 66 字符（页眉页脚），页面下方图内是一张 POSITION SUMMARY 表（Sheet | Position | Sheet 三列，26 行数据）。矢量链 0 行，视觉表格兜底可读出行。"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-TBA19-EM-81569-0105.pdf",
+      "page": 17,
+      "class": "vector_partial",
+      "expected": "drawing_no_table",
+      "route_hint": "vision_fallback",
+      "note": "矢量残缺：66 字符 + 57% 位图"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-A3FLEX-SPC-81806-0122.pdf",
+      "page": 486,
+      "class": "vector_partial",
+      "expected": "drawing_no_table",
+      "route_hint": "vision_fallback",
+      "note": "矢量残缺：81 字符 + 63% 位图，PUMP 零件图页"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-TBA19-SPC-82080-0115.pdf",
+      "page": 10,
+      "class": "vector_partial",
+      "expected": "drawing_no_table",
+      "route_hint": "vision_fallback",
+      "note": "矢量残缺：85 字符 + 64% 位图，SUPERSTRUCTURE 图页"
+    },
+    {
+      "pdf": "data/private/tetrapak/raw/TP-TBA19-SPC-82080-0115.pdf",
+      "page": 166,
+      "class": "vector_partial",
+      "expected": "drawing_no_table",
+      "route_hint": "vision_fallback",
+      "note": "矢量残缺：79 字符 + 49% 位图"
+    }
+  ]
+}

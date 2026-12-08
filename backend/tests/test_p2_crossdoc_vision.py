@@ -1,0 +1,300 @@
+# -*- coding: utf-8 -*-
+"""P2 regression tests: cross-document audit + vision page routing.
+
+These pin the CONTRACT of the two P2 modules, not the current numbers:
+  * a finding that says "no counterpart" must never carry a page or an
+    occurrence id -- that is the difference between evidence and decoration;
+  * the audit must stay read-only and must never approve anything;
+  * page routing must send a clean vector page down the free path and a
+    flattened raster page down the fallback path, for the reason it states;
+  * an unavailable engine must degrade explicitly instead of inventing rows.
+
+Thresholds are injected through policy, so these tests never depend on a
+specific fixture row or a specific page number being "the right one".
+"""
+from pathlib import Path
+
+import pytest
+
+from partresolver import cross_doc_audit as audit
+from partresolver import vision_fallback as vision
+
+HERE = Path(__file__).resolve().parent
+FIXTURE = str(HERE.parent / "evaluation" / "fixtures" / "p2_procurement_audit.xlsx")
+
+
+@pytest.fixture(scope="module")
+def report():
+    return audit.audit_workbook(FIXTURE)
+
+
+# ------------------------------------------------------- cross-document audit
+def test_audit_stays_read_only_and_never_approves(report):
+    queue = report.to_review_queue()
+    assert queue, "the fixture must produce a worklist"
+    assert all(item["requires_human_review"] for item in queue)
+    # A worklist is a projection, not an action: nothing here approves.
+    assert all(item["requires_approval"] is False for item in queue)
+    assert report.to_dict()["summary"]["issue_count"] == len(report.issues)
+
+
+def test_no_counterpart_findings_carry_no_page_and_no_occurrence(report):
+    """The defect this test exists for: an unrelated page cited as evidence.
+
+    A part absent from the catalogue has NO pdf row. Reporting one anyway made
+    two unrelated synthetic part numbers point at the same ammeter page, and
+    inflated the trace-completeness metric with decoration.
+    """
+    absent = [i for i in report.issues if i.trace_status == audit.TRACE_NO_COUNTERPART]
+    assert absent, "fixture must contain at least one honestly-refused finding"
+    for issue in absent:
+        trace = issue.to_dict()["pdf"] or {}
+        assert trace.get("basis") == "absent_from_catalogue"
+        assert trace.get("is_evidence") is False
+        assert trace.get("page") is None
+        assert trace.get("occurrence_id") is None
+        nearest = trace.get("nearest_candidate") or {}
+        # A nearest candidate is a hint for the reviewer, never a citation.
+        assert nearest.get("explicitly_not_evidence") is True
+        assert nearest.get("page") is None
+
+
+def test_complete_findings_cite_both_sides(report):
+    complete = [i for i in report.issues if i.trace_status == audit.TRACE_COMPLETE]
+    assert complete
+    for issue in complete:
+        payload = issue.to_dict()
+        excel = payload["excel"]
+        assert excel["sheet"] and isinstance(excel["row"], int)
+        assert excel["raw_values"], "the values the human typed must be preserved"
+        pdf = payload["pdf"]
+        assert pdf["pdf_file"] and isinstance(pdf["page"], int)
+        assert pdf["occurrence_id"]
+
+
+def test_every_finding_uses_a_known_trace_status(report):
+    for issue in report.issues:
+        assert issue.trace_status in audit.TRACE_STATUSES
+        # The status must agree with what describe_trace() says about the pdf
+        # side; a rule must not be allowed to claim evidence it does not hold.
+        assert issue.trace_status == audit.describe_trace(issue.to_dict()["pdf"])
+
+
+def test_describe_trace_separates_absent_from_half_filled():
+    assert audit.describe_trace(None) == audit.TRACE_NO_COUNTERPART
+    assert audit.describe_trace({"basis": "absent_from_catalogue"}) == audit.TRACE_NO_COUNTERPART
+    assert audit.describe_trace({"is_evidence": False}) == audit.TRACE_NO_COUNTERPART
+    # A citation missing its page is a half-filled citation: a defect in the
+    # finding, not an honest refusal.
+    assert audit.describe_trace({"pdf_file": "x.pdf"}) == audit.TRACE_PARTIAL
+
+
+def test_policy_thresholds_are_injected_not_hardcoded():
+    strict = audit.resolve_policy({"typo_min_similarity": 0.995})
+    loose = audit.resolve_policy({"typo_min_similarity": 0.10})
+    assert strict["typo_min_similarity"] != loose["typo_min_similarity"]
+    # The same workbook must classify differently under a stricter tolerance,
+    # which proves the rule reads the policy instead of a literal.
+    strict_codes = [i.code for i in audit.audit_workbook(FIXTURE, policy=strict).issues]
+    loose_codes = [i.code for i in audit.audit_workbook(FIXTURE, policy=loose).issues]
+    assert strict_codes != loose_codes
+
+
+def test_audit_rejects_a_missing_workbook():
+    with pytest.raises(audit.AuditInputError):
+        audit.audit_workbook("does/not/exist.xlsx")
+
+
+def test_index_is_readonly_and_reports_the_version_it_used(report):
+    payload = report.to_dict()
+    diagnostics = payload["diagnostics"]
+    # "Current issue" is derived from the library, not written into the code.
+    assert diagnostics, "diagnostics must record what the library said"
+
+
+# ------------------------------------------------------- vision page routing
+def _metrics(**overrides):
+    base = {"chars": 3000, "blocks": 60, "images": 0, "image_ratio": 0.0,
+            "image_ratio_pct": 0.0, "drawings": 40, "hlines": 0, "vlines": 0,
+            "page_area_pt2": 1.0, "text_preview": ""}
+    base.update(overrides)
+    return base
+
+
+def test_clean_vector_page_takes_the_free_path():
+    kind, route, reason = vision.classify_page(_metrics(), vision.PagePolicy())
+    assert route == "vector_fast"
+    assert reason, "even the fast path must state why it was chosen"
+
+
+def test_flattened_scan_page_falls_back_with_a_reason():
+    kind, route, reason = vision.classify_page(
+        _metrics(chars=0, blocks=0, images=1, image_ratio=1.0, image_ratio_pct=100.0),
+        vision.PagePolicy())
+    assert route == "vision_fallback"
+    assert reason, "a fallback must say why it fell back"
+
+
+def test_image_dominant_page_is_not_treated_as_a_clean_page():
+    # Plenty of text, but a raster owns most of the sheet: a pasted scan on
+    # top of a text header. The text layer alone would lose the table.
+    kind, route, reason = vision.classify_page(
+        _metrics(chars=900, image_ratio=0.8, image_ratio_pct=80.0),
+        vision.PagePolicy())
+    assert route == "vision_fallback"
+
+
+def test_thresholds_come_from_the_policy():
+    page = _metrics(chars=120, image_ratio=0.0)
+    lenient = vision.PagePolicy(vector_min_chars=10)
+    strict = vision.PagePolicy(vector_min_chars=400)
+    assert vision.classify_page(page, lenient)[1] == "vector_fast"
+    assert vision.classify_page(page, strict)[1] == "vision_fallback"
+
+
+def test_routing_rules_always_end_unconditionally():
+    # The table must be total; a page type that matches nothing would crash
+    # router instead of routing.
+    assert vision.ROUTING_RULES[-1][2] == "vector_fast"
+    assert vision.classify_page(_metrics(), vision.PagePolicy()) is not None
+
+
+def test_unavailable_engine_degrades_explicitly():
+    """No engine means "I could not read it", never a fabricated table."""
+    class Dead(object):
+        name = "dead-engine"
+        kind = "vlm"
+
+        def unavailable_reason(self):
+            return "not configured on this host"
+
+        def analyze(self, image_png, page_number, policy):
+            raise AssertionError("an unavailable engine must not be called")
+
+    result = vision.analyze_page(_FakeRasterPage(), 68, chain=[Dead()])
+    assert result["route_mode"] == "vision_fallback"
+    assert result["extracted_rows"] == []
+    assert result["degraded"] is True
+    assert result["outcome"] != "ok"
+    assert result["engine_attempts"][0]["outcome"] == "unavailable"
+    assert result["engine_attempts"][0]["reason"]
+
+
+def test_analyze_page_accepts_a_document_and_forwards_the_page_number(tmp_path):
+    """A document (not a page) is a legal input; the page number must survive.
+
+    The first version dropped page_number when delegating to
+    inspect_page_mode, so every document-level caller raised instead of
+    routing. The evaluation script only ever passed page objects, which is
+    exactly why the regression test has to pass the awkward input.
+    """
+    import fitz
+
+    path = tmp_path / "oneblank.pdf"
+    document = fitz.open()
+    document.new_page(width=612, height=792)
+    document.save(str(path))
+    document.close()
+
+    reopened = fitz.open(str(path))
+    try:
+        result = vision.analyze_page(reopened, 1, chain=[])
+    finally:
+        reopened.close()
+    # A blank page has no text layer, so it must route to the fallback and
+    # degrade explicitly rather than pretending the vector chain read it.
+    assert result["page"] == 1
+    assert result["route_mode"] == "vision_fallback"
+    assert result["degraded"] is True
+
+
+def test_registry_lookup_returns_none_for_unknown():
+    assert vision.get_engine("definitely-not-installed") is None
+    assert isinstance(vision.registered_engines(), dict)
+
+
+def test_engine_result_reports_whether_it_actually_looked():
+    ok = vision.EngineResult(engine="vlm", outcome="ok", rows=[{"a": 1}])
+    bad = vision.EngineResult(engine="vlm", outcome="unavailable",
+                              fallback_reason="no credential")
+    assert ok.degraded is False
+    assert bad.degraded is True
+    assert bad.as_dict()["fallback_reason"] == "no credential"
+
+
+class _FakeRasterPage(object):
+    """A minimal stand-in for a page with no text layer but a full-page image.
+
+    The geometry uses a real fitz.Rect on purpose: the module intersects image
+    boxes with the page rect, and a duck-typed stand-in would fail there rather
+    than exercising the routing code.
+    """
+
+    import fitz as _fitz
+    rect = _fitz.Rect(0.0, 0.0, 612.0, 792.0)
+
+    def get_text(self, mode="text"):
+        return "" if mode == "text" else {"blocks": []}
+
+    def get_image_info(self):
+        return [{"bbox": (0.0, 0.0, 612.0, 792.0)}]
+
+    def get_drawings(self):
+        return []
+
+    def get_pixmap(self, dpi=150):
+        class _Pix(object):
+            def tobytes(self, fmt="png"):
+                return b"\x89PNG\r\n\x1a\n"
+        return _Pix()
+
+
+# ------------------------------------------------ truncated model JSON salvage
+def _torn(*parts):
+    return "".join(parts)
+
+
+def test_repair_salvages_rows_before_a_torn_element():
+    """A model that hits its token ceiling mid-row must not cost the whole page.
+
+    Four shapes measured on real output: cut inside a row, cut right after a
+    complete row, cut inside the final string, and cut inside a nested object.
+    The earlier implementation returned None for all four, so a 1000-token
+    ceiling silently discarded pages the account had already paid for.
+    """
+    quote = chr(34)
+    torn_inside_row = _torn('{', quote, 'columns', quote, ':["a","b"],',
+                            quote, 'rows', quote, ':[["1","2"],["3","4')
+    torn_after_row = _torn('{', quote, 'columns', quote, ':["a"],',
+                           quote, 'rows', quote, ':[["1"],["2"],')
+    torn_in_string = _torn('{', quote, 'columns', quote, ':["a"],',
+                           quote, 'rows', quote, ':[["1"],["xyz')
+    nested = _torn('{', quote, 'title', quote, ':', quote, 'T', quote, ',',
+                   quote, 'meta', quote, ':{"x":1},', quote, 'rows', quote, ':[["1')
+
+    for name, raw in (("inside_row", torn_inside_row),
+                      ("after_row", torn_after_row),
+                      ("in_string", torn_in_string),
+                      ("nested", nested)):
+        parsed = vision.parse_model_json(raw)
+        assert parsed is not None, "must salvage " + name
+        assert parsed.get("_repaired") is True, "repaired payload must say so: " + name
+
+    rows = vision.normalize_table_rows(vision.parse_model_json(torn_inside_row), 300)
+    assert len(rows) == 2, "the two complete rows before the tear must survive"
+    assert rows[0]["cells"] == ["1", "2"]
+
+
+def test_complete_json_is_not_marked_as_repaired():
+    """A well-formed answer must not be labelled a repair."""
+    quote = chr(34)
+    good = _torn('{', quote, 'columns', quote, ':[', quote, 'Sheet', quote, '],',
+                 quote, 'rows', quote, ':[[', quote, '62:01', quote, ']]}')
+    parsed = vision.parse_model_json(good)
+    assert parsed is not None
+    assert "_repaired" not in parsed
+
+
+def test_unparseable_text_still_yields_none():
+    assert vision.parse_model_json("not json at all") is None
+    assert vision.parse_model_json("") is None

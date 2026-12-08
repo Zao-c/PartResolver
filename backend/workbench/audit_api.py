@@ -1,0 +1,240 @@
+# -*- coding: utf-8 -*-
+"""HTTP-facing entry point for POST /api/audit/excel-bom.
+
+Design rule (same as adapters.py, deliberately)
+----------------------------------------------
+This module adds NO business rule. Every decision about whether a part exists,
+which issue is current and what the BOM quantity is still lives in
+partresolver.cross_doc_audit, which read the frozen library. What this file adds
+is only the transport shape:
+
+    body  (JSON mapping or None) + upload bytes
+      -> {ok: True, result: {...}}  or  a WorkbenchRefused it raises
+
+It is a pure function on purpose. server.py is not touched by this module:
+the coordinator wires it in, and an acceptance probe can call it directly with
+a fake store. Nothing here opens a socket, writes a file, or approves anything.
+
+Two input forms, one code path
+------------------------------
+    {"path": "backend/evaluation/fixtures/p2_procurement_audit.xlsx"}
+    upload_bytes=<the .xlsx bytes>          (multipart handled by the caller)
+
+The path form is confined to the repository: a body may not name a file
+outside the checkout, and a symlink escape is refused after resolution. The
+upload form is size-capped before a workbook parser ever sees the bytes.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parents[1]
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from partresolver import config  # noqa: E402
+from partresolver import cross_doc_audit as audit  # noqa: E402
+from runtime import observability  # noqa: E402
+from .adapters import WorkbenchRefused  # noqa: E402
+
+ALLOWED_SUFFIXES = (".xlsx", ".xlsm")
+# An audit only READS the frozen catalogue, so the caller needs the read
+# authority, not the technician's case-creation rights.
+DEFAULT_PRINCIPAL = "auditor:demo"
+REQUIRED_PERMISSION = "case:read"
+
+
+def _repo_root():
+    return Path(config.repo_root()).resolve()
+
+
+def _resolve_workbook_path(raw):
+    """Repository-confined path lookup for the 'path' input form.
+
+    The body is untrusted. A path is resolved first and checked after, so
+    '..' and symlinks cannot walk out of the checkout.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        raise WorkbenchRefused("missing_workbook", "请提供 xlsx 文件路径或直接上传文件")
+    candidate = Path(raw.strip())
+    if not candidate.is_absolute():
+        candidate = _repo_root() / candidate
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise WorkbenchRefused("workbook_not_found", "料表文件不存在: %s" % raw)
+    root = _repo_root()
+    if resolved != root and root not in resolved.parents:
+        raise WorkbenchRefused("path_escape", "料表路径必须位于仓库内: %s" % raw)
+    if not resolved.is_file():
+        raise WorkbenchRefused("workbook_not_found", "料表不是文件: %s" % raw)
+    if resolved.suffix.lower() not in ALLOWED_SUFFIXES:
+        raise WorkbenchRefused("workbook_format", "仅支持 .xlsx/.xlsm，收到 %r" % resolved.suffix)
+    return resolved
+
+
+def _resolve_db_path(raw):
+    """A request may point at ANOTHER evidence library only inside the checkout.
+
+    The audit is only as trustworthy as the library it read, so a client cannot
+    retarget it at an arbitrary sqlite file (or at a path that is not a sqlite
+    file at all). Everything is still opened read-only by the audit module.
+    """
+    if raw in (None, ""):
+        return None
+    if not isinstance(raw, str):
+        raise WorkbenchRefused("bad_db_path", "db_path 必须是字符串")
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = _repo_root() / candidate
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise WorkbenchRefused("db_not_found", "证据库不存在: %s" % raw)
+    root = _repo_root()
+    if root not in resolved.parents:
+        raise WorkbenchRefused("path_escape", "证据库必须位于仓库内: %s" % raw)
+    if not resolved.is_file():
+        raise WorkbenchRefused("db_not_found", "证据库不是文件: %s" % raw)
+    return resolved
+
+
+def _policy_from_body(body):
+    """Whitelist of policy overrides a browser may send.
+
+    Unknown keys are refused rather than silently ignored: a client that thinks
+    it disabled a rule and did not would trust a report it should not.
+    """
+    raw = (body or {}).get("policy")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise WorkbenchRefused("bad_policy", "policy 必须是对象")
+    allowed = set(audit.DEFAULT_POLICY) - {"severity"}
+    unknown = set(raw) - allowed - {"severity"}
+    if unknown:
+        raise WorkbenchRefused("bad_policy", "不支持的 policy 字段: %s" % sorted(unknown))
+    try:
+        return audit.resolve_policy(raw)
+    except ValueError as exc:
+        raise WorkbenchRefused("bad_policy", str(exc))
+
+
+def _principal_of(store, body):
+    """Resolve the caller the way adapters does: the server decides, not the client."""
+    principal_id = (body or {}).get("principal") or DEFAULT_PRINCIPAL
+    from . import adapters
+    adapters.require_permission(principal_id, REQUIRED_PERMISSION)
+    return principal_id
+
+
+def _audit_scope(store):
+    """The evidence database this request reads.
+
+    A store may be a case/workbench database rather than the frozen catalogue,
+    so the scope is reported explicitly instead of assumed.
+    """
+    w3 = Path(config.W3_VERSIONS_DB)
+    return {
+        "w3_versions_db": {"path": str(w3), "exists": w3.is_file()},
+        "store": str(store) if store else None,
+        "readonly": True,
+    }
+
+
+def handle_excel_bom_audit(store, body, upload_bytes=None):
+    """POST /api/audit/excel-bom -> {"ok": True, "result": {...}}.
+
+    store        : the workbench store path (may be absent in a probe).
+    body         : the parsed JSON body, or None.
+    upload_bytes : raw .xlsx bytes when the caller uploaded a file.
+    """
+    if body is not None and not isinstance(body, dict):
+        raise WorkbenchRefused("bad_json", "请求体必须是 JSON 对象")
+    body = body or {}
+    principal = _principal_of(store, body)
+    policy = _policy_from_body(body)
+    with observability.request("POST", "/api/audit/excel-bom") as ledger:
+        ledger.record["principal"] = principal
+        ledger.record["audit_kind"] = "excel_bom"
+        if upload_bytes is not None:
+            limit = int(audit.DEFAULT_POLICY["max_upload_bytes"])
+            size = len(upload_bytes or b"")
+            if size == 0:
+                raise WorkbenchRefused("empty_upload", "上传内容为空")
+            if size > limit:
+                raise WorkbenchRefused("upload_size", "料表最大支持 %d MiB"
+                                       % (limit // (1024 * 1024)))
+            source = bytes(upload_bytes)
+            workbook_label = (body.get("filename") or "<uploaded>")
+        else:
+            source = _resolve_workbook_path(body.get("path"))
+            workbook_label = Path(source).name
+        try:
+            with observability.stage("retrieval_ms"):
+                report = audit.audit_workbook(source, db_path=_resolve_db_path(body.get("db_path")),
+                                              policy=policy)
+        except audit.AuditInputError as exc:
+            raise WorkbenchRefused(exc.code, str(exc))
+        except (OSError, ValueError) as exc:
+            raise WorkbenchRefused("audit_failed", "料表审查失败: %s" % exc)
+        payload = report.to_dict()
+        payload["workbook"]["name"] = workbook_label
+        ledger.record["rows_scanned"] = report.rows_scanned
+        ledger.record["issue_count"] = len(report.issues)
+        ledger.status = 200
+        # The ledger closes when this block exits, so the id has to be captured
+        # here; it is what lets an operator join this answer to its telemetry row.
+        request_id = ledger.record["request_id"]
+        latency_ms = round(ledger.elapsed_ms(), 3)
+    result = {
+        "workbook": payload["workbook"],
+        "summary": payload["summary"],
+        "issues": payload["issues"],
+        "review_queue": report.to_review_queue(),
+        "diagnostics": payload["diagnostics"],
+        "policy": payload["policy"],
+        "scope": _audit_scope(store),
+        "principal": principal,
+        "request_id": request_id,
+        "latency_ms": latency_ms,
+        "readonly": True,
+        "applies_changes": False,
+    }
+    return {"ok": True, "result": result}
+
+
+def parse_multipart_workbook(raw_body, content_type):
+    """Minimal multipart reader for the upload form -> (filename, bytes).
+
+    Kept here instead of in server.py so the coordinator can wire the route
+    without touching the handler's parsing. Refuses anything it does not
+    understand rather than guessing: a mis-parsed workbook would audit the
+    wrong bytes and still look successful.
+    """
+    from email.parser import BytesParser
+    from email import policy as mime_policy
+
+    if not raw_body:
+        raise WorkbenchRefused("empty_upload", "上传内容为空")
+    ctype = (content_type or "").strip()
+    if not ctype.lower().startswith("multipart/form-data;"):
+        raise WorkbenchRefused("invalid_multipart", "请以 multipart/form-data 上传料表")
+    message = BytesParser(policy=mime_policy.default).parsebytes(
+        ("Content-Type: " + ctype + "\r\nMIME-Version: 1.0\r\n\r\n").encode("ascii")
+        + bytes(raw_body))
+    filename, content = None, None
+    for part in message.iter_parts():
+        name = part.get_param("name", header="Content-Disposition")
+        if name != "file":
+            continue
+        filename = part.get_filename()
+        content = part.get_payload(decode=True)
+        break
+    if not filename or content is None:
+        raise WorkbenchRefused("invalid_multipart", "上传字段缺少 file")
+    suffix = Path(filename).suffix.lower()
+    if suffix not in ALLOWED_SUFFIXES:
+        raise WorkbenchRefused("workbook_format", "仅支持 .xlsx/.xlsm，收到 %r" % suffix)
+    return filename, content

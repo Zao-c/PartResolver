@@ -40,7 +40,7 @@ for candidate in (str(APP_DIR), str(APP_DIR.parent)):
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
 
-from workbench import adapters, product_audit  # noqa: E402
+from workbench import adapters, audit_api, product_audit  # noqa: E402
 from partresolver import document_import  # noqa: E402
 from runtime import model_routing, observability  # noqa: E402
 
@@ -202,6 +202,50 @@ class Handler(BaseHTTPRequestHandler):
             principal, parts["file"].get_filename(), title, edition, parts["file"].get_payload(decode=True))
         return self._send(200 if item["duplicate"] else 202, {"ok": True, "result": item})
 
+    def _audit_upload(self):
+        """Excel cross-document audit: JSON path OR multipart upload.
+
+        An audit is a READ. It never writes an order, an approval or a work
+        order, so it asks for case:read -- not check:approve. The distinction
+        matters: a technician who may look at a BOM should be able to check a
+        purchase list against it, but must not thereby gain the right to
+        approve anything.
+
+        Only loopback and same-origin callers are accepted, because the body
+        may name a workbook path inside the repository.
+        """
+        if self.server.server_address[0] not in ("127.0.0.1", "::1"):
+            raise adapters.WorkbenchRefused("local_only", "跨文档审查仅在本机演示中开放")
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            raise adapters.WorkbenchRefused("same_origin_required", "请从本站发起审查")
+        ctype = (self.headers.get("Content-Type") or "").strip()
+        raw = b""
+        length = self.headers.get("Content-Length") or ""
+        if not length.isascii() or not length.isdigit() or len(length) > 9:
+            raise adapters.WorkbenchRefused("invalid_body_length", "审查请求须提供有效的请求长度")
+        size = int(length)
+        limit = int(audit_api.audit.DEFAULT_POLICY["max_upload_bytes"])
+        if not 0 < size <= limit + 65536:
+            self.close_connection = True
+            raise adapters.WorkbenchRefused("upload_size", "审查请求超出大小上限")
+        raw = self.rfile.read(size)
+        if ctype.lower().startswith("multipart/form-data;"):
+            filename, content = audit_api.parse_multipart_workbook(raw, ctype)
+            # _audit_upload already carries the transport shape, so the envelope
+            # returned by audit_api goes straight back to the browser unchanged.
+            envelope = audit_api.handle_excel_bom_audit(
+                self.server.state.store_path, {}, upload_bytes=content)
+            envelope["result"]["workbook"]["name"] = filename
+        else:
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise adapters.WorkbenchRefused("bad_json", "请求体不是合法 JSON: %s" % exc)
+            if not isinstance(body, dict):
+                raise adapters.WorkbenchRefused("bad_json", "请求体必须是 JSON 对象")
+            envelope = audit_api.handle_excel_bom_audit(self.server.state.store_path, body)
+        return self._send(200, envelope)
+
     def _document_role(self, query, permission="case:observe"):
         principal = query.get("principal")
         if self.server.server_address[0] not in ("127.0.0.1", "::1"):
@@ -239,6 +283,9 @@ class Handler(BaseHTTPRequestHandler):
         "/api/product/drawing-check", "/api/inventory-risk", "/api/work-order-impact",
         "/api/engineering-change",
     })
+    # /api/audit/excel-bom is deliberately NOT listed above: audit_api opens its
+    # own ledger (it records rows scanned and findings per request), so adding
+    # the path here would emit two telemetry rows for one audit.
 
     def _observe(self, method, handler):
         path = urlparse(self.path).path
@@ -303,6 +350,9 @@ class Handler(BaseHTTPRequestHandler):
                 principal = self._document_role(query, "check:approve")
                 result = self.server.state.imports.retry(principal, path.split("/")[-2])
                 return self._send(202, {"ok": True, "result": result})
+            if path == "/api/audit/excel-bom":
+                self.close_connection = True
+                return self._audit_upload()
             body = self._body()
             return self._api_post(path, body)
         except adapters.WorkbenchRefused as exc:
