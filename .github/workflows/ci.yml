@@ -1,0 +1,38 @@
+name: PartResolver CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-and-evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest openpyxl pymupdf httpx
+          python -m pip install -r backend/requirements-p3.txt
+
+      - name: Run P3 ChatBI & GroundedRAG & P3.5 MuddleBench unit tests
+        run: |
+          python -m pytest backend/tests/test_routing_observability.py backend/tests/test_p3_chatbi_groundedrag.py backend/tests/test_p35_muddlebench_wrenai.py -q
+
+      - name: Run P3 ChatBI 20-case safety & analytics evaluation
+        run: python -X utf8 backend/evaluation/run_p3_chatbi_eval.py
+
+      - name: Run P3 GroundedRAG equipment selection evaluation
+        run: python -X utf8 backend/evaluation/run_p3_groundedrag_eval.py
+
+      - name: Run P3.5 MuddleBench paired clarification evaluation
+        run: python -X utf8 backend/evaluation/run_p35_muddlebench_eval.py
