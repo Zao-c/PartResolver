@@ -13,9 +13,10 @@ def load_semantics() -> dict:
 
 
 class QueryRefused(ValueError):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, repair_hint: dict | None = None):
         super().__init__(message)
         self.code = code
+        self.repair_hint = repair_hint or {}
 
 
 _SCALARS = {
@@ -27,11 +28,32 @@ _SCALARS = {
 _STRUCTURE = {exp.Select, exp.From, exp.Table, exp.TableAlias, exp.Join, exp.Where,
               exp.Group, exp.Having, exp.Order, exp.Ordered, exp.Limit}
 _OPTIONS = {"expressions", "distinct", "from", "joins", "where", "group", "having", "order", "limit"}
+_JOIN_KINDS = {("", ""), ("", "INNER"), ("LEFT", ""), ("LEFT", "OUTER")}
+_SUGGESTIONS = {
+    "UNAUTHORIZED_JOIN": "请使用已开放的关联方向，并在 ON 中以 AND 连接全部关联键的等式。",
+    "UNAUTHORIZED_COLUMN": "请从当前角色开放的列中选择，并用唯一的表名或别名限定列。",
+    "UNKNOWN_METRIC": "请使用语义层已定义的指标。",
+}
 
 
 class SQLGuard:
     def __init__(self, semantics: dict):
         self.semantics = semantics
+
+    def repair_hint(self, role: str, code: str) -> dict:
+        tables = self.semantics["roles"].get(role, {}).get("tables", [])
+        joins = {
+            source: {target: list(keys) for target, keys in related.items() if target in tables}
+            for source, related in self.semantics["joins"].items() if source in tables
+        }
+        return {
+            "allowed_tables": list(tables),
+            "allowed_columns": {table: list(self.semantics["tables"][table]["columns"]) for table in tables},
+            "allowed_joins": {source: related for source, related in joins.items() if related},
+            "available_metrics": [key for key, metric in self.semantics["metrics"].items()
+                                  if metric["source"] in tables],
+            "suggestion": _SUGGESTIONS.get(code, "请按当前角色开放的语义契约重新发起查询。"),
+        }
 
     def _parse(self, sql: str) -> exp.Select:
         if not isinstance(sql, str) or not sql or len(sql) > 4096:
@@ -47,7 +69,6 @@ class SQLGuard:
         if (len(nodes) > 256 or any(value for key, value in statement.args.items() if key not in _OPTIONS)
                 or any(type(node) is exp.Select for node in nodes[1:])):
             raise QueryRefused("DISALLOWED_STATEMENT", "查询超出受控 SELECT 语法范围。")
-        self._validate_nodes(nodes)
         statement.comments = None
         return statement
 
@@ -69,11 +90,11 @@ class SQLGuard:
             raise QueryRefused("UNAUTHORIZED_TABLE", "查询必须从受控数据表读取。")
         tables = [from_clause.this]
         for join in statement.args.get("joins", []):
-            if (type(join.this) is not exp.Table or join.side not in ("", "LEFT")
-                    or join.kind not in ("", "INNER", "OUTER") or join.method or not join.args.get("on")
+            if (type(join.this) is not exp.Table or (join.side, join.kind) not in _JOIN_KINDS
+                    or join.method or not join.args.get("on")
                     or any(value for key, value in join.args.items()
                            if key not in ("this", "side", "kind", "on"))):
-                raise QueryRefused("DISALLOWED_STATEMENT", "关联须使用带 ON 条件的普通连接。")
+                raise QueryRefused("UNAUTHORIZED_JOIN", "关联须使用带 ON 条件的普通连接。")
             tables.append(join.this)
 
         bindings = {}
@@ -91,6 +112,47 @@ class SQLGuard:
                 raise QueryRefused("UNAUTHORIZED_TABLE", "数据表别名必须唯一。")
             bindings[label] = self.semantics["tables"][name]["columns"]
         return tables, bindings
+
+    @staticmethod
+    def _join_signature(predicate: exp.Expression, joined_alias: str) -> tuple[str | None, set[str]]:
+        """Read a conjunction of qualified, same-name column equalities."""
+        pending = [predicate]
+        source = None
+        keys = set()
+        while pending:
+            term = pending.pop().unnest()
+            if type(term) is exp.And:
+                pending.extend((term.left, term.right))
+                continue
+            if type(term) is not exp.EQ:
+                return None, set()
+            left, right = term.left.unnest(), term.right.unnest()
+            for column in (left, right):
+                if (type(column) is not exp.Column or column.db or column.catalog
+                        or not column.table or type(column.this) is not exp.Identifier):
+                    return None, set()
+            if left.table.lower() == joined_alias:
+                left, right = right, left
+            prior_alias = left.table.lower()
+            key = left.name.lower()
+            if (right.table.lower() != joined_alias or prior_alias == joined_alias
+                    or (source is not None and source != prior_alias)
+                    or right.name.lower() != key or key in keys):
+                return None, set()
+            source = prior_alias
+            keys.add(key)
+        return source, keys
+
+    def _validate_joins(self, statement, tables):
+        source = tables[0]
+        previous = {source.alias_or_name.lower(): source.name.lower()}
+        for join, table in zip(statement.args.get("joins", []), tables[1:]):
+            incoming_alias, incoming_table = table.alias_or_name.lower(), table.name.lower()
+            prior_alias, keys = self._join_signature(join.args["on"], incoming_alias)
+            declared = self.semantics["joins"].get(previous.get(prior_alias), {}).get(incoming_table)
+            if not declared or keys != set(declared):
+                raise QueryRefused("UNAUTHORIZED_JOIN", "ON 条件未匹配语义层声明的表和完整关联键。")
+            previous[incoming_alias] = incoming_table
 
     def _resolve_columns(self, statement, bindings):
         output = [projection.alias.lower() for projection in statement.expressions if projection.alias]
@@ -114,11 +176,20 @@ class SQLGuard:
             raise QueryRefused("UNAUTHORIZED_COLUMN", "列未开放，或缺少唯一的表限定符。")
 
     def rewrite(self, sql: str, role: str) -> str:
+        try:
+            return self._rewrite(sql, role)
+        except QueryRefused as exc:
+            exc.repair_hint = self.repair_hint(role, exc.code)
+            raise
+
+    def _rewrite(self, sql: str, role: str) -> str:
         policy = self.semantics["roles"].get(role)
         if policy is None:
             raise QueryRefused("UNAUTHORIZED_ROLE", "当前角色未开放问数权限。")
         select = self._parse(sql)
         tables, bindings = self._resolve_tables(select, policy)
+        self._validate_joins(select, tables)
+        self._validate_nodes(select.walk())
         self._resolve_columns(select, bindings)
         # Scope each source before a join or aggregation, including the nullable
         # side of LEFT JOIN. The outer expression cannot weaken this predicate.

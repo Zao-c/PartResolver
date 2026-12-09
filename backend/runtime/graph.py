@@ -26,7 +26,7 @@ import json
 from contextlib import closing
 from typing import Any, Dict, List, Optional, TypedDict
 
-from partresolver import asset_context, bom, case, evidence, policy, retrieve
+from partresolver import asset_context, bom, case, clarification_state, evidence, policy, retrieve
 
 from . import provider as provider_mod
 from .observability import timed
@@ -47,6 +47,9 @@ class CaseState(TypedDict, total=False):
     requested_text: str
     routed_intent: Optional[str]
     requested_text_inherited: bool
+    clarification_query: str
+    clarification_parsed: dict
+    clarification_version_supplied: bool
     requested_configuration: Optional[str]
     requested_version: Optional[str]
     asset_id: Optional[str]
@@ -84,6 +87,7 @@ class CaseState(TypedDict, total=False):
     # before asking for the confirmation.
     requested_occurrence_id: Optional[str]
     request_quantity: Optional[float]
+    quantity_supplied: bool
     operation_id: Optional[str]
     confirmation_revision: Optional[int]
     confirmation_supplied: Optional[bool]
@@ -275,8 +279,8 @@ def node_intake(state, store_path=None):
         # A stale position from an earlier revision must not survive, but the one
         # supplied by THIS call must. position_supplied is stamped at the graph
         # entry, the only place that can tell the two apart.
-        merged["selected_position"] = (state.get("selected_position")
-                                      if state.get("position_supplied") else None)
+        merged.setdefault("selected_position", state.get("selected_position")
+                          if state.get("position_supplied") else None)
         return merged
 
 
@@ -334,8 +338,11 @@ def _intake_observation(state, store, budget, provider_info):
                 "trace": trace + [{"step": "intake", "verdict": "out_of_order"}]}
 
     try:
+        latest = case.latest_observation(store, resolved) if case_row else None
+        turn = clarification_state.resolve_turn(state, latest, version, configuration, effective_asset)
         added = case.add_observation(store, resolved, state.get("principal_id"),
-                                     state.get("requested_text"), expected_revision=incoming)
+                                     state.get("requested_text"), parsed=turn.parsed,
+                                     expected_revision=incoming)
     except case.RevisionConflict as exc:
         return {"case_id": resolved, "budget_left": budget,
                 "status": "NEEDS_EVIDENCE",
@@ -350,7 +357,7 @@ def _intake_observation(state, store, budget, provider_info):
     # distinction, and the confirm node refuses to spend an unstamped one.
     # The payload marker is set by build_graph()'s entry wrapper, which is the
     # only place that can tell "caller supplied this" from "state carried it".
-    if state.get("confirmation_supplied"):
+    if state.get("confirmation_supplied") or turn.choice:
         confirmation_revision = added["revision"]
     else:
         confirmation_revision = None
@@ -359,13 +366,31 @@ def _intake_observation(state, store, budget, provider_info):
             "provider": provider_info,
             "asset_id": effective_asset,
             "requested_configuration": configuration,
-            "requested_version": version,
+            "requested_version": turn.version,
+            "clarification_query": turn.query,
+            "clarification_parsed": turn.parsed,
             "observations": case.observations(store, resolved),
             "confirmation_revision": confirmation_revision,
-            "confirmation_supplied": bool(state.get("confirmation_supplied")),
+            "confirmation_supplied": bool(state.get("confirmation_supplied") or turn.choice),
             "budget_left": budget, "status": "EVIDENCE_GATHERING",
             "trace": trace, "reasons": [],
             "out_of_order": list(state.get("out_of_order") or [])}
+    if turn.problem:
+        out.update(status="NEEDS_EVIDENCE", reasons=[turn.problem], request=None)
+        return _record(store, out, out, trace + [{"step": "intake", "verdict": "clarify"}])
+    if turn.choice:
+        fields = set(state.get("confirmation_fields") or [])
+        out.update(
+            confirmed_by=(state.get("confirmed_by") if "confirmed_by" in fields
+                          else state.get("principal_id")),
+            request_quantity=turn.quantity,
+            requested_occurrence_id=turn.choice["occurrence_id"],
+            selected_position=turn.choice["position"],
+            confirmation_fields=sorted(fields | {"confirmed_by", "request_quantity"}),
+            request=None,
+        )
+    if turn.version != version:
+        version = requested_version = turn.version
     trusted = policy.may_bind_configuration(state.get("principal_id"))
     try:
         version_id = evidence.resolve_version(version)
@@ -425,7 +450,7 @@ def _gather(state, store):
     # R10: resolve asset installation & retrofit context BEFORE retrieval.
     # When an asset_id is supplied (or when a multi-option query requires one),
     # missing / unapproved / unactivated / conflicting records block immediately.
-    raw_text = state.get("requested_text") or ""
+    raw_text = state.get("clarification_query") or state.get("requested_text") or ""
     effective_asset_id = state.get("asset_id")
     asset_ctx = None
     if effective_asset_id or asset_context.match_option_rule(raw_text) is not None:
@@ -578,6 +603,9 @@ def _record(store, state, out, trace):
             fields["evidence_gate"] = out.get("evidence_gate")
         if out.get("asset_context") is not None:
             fields["asset_context"] = out.get("asset_context")
+        parsed = clarification_state.record_outcome(state, out)
+        if parsed is not None:
+            fields["parsed"] = parsed
         case.update_revision(store, case_id, revision, **fields)
     return out
 
@@ -1116,6 +1144,10 @@ class _ConfirmedGraph:
         supplied = (bool(payload.get("confirmed_by"))
                     and payload.get("request_quantity") is not None)
         marked["confirmation_supplied"] = supplied
+        marked["quantity_supplied"] = payload.get("request_quantity") is not None
+        marked["clarification_version_supplied"] = payload.get(
+            "clarification_version_supplied", payload.get("requested_version") is not None
+        )
         # Whether a position was supplied THIS time. The agent must not treat a
         # leftover value as a new choice.
         marked["position_supplied"] = payload.get("selected_position") is not None

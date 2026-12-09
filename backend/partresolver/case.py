@@ -312,7 +312,7 @@ def add_observation(conn, case_id, reporter_principal, text_raw, source_kind="te
 
 
 def update_revision(conn, case_id, revision, status=None, reasons=None, check=None,
-                    tool_calls=None, evidence_gate=None, asset_context=None):
+                    tool_calls=None, evidence_gate=None, asset_context=None, parsed=None):
     """Write the outcome onto THIS revision only.
 
     The first version left old check/candidates in the graph state, so a failed
@@ -338,6 +338,9 @@ def update_revision(conn, case_id, revision, status=None, reasons=None, check=No
     if asset_context is not None:
         sets.append("asset_context_json=?")
         args.append(json.dumps(asset_context, ensure_ascii=False))
+    if parsed is not None:
+        sets.append("parsed_json=?")
+        args.append(json.dumps(parsed, ensure_ascii=False))
     if not sets:
         return
     args.extend([case_id, revision])

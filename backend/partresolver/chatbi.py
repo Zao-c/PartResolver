@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from time import monotonic
@@ -16,6 +16,8 @@ from runtime import model_routing, observability, routing
 from .chatbi_plan import Planner
 from .sql_guard import QueryRefused, SQLGuard, load_semantics
 
+_REPAIRABLE = {"UNAUTHORIZED_JOIN", "UNAUTHORIZED_COLUMN"}
+
 
 class ChatBI:
     def __init__(self, database, *, model_enabled=None):
@@ -25,9 +27,10 @@ class ChatBI:
         self.guard = SQLGuard(self.semantics)
         self.model_enabled = os.getenv("PR_CHATBI_MODEL") == "deepseek" if model_enabled is None else model_enabled
 
-    def query(self, question: str, *, role: str) -> dict:
+    def query(self, question: str, *, role: str, dry_run: bool = False) -> dict:
         result = {"status": "refused", "original_sql": None, "rewritten_sql": None,
-                  "rows": [], "columns": [], "metric_definitions": {},
+                  "rows": [], "columns": [], "metric_definitions": {}, "query_plan": [],
+                  "dry_run": dry_run,
                   "semantics_version": self.semantics["version"]}
         ledger = observability.current()
         if ledger is not None:
@@ -38,23 +41,43 @@ class ChatBI:
             plan = self.planner.parse(question)
             sql, definitions = self.planner.compile(plan)
             if self.model_enabled:
-                sql = self._model_sql(plan, sql, role)
+                sql, repair = self._model_sql(plan, sql, role)
+                if repair is not None:
+                    result["repair_attempt"] = repair
             result.update(original_sql=sql, metric_definitions=definitions)
             with observability.stage("retrieval_ms"):
                 result["rewritten_sql"] = self.guard.rewrite(sql, role)
-                columns, rows = self._execute(result["rewritten_sql"], role)
-            result.update(status="ok", rows=rows, columns=columns)
+                with self._read_snapshot(role) as connection:
+                    result["query_plan"] = self._explain(connection, result["rewritten_sql"])
+                    if not dry_run:
+                        cursor = connection.execute(result["rewritten_sql"])
+                        columns = [column[0] for column in cursor.description]
+                        result.update(columns=columns, rows=[dict(zip(columns, row)) for row in cursor])
+            result["status"] = "ok"
         except QueryRefused as exc:
-            result.update(refusal_code=exc.code, message=str(exc))
+            result.update(refusal_code=exc.code, message=str(exc),
+                          repair_hint=exc.repair_hint or self.guard.repair_hint(role, exc.code))
         return result
+
+    def dry_plan(self, sql: str, role: str) -> list[dict]:
+        """Return the read-only execution plan for SQL accepted by the guard."""
+        with observability.stage("retrieval_ms"):
+            rewritten = self.guard.rewrite(sql, role)
+            with self._read_snapshot(role) as connection:
+                return self._explain(connection, rewritten)
+
+    @staticmethod
+    def _explain(connection, sql):
+        return [
+            {"id": node, "parent": parent, "detail": detail}
+            for node, parent, _, detail in connection.execute("EXPLAIN QUERY PLAN " + sql)
+        ]
 
     def _model_sql(self, plan, expected, role):
         # Approve the deterministic plan before a remote call, including its
         # role and budget. The model receives validated fields/values only.
         canonical = self.guard.rewrite(expected, role)
         model = model_routing.MODELS[routing.LIGHT]
-        usage = None
-        outcome = "transport_error"
         ledger = observability.current()
         if ledger is not None:
             ledger.record.update(route_tier=routing.LIGHT, route_reason="chatbi_model_sql")
@@ -63,13 +86,35 @@ class ChatBI:
             "Use the semantics contract exactly. Alias the primary table s, related tables j1 onwards. "
             "Alias dimensions and metric by their keys. For stable ties sort by grouping dimensions "
             "or the primary key for a detail query. Top-N groups without an explicit sort order use "
-            "descending metric. Leave scope and the default limit to the server. Do not use subqueries."
+            "descending metric. Leave scope and the default limit to the server. Do not use subqueries. "
+            "If the SQL guard sends a repair hint, correct the previous SQL while preserving the typed plan."
         )
         schema = {key: self.semantics[key] for key in ("tables", "fields", "metrics", "joins")}
         body = {"model": model, "thinking": {"type": "disabled"}, "max_tokens": 512,
                 "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": instructions},
                              {"role": "user", "content": json.dumps({"plan": asdict(plan), "schema": schema})}]}
+        candidate, repair = self._request_model_sql(body, model, role, canonical)
+        if repair is not None:
+            body["messages"].extend([
+                {"role": "assistant", "content": json.dumps({"sql": candidate})},
+                {"role": "user", "content": json.dumps(repair, ensure_ascii=False)},
+            ])
+            candidate, second_refusal = self._request_model_sql(body, model, role, canonical)
+            if second_refusal is not None:
+                candidate = None
+            repair = {
+                "refusal_code": repair["code"],
+                "repair_hint": repair["repair_hint"],
+                "applied": candidate is not None,
+            }
+        if ledger is not None:
+            ledger.record["fallback_used"] = candidate is None
+        return (candidate if candidate is not None else expected), repair
+
+    def _request_model_sql(self, body, model, role, canonical):
+        usage = None
+        outcome = "transport_error"
         try:
             key = model_routing.api_key()
             request = Request("https://api.deepseek.com/chat/completions", data=json.dumps(body).encode(),
@@ -83,9 +128,14 @@ class ChatBI:
             reply = json.loads(choice["message"]["content"])
             candidate = reply.get("sql")
             if choice["finish_reason"] == "stop" and isinstance(candidate, str):
-                if self.guard.rewrite(candidate, role) == canonical:
-                    outcome = "accepted"
-                    return candidate
+                try:
+                    if self.guard.rewrite(candidate, role) == canonical:
+                        outcome = "accepted"
+                        return candidate, None
+                except QueryRefused as exc:
+                    if exc.code in _REPAIRABLE:
+                        outcome = exc.code
+                        return candidate, {"code": exc.code, "message": str(exc), "repair_hint": exc.repair_hint}
         except HTTPError as exc:
             outcome = f"http_{exc.code}"
             exc.close()
@@ -93,11 +143,10 @@ class ChatBI:
             pass
         finally:
             observability.record_model_call(model, outcome, usage)
-            if ledger is not None:
-                ledger.record["fallback_used"] = outcome != "accepted"
-        return expected
+        return None, None
 
-    def _execute(self, sql, role):
+    @contextmanager
+    def _read_snapshot(self, role):
         deadline = monotonic() + 0.25
         interrupted = False
         policy = self.semantics["roles"][role]
@@ -114,7 +163,7 @@ class ChatBI:
                 if subject in policy["tables"] and (
                         not argument or argument in self.semantics["tables"][subject]["columns"]):
                     return sqlite3.SQLITE_OK
-            if action == sqlite3.SQLITE_FUNCTION and argument.upper() in self.semantics["functions"]:
+            if action == sqlite3.SQLITE_FUNCTION and argument and argument.upper() in self.semantics["functions"]:
                 return sqlite3.SQLITE_OK
             return sqlite3.SQLITE_DENY
 
@@ -125,10 +174,10 @@ class ChatBI:
                 connection.execute("PRAGMA trusted_schema = OFF")
                 connection.set_progress_handler(progress, 1000)
                 connection.set_authorizer(authorize)
-                cursor = connection.execute(sql)
-                columns = [column[0] for column in cursor.description]
-                return columns, [dict(zip(columns, row)) for row in cursor.fetchall()]
+                yield connection
         except sqlite3.Error as exc:
             if interrupted:
-                raise QueryRefused("QUERY_TIMEOUT", "查询超过只读沙箱执行时间。") from exc
-            raise QueryRefused("QUERY_EXECUTION_ERROR", "查询未能在只读快照中执行。") from exc
+                code, message = "QUERY_TIMEOUT", "查询超过只读沙箱执行时间。"
+            else:
+                code, message = "QUERY_EXECUTION_ERROR", "查询未能在只读快照中预检或执行。"
+            raise QueryRefused(code, message, self.guard.repair_hint(role, code)) from exc

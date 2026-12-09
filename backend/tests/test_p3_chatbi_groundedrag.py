@@ -49,7 +49,8 @@ def test_ast_scopes_both_sides_of_join_and_clamps_result(tmp_path):
     guard = SQLGuard(load_semantics())
     query = (
         "SELECT b.site AS bom_site, i.site AS stock_site, b.part_number "
-        "FROM bom_occurrence AS b LEFT JOIN inventory_snapshot AS i ON b.part_number = i.part_number "
+        "FROM bom_occurrence AS b LEFT JOIN inventory_snapshot AS i "
+        "ON b.site = i.site AND b.part_number = i.part_number "
         "ORDER BY b.site, b.part_number LIMIT 900"
     )
     scoped_sql = guard.rewrite(query, "technician")

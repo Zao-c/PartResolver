@@ -33,7 +33,7 @@ APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from partresolver import asset_context, bom, case, config, evidence, inventory_risk, policy, replay, retrieve, sources  # noqa: E402
+from partresolver import asset_context, bom, case, clarification_state, config, evidence, inventory_risk, policy, replay, retrieve, sources  # noqa: E402
 from . import drawing_hotspots
 from partresolver import approval as approval_mod  # noqa: E402
 from partresolver import leader_preview as leader_preview_mod  # noqa: E402
@@ -921,7 +921,7 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
         # that names no row here is refused BEFORE any write.
         # (The accepted CLI does not come through this adapter -- cli.cmd_request
         # goes straight to the graph -- so its behaviour is untouched.)
-        if not (occurrence_id or evidence_id):
+        if not (occurrence_id or evidence_id or clarification_state.application_requested(text)):
             raise WorkbenchRefused(
                 "confirmation_requires_bound_evidence",
                 "工程确认必须先绑定所选 BOM 行与证据身份，拒绝出单",
@@ -945,6 +945,9 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
     # invented the default 2003 on a resume, and disagreed with the graph, which
     # inherited issue-B -- refusing the correct submission and accepting a
     # contradictory one.)
+    clarification_version_supplied = bool(version or document_version_id)
+    if not (clarification_version_supplied or confirmed_by or occurrence_id or evidence_id or inherited):
+        version = retrieve.version_from_text(text)
     version, run_version_id = _resolve_run_version(
         store_path, thread, version=version,
         document_version_id=document_version_id)
@@ -1043,6 +1046,7 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
         "requested_text_inherited": inherited,
         "requested_configuration": configuration,
         "requested_version": version,
+        "clarification_version_supplied": clarification_version_supplied,
         "asset_id": asset_id,
         "budget_left": budget,
         "confirmed_by": confirmed_by,

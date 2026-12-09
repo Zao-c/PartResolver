@@ -1,0 +1,434 @@
+[
+  {
+    "id": "pair-01",
+    "scenario": "位置一已选 / 未选",
+    "final_text": "就申请这个，1 件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "就选位号 A022.1"
+        }
+      ],
+      "expected_line": {
+        "part_number": "359241-0228",
+        "bom_position": "A022.1",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "再看 359241-0228 有哪些位号"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-02",
+    "scenario": "位置二已选 / 两个位置并提",
+    "final_text": "按刚才选的建单，1 件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "359241-0228 位号 A023.1"
+        }
+      ],
+      "expected_line": {
+        "part_number": "359241-0228",
+        "bom_position": "A023.1",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "359241-0228 位号 A022.1 或位号 A023.1"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-03",
+    "scenario": "位置三已选 / 位置不存在",
+    "final_text": "就申请这个，2 件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "选定 A025.1"
+        }
+      ],
+      "expected_line": {
+        "part_number": "359241-0228",
+        "bom_position": "A025.1",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 2
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "选定 A099.1"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-04",
+    "scenario": "历史版位置已选 / 历史版位置缺失",
+    "final_text": "这个就申请，1件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "2003"
+        },
+        {
+          "text": "选 A022.1"
+        }
+      ],
+      "expected_line": {
+        "part_number": "359241-0228",
+        "bom_position": "A022.1",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "2003",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "2003"
+        },
+        {
+          "text": "359241-0228 2003"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-05",
+    "scenario": "跨版冲突后明确选 issue-B / 仍提两版",
+    "final_text": "按刚才选的建单，1件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 495765-0000，2003 或 issue-B"
+        },
+        {
+          "text": "选 issue-B"
+        }
+      ],
+      "expected_line": {
+        "part_number": "495765-0000",
+        "bom_position": "100",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 495765-0000，2003 或 issue-B"
+        },
+        {
+          "text": "查 495765-0000，2003 还是 issue-B"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-06",
+    "scenario": "跨版冲突后明确选 2003 / 仍提两版",
+    "final_text": "就申请这件，1 件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 495765-0000，2003 或 issue-B"
+        },
+        {
+          "text": "确认 2003"
+        }
+      ],
+      "expected_line": {
+        "part_number": "495765-0000",
+        "bom_position": "100",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "2003",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 495765-0000，2003 或 issue-B"
+        },
+        {
+          "text": "选择 2003 或 issue-B"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-07",
+    "scenario": "单号重确认 / 换料号后未选位置",
+    "final_text": "就申请这个，1 件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 2523928-0000",
+          "version": "issue-B"
+        },
+        {
+          "text": "2523928-0000 位号 130"
+        }
+      ],
+      "expected_line": {
+        "part_number": "2523928-0000",
+        "bom_position": "130",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 2523928-0000",
+          "version": "issue-B"
+        },
+        {
+          "text": "2523928-0000 位号 130"
+        },
+        {
+          "text": "改查料号 359241-0228"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-08",
+    "scenario": "同料号保持旧选择 / 换历史版后未选位置",
+    "final_text": "按上轮选的申请，1件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "选位号 A023.1"
+        }
+      ],
+      "expected_line": {
+        "part_number": "359241-0228",
+        "bom_position": "A023.1",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "选位号 A023.1"
+        },
+        {
+          "text": "改查 359241-0228",
+          "version": "2003"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-09",
+    "scenario": "确认候选 / 新正文同时报两个位号",
+    "final_text": "就申请这一项，1件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "选位号 A025.1"
+        }
+      ],
+      "expected_line": {
+        "part_number": "359241-0228",
+        "bom_position": "A025.1",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "选位号 A025.1"
+        },
+        {
+          "text": "补充 359241-0228 位号 A022.1 与位号 A025.1"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-10",
+    "scenario": "明确数量和位号 / 只补数量",
+    "final_text": "按刚才选的建单",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "确认 A023.1，1件"
+        }
+      ],
+      "expected_line": {
+        "part_number": "359241-0228",
+        "bom_position": "A023.1",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "issue-B"
+        },
+        {
+          "text": "数量是 1 件"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-11",
+    "scenario": "位置带数量 / 位号待确认",
+    "final_text": "用刚才选的来申请",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 2543086-0000",
+          "version": "issue-B"
+        },
+        {
+          "text": "定 135，2件"
+        }
+      ],
+      "expected_line": {
+        "part_number": "2543086-0000",
+        "bom_position": "135",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "issue-B",
+        "request_quantity": 2
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 2543086-0000",
+          "version": "issue-B"
+        },
+        {
+          "text": "等我核对位号，数量 2 件"
+        }
+      ],
+      "expected_line": null
+    }
+  },
+  {
+    "id": "pair-12",
+    "scenario": "缺证据后重选有效行 / 仍缺证据",
+    "final_text": "申请刚才选的，1件",
+    "resolved_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "2003"
+        },
+        {
+          "text": "选 A025.1"
+        },
+        {
+          "text": "改查 359241-0228 位号 A023.1"
+        }
+      ],
+      "expected_line": {
+        "part_number": "359241-0228",
+        "bom_position": "A023.1",
+        "assembly_number": "7700033-0100",
+        "document_version_id": "2003",
+        "request_quantity": 1
+      }
+    },
+    "missing_context": {
+      "turns": [
+        {
+          "text": "查 359241-0228",
+          "version": "2003"
+        },
+        {
+          "text": "选 A025.1"
+        },
+        {
+          "text": "改查 359241-0228 位号 A099.1"
+        }
+      ],
+      "expected_line": null
+    }
+  }
+]

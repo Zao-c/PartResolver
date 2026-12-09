@@ -24,9 +24,14 @@ def local_host_header(value):
 
 def answer(path, body, chatbi_role):
     question = body.get("question")
-    if set(body) != {"question"} or not isinstance(question, str) or not 0 < len(question.strip()) <= 2000:
+    allowed_keys = {"question", "dry_run"} if path == CHATBI else {"question"}
+    if set(body) - allowed_keys or not isinstance(question, str) or not 0 < len(question.strip()) <= 2000:
+        fields = "question 和可选布尔值 dry_run" if path == CHATBI else "question"
         return 400, {"ok": False, "code": "invalid_question",
-                     "error": "请求只能包含字符串 question，长度为 1 到 2000 字符"}
+                     "error": f"请求字段为 {fields}，question 须为长度 1 到 2000 的字符串"}
+    dry_run = body.get("dry_run", False)
+    if type(dry_run) is not bool:
+        return 400, {"ok": False, "code": "invalid_dry_run", "error": "dry_run 须为布尔值"}
     try:
         if path == CHATBI:
             from partresolver.chatbi import ChatBI
@@ -37,7 +42,7 @@ def answer(path, body, chatbi_role):
             with TemporaryDirectory(prefix="partresolver-p3-") as directory:
                 with observability.stage("retrieval_ms"):
                     snapshot = create_demo_snapshot(Path(directory) / "demo.sqlite")
-                result = ChatBI(snapshot).query(question, role=chatbi_role)
+                result = ChatBI(snapshot).query(question, role=chatbi_role, dry_run=dry_run)
         else:
             from partresolver.grounded_rag import ask
 
