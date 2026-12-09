@@ -131,6 +131,7 @@ def policy_from_env(base=None):
     engine = replace(
         base.engine,
         model=os.getenv("PR_VISION_MODEL", base.engine.model),
+        base_url=os.getenv("PR_VISION_BASE_URL", base.engine.base_url),
         timeout_s=float(os.getenv("PR_VISION_TIMEOUT_S", base.engine.timeout_s)),
         max_tokens=int(os.getenv("PR_VISION_MAX_TOKENS", base.engine.max_tokens)),
     )
@@ -380,6 +381,9 @@ class OpenRouterVLMEngine(Engine):
         self.name = "openrouter:" + self.config.model
 
     def _api_key(self):
+        env_key = os.getenv("PR_VISION_API_KEY")
+        if env_key:
+            return env_key
         path = Path(os.getenv("PR_CREDENTIALS_PATH")
                     or str(config.repo_root() / "API_KEY" / "credentials.json"))
         try:
@@ -423,8 +427,9 @@ class OpenRouterVLMEngine(Engine):
                 {"type": "image_url", "image_url": {"url": _data_url(image_png)}},
             ]}],
         }
+        trust_env = not self.config.base_url.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
         try:
-            with httpx.Client(trust_env=False, timeout=self.config.timeout_s) as client:
+            with httpx.Client(trust_env=trust_env, timeout=self.config.timeout_s) as client:
                 response = client.post(
                     self.config.base_url,
                     headers={"Authorization": "Bearer " + key,
@@ -449,7 +454,7 @@ class OpenRouterVLMEngine(Engine):
                     time.sleep(delay)
                     attempt += 1
                     try:
-                        with httpx.Client(trust_env=False,
+                        with httpx.Client(trust_env=trust_env,
                                           timeout=self.config.timeout_s) as client:
                             response = client.post(
                                 self.config.base_url,

@@ -67,6 +67,13 @@ python backend/evaluation/run_p2_vision_eval.py --pause 8
 首行还原为 `[62:01, K206, 08:02]`，与页面 POSITION SUMMARY 原表逐格一致；该页被路由为 `vision_fallback`，理由是通用几何特征 `no_text_layer: 66 chars under a raster covering 60%`，无任何文件名特例。
 
 矢量侧零成本对照（同一批跑数）：矢量 BOM 页 3 页 A=86 行、B=86 行，耗时 A 约 4 ms / B 约 6–12 ms，Tokens 0、成本 0——证明「保留矢量主链」确实没有为清晰页付任何模型成本。
+
+#### 补充：Colab T4 自部署 `qwen3-vl:8b` 15 页全量批量实测（2026-12-09）
+
+通过 OpenAI 兼容环境变量（`PR_VISION_BASE_URL` / `PR_VISION_MODEL=qwen3-vl:8b` / `PR_VISION_MAX_TOKENS=2048`）完整跑通 15 页真实样本（原始输出见 [P2-VISION-REAL-COLAB.txt](P2-VISION-REAL-COLAB.txt)）：
+- **路由分层**：4 页清晰矢量页全走 `vector_fast`（4.7–14.8 ms，**0 Token / \$0**，86/86 行零损失）；11 页光栅/图内表进入 `vision_fallback`，其中 10 页由模型真实读取（31,569 tokens）。
+- **拒答与边界验证**：3 页无表扫描/图纸页（p1、p69、p100，纯 PyMuPDF 0 字符）全部输出 **`correct_refusal`**（读取到 257 字符说明文字且未编造任何假 BOM 行）。
+- **模型选型实证（8B-Q4 vs 72B 旗舰）**：同一页高密度图内表（`TP-TBA19` p12），72B 旗舰（`qwen2.5-vl-72b`）一次救回 **31 行**（1,224 tokens），而 T4 4-bit 量化的 `qwen3-vl:8b`（默认开 thinking）耗时 92s / 3,393 tokens 仍因思考耗尽预算截断。结论：**8B 量化视觉模型适合报警码抽取与无表拒答，高密度工业参数表需路由给大参数 VLM 或专用表格 OCR**。
 ## 4. 一个真实 Bad Case（且我保留它不是修掉它）
 
 **输入**：本机 `python evaluation/run_p2_vision_eval.py --pause 8`，15 页真实样本。
