@@ -12,11 +12,15 @@ These pin the CONTRACT of the two P2 modules, not the current numbers:
 Thresholds are injected through policy, so these tests never depend on a
 specific fixture row or a specific page number being "the right one".
 """
+import io
+import sqlite3
 from pathlib import Path
 
 import pytest
+from openpyxl import Workbook
 
 from partresolver import cross_doc_audit as audit
+from partresolver import sources
 from partresolver import vision_fallback as vision
 
 HERE = Path(__file__).resolve().parent
@@ -110,6 +114,112 @@ def test_index_is_readonly_and_reports_the_version_it_used(report):
     diagnostics = payload["diagnostics"]
     # "Current issue" is derived from the library, not written into the code.
     assert diagnostics, "diagnostics must record what the library said"
+
+
+@pytest.fixture
+def audit_catalogue(tmp_path, monkeypatch):
+    path = tmp_path / "catalogue.sqlite"
+    monkeypatch.setattr(sources.ActiveRegistry, "_override", {"entries": [{
+        "source_id": "SYN:TEST-CATALOGUE",
+        "path": str(path),
+        "permissions": {"read_local": "authorized"},
+    }]})
+    db = sqlite3.connect(path)
+    try:
+        db.executescript("""
+            CREATE TABLE source_document_version (
+                document_version_id, document_id, issue, lifecycle_state, superseded_by,
+                source_filename, page_count, source_bytes
+            );
+            INSERT INTO source_document_version VALUES
+                ('version-2', 'catalogue', 'B', 'active', NULL, 'catalogue.pdf', 1, 1000);
+            CREATE TABLE bom_occurrence_v (
+                occurrence_id, part_number, part_number_raw, description, assembly_number,
+                bom_pos, quantity, unit, pdf_page, printed_page, document_version_id, configuration_id
+            );
+            INSERT INTO bom_occurrence_v VALUES
+                ('line-1', '1234567890', '1234567890', 'Washer', 'A100',
+                 '10', 2, 'pc', 1, '1', 'version-2', 'base');
+            CREATE TABLE bom_evidence_v (
+                occurrence_id, document_version_id, evidence_id, pdf_sha256,
+                text_raw, evidence_kind, printed_page, row_ordinal
+            );
+        """)
+    finally:
+        db.close()
+    return path
+
+
+def _audit_purchase_rows(db_path, rows, policy=None):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Part number", "Description", "Assembly", "Position", "Revision", "Qty"])
+    for part, revision in rows:
+        sheet.append([part, "Washer", "A100", "10", revision, 2])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    return audit.audit_workbook(buffer.getvalue(), db_path=db_path, policy=policy)
+
+
+def test_adjacent_part_transposition_is_a_typo_with_catalogue_evidence(audit_catalogue):
+    assert audit.edit_distance("1234567890", "1243567890") == 1
+    assert audit.edit_distance("CA", "ABC") == 3  # OSA cannot re-edit the swapped substring.
+    rows = [("1243567890", "B")]
+    finding, = _audit_purchase_rows(audit_catalogue, rows).issues
+    assert finding.code == audit.PART_TYPO
+    assert finding.detail["nearest_part_number"] == "1234567890"
+    assert finding.detail["candidates"][0]["similarity"] == pytest.approx(0.9)
+    assert finding.pdf["occurrence_id"] == "line-1"
+    assert finding.pdf["page"] == 1
+
+    strict, = _audit_purchase_rows(audit_catalogue, rows, {"typo_min_similarity": 0.91}).issues
+    assert strict.code == audit.PART_NOT_FOUND
+    assert strict.pdf.get("page") is None
+
+
+@pytest.mark.parametrize("part, expected_codes", [
+    ("1234567890", [audit.ISSUE_OUTDATED]),
+    ("9999999999", [audit.PART_NOT_FOUND, audit.ISSUE_OUTDATED]),
+])
+def test_unresolved_revision_is_reported_with_original_value(audit_catalogue, part, expected_codes):
+    result = _audit_purchase_rows(audit_catalogue, [(part, "Rev.9-DRAFT")])
+    assert [issue.code for issue in result.issues] == expected_codes
+    finding = result.issues[-1]
+    assert finding.excel["row"] == 2
+    assert finding.excel["raw_values"]["issue"] == "Rev.9-DRAFT"
+    assert finding.detail["reason"] == "unresolved_declared_issue"
+    assert finding.detail["current_issue"] == "B"
+    assert finding.needs_human_review
+    assert finding.pdf is None
+    assert result.diagnostics["unresolved_issue_values"] == ["Rev.9-DRAFT"]
+
+
+def test_current_revision_and_blank_revision_have_no_false_positives(audit_catalogue):
+    rows = [("1234567890", revision) for revision in ("B", "Ｂ", "version-2", None, "　 ")]
+    result = _audit_purchase_rows(audit_catalogue, rows)
+    assert result.rows_audited == len(rows)
+    assert result.issues == []
+    assert result.diagnostics["unresolved_issue_values"] == []
+
+
+def test_nearest_parts_pruning_matches_exhaustive_order(audit_catalogue):
+    with sqlite3.connect(audit_catalogue) as db:
+        db.executemany(
+            "INSERT INTO bom_occurrence_v (part_number) VALUES (?)",
+            [(part,) for part in ("12345", "21435", "12543", "123455", "13245", "22245", "99999")],
+        )
+    index = audit.EvidenceIndex(audit_catalogue)
+    query = "12435"
+    for cutoff in (0.0, 0.6, 0.8, 1.0):
+        exhaustive = sorted(
+            ((audit.similarity(query, part), part) for part in index.part_pool
+             if abs(len(query) - len(part)) <= index.policy["typo_max_length_difference"]),
+            key=lambda match: (-match[0], match[1]),
+        )
+        expected = [match for match in exhaustive if match[0] >= cutoff]
+        for limit in (1, 2, 5):
+            assert index.nearest_parts(query, limit, cutoff) == expected[:limit]
 
 
 # ------------------------------------------------------- vision page routing

@@ -37,6 +37,8 @@ import re
 import sqlite3
 import time
 import unicodedata
+from bisect import insort
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -53,15 +55,11 @@ SPEC_MISMATCH = "SPEC_MISMATCH"
 ISSUE_CODES = (PART_NOT_FOUND, PART_TYPO, ISSUE_OUTDATED, QTY_EXCEEDS_BOM, SPEC_MISMATCH)
 
 # ------------------------------------------------------------------- policy
-# Every knob a reviewer or an evaluation may want to move. Nothing below this
-# block hard-codes a threshold; _threshold() is the only reader.
 DEFAULT_POLICY = {
-    # PART_TYPO: how close a written part number must be to a real one before
-    # we call it a typo instead of an unknown part. 0.86 admits one character
-    # substitution on a 9-12 character part number (1 - 1/12 = 0.917,
-    # 1 - 2/12 = 0.833) and refuses two.
+    # PART_TYPO: minimum length-normalized OSA similarity and search limits.
     "typo_min_similarity": 0.86,
     "typo_top_k": 5,
+    "typo_max_length_difference": 2,
     # A typo citation may only point at a candidate that sits in the SAME
     # assembly the workbook line names. Pointing at a similar part in an
     # unrelated assembly is how a reviewer gets misled, so cross-assembly
@@ -127,6 +125,9 @@ def resolve_policy(policy=None):
             raise ValueError("%s must be in (0, 1], got %r" % (key, value))
     if int(merged["typo_top_k"]) < 1:
         raise ValueError("typo_top_k must be >= 1")
+    length_difference = merged["typo_max_length_difference"]
+    if type(length_difference) is not int or length_difference < 0:
+        raise ValueError("typo_max_length_difference must be a nonnegative integer")
     if float(merged["qty_tolerance_factor"]) < 1.0:
         raise ValueError("qty_tolerance_factor must be >= 1.0")
     if int(merged["max_rows"]) < 1:
@@ -203,21 +204,23 @@ def normalize_description(value):
 
 
 def edit_distance(left, right):
-    """Levenshtein distance, iterative two-row form."""
+    """Optimal string alignment distance with unit-cost adjacent transpositions."""
     if left == right:
         return 0
     if not left:
         return len(right)
     if not right:
         return len(left)
-    previous = list(range(len(right) + 1))
+    two_back, previous = None, list(range(len(right) + 1))
     for i in range(1, len(left) + 1):
         current = [i] + [0] * len(right)
         char = left[i - 1]
         for j in range(1, len(right) + 1):
             cost = 0 if char == right[j - 1] else 1
             current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
-        previous = current
+            if i > 1 and j > 1 and char == right[j - 2] and left[i - 2] == right[j - 1]:
+                current[j] = min(current[j], two_back[j - 2] + 1)
+        two_back, previous = previous, current
     return previous[len(right)]
 
 
@@ -458,7 +461,7 @@ class EvidenceIndex:
             self.row_count += 1
         self.part_pool = sorted(self.by_part)
         for part in self.part_pool:
-            self._length_buckets.setdefault(len(part), []).append(part)
+            self._length_buckets.setdefault(len(part), []).append((part, Counter(part)))
 
     # -- lookups ---------------------------------------------------------
     def part_key(self, value):
@@ -468,7 +471,7 @@ class EvidenceIndex:
         return key
 
     def version_of_issue(self, declared):
-        """Declared issue text -> version row, or None when the sheet is silent."""
+        """Return the registered version for a declared issue, if one matches."""
         key = normalize_header(declared)
         if not key:
             return None
@@ -492,23 +495,32 @@ class EvidenceIndex:
         return {entry["document_version_id"] for entry in self.by_part.get(part_key) or []}
 
     def nearest_parts(self, part_key, limit=None, cutoff=0.0):
-        """[(similarity, part_number)] best-first, within a length band.
-
-        The band is what keeps this cheap: an insertion or substitution moves
-        the length by at most a couple of characters, so only 9..13 character
-        parts are ever compared against a 12 character key.
-        """
+        """Return exact top matches within the configured length band."""
         limit = int(limit or self.policy["typo_top_k"])
         if not part_key:
             return []
+        query_counts = Counter(part_key)
+        query_length = len(part_key)
+        band = self.policy["typo_max_length_difference"]
         best = []
-        for length in range(len(part_key) - 2, len(part_key) + 3):
-            for candidate in self._length_buckets.get(length) or ():
+        floor = cutoff
+        for length in range(max(0, query_length - band), query_length + band + 1):
+            longest = max(length, query_length)
+            for candidate, counts in self._length_buckets.get(length, ()):
+                # Swaps preserve character counts, and any other edit can
+                # account for at most one unmatched character on each side.
+                shared = sum(min(count, counts[char]) for char, count in query_counts.items())
+                upper_bound = 1.0 - (longest - shared) / longest
+                if upper_bound < floor:
+                    continue
                 score = similarity(part_key, candidate)
-                if score >= cutoff:
-                    best.append((score, candidate))
-        best.sort(key=lambda item: (-item[0], item[1]))
-        return best[:limit]
+                if score >= floor:
+                    insort(best, (-score, candidate))
+                    if limit > 0 and len(best) == limit + 1:
+                        best.pop()
+                    if len(best) == limit:
+                        floor = -best[-1][0]
+        return [(-score, candidate) for score, candidate in best[:limit]]
 
     def pick_occurrence(self, part_key, assembly=None, position=None, version_id=None):
         """The BOM row a citation should point at.
@@ -898,21 +910,31 @@ class _Auditor:
              "nearest_part_number": candidates[0][1] if candidates else None},
             reason="absent_from_catalogue")
 
-    def _check_issue(self, row, part_key):
+    def _check_issue(self, row, part_key, *, check_lifecycle=True):
         """Declared issue vs the lifecycle of the catalogue that holds the part."""
         declared = row["values"].get("issue")
-        if declared is None:
+        if not _as_text(declared):
             return None
+        current = self.index.current or {}
         version = self.index.version_of_issue(declared)
         if version is None:
             label = str(declared)
             if label not in self.diagnostics["unresolved_issue_values"]:
                 self.diagnostics["unresolved_issue_values"].append(label)
+            return self._finding(
+                ISSUE_OUTDATED,
+                "无法将填写的版次 %r 匹配到证据库中已登记的版次或版本 ID，请核对原始单据" % declared,
+                row, None,
+                detail={"declared_issue": declared,
+                        "current_version_id": current.get("document_version_id"),
+                        "current_issue": current.get("issue"),
+                        "reason": "unresolved_declared_issue"},
+                reason="unresolved_declared_issue")
+        if not check_lifecycle:
             return None
-        current = self.index.current
         if self.index.is_current(version):
             return None
-        if version.get("document_version_id") == (current or {}).get("document_version_id"):
+        if version.get("document_version_id") == current.get("document_version_id"):
             return None
         # The part may also have been retired from the current issue.
         current_rows = self.index.occurrences(part_key, current["document_version_id"]) if current else []
@@ -938,14 +960,14 @@ class _Auditor:
             ISSUE_OUTDATED,
             "引用版次 %r 已失效（lifecycle_state=%r, superseded_by=%r），当前有效版次为 %r"
                     % (declared, version.get("lifecycle_state"), version.get("superseded_by"),
-                       (current or {}).get("issue")),
+                       current.get("issue")),
             row, self._trace(cited, current or version, "current_issue_row"),
             detail={"declared_issue": declared,
                     "declared_version_id": version.get("document_version_id"),
                     "declared_lifecycle_state": version.get("lifecycle_state"),
                     "superseded_by": version.get("superseded_by"),
-                    "current_version_id": (current or {}).get("document_version_id"),
-                    "current_issue": (current or {}).get("issue"),
+                    "current_version_id": current.get("document_version_id"),
+                    "current_issue": current.get("issue"),
                     "reason": reason,
                     "changed_fields": changed},
             severity=severity)
@@ -1038,8 +1060,12 @@ class _Auditor:
         identity = self._check_part_identity(row, part_key)
         if identity is not None:
             found.append(identity)
+        issue = self._check_issue(row, part_key, check_lifecycle=identity is None)
+        if issue is not None:
+            found.append(issue)
+        if identity is not None:
             return found  # a part that is not in the library cannot be spec- or quantity-checked
-        for rule in (self._check_issue, self._check_description, self._check_quantity):
+        for rule in (self._check_description, self._check_quantity):
             issue = rule(row, part_key)
             if issue is not None:
                 found.append(issue)
