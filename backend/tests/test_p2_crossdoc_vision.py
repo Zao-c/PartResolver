@@ -152,6 +152,49 @@ def test_thresholds_come_from_the_policy():
     assert vision.classify_page(page, strict)[1] == "vision_fallback"
 
 
+@pytest.mark.parametrize("with_grid, expected", [(False, "engineering_drawing"), (True, "complex_table")])
+def test_drawing_disambiguation_preserves_a_coherent_grid(with_grid, expected):
+    import fitz
+
+    with fitz.open() as document:
+        page = document.new_page(width=600, height=800)
+        page.insert_text((60, 70), "Synthetic page")
+        for index in range(16):
+            x, y = 50 + index * 30, 100 + index * 20
+            page.draw_line((x, y), (x + 9, y))
+            page.draw_line((x, y), (x, y + 9))
+            page.draw_line((x, y), (x + 0.7, y + 0.5))
+            page.draw_circle((x + 13, y + 11), 4)
+        if with_grid:
+            for y in (490, 515, 540, 565):
+                page.draw_line((120, y), (440, y))
+            for x in (120, 200, 300, 440):
+                page.draw_line((x, 490), (x, 565))
+
+        baseline = vision.inspect_page_mode(page, policy=vision.PagePolicy(drawing_disambiguation=False))
+        result = vision.inspect_page_mode(page)
+        assert baseline["page_kind"] == "complex_table"
+        assert result["page_kind"] == expected
+        assert result["route_mode"] == ("vision_fallback" if with_grid else "vector_fast")
+        assert result["orthogonal_grid"] is with_grid
+        assert result["curve_segments"] == 64
+        assert result["diagonal_segments"] == 16
+
+
+def test_numbered_callouts_support_borderline_geometry_but_raster_takes_priority():
+    page = _metrics(chars=80, hlines=24, vlines=24, orthogonal_grid=False,
+                    nonorthogonal_ratio=0.20, short_labels=0, nonorthogonal_area_fraction=0.20)
+    assert vision.classify_page(page, vision.PagePolicy())[0] == "complex_table"
+    page["short_labels"] = 6
+    assert vision.classify_page(page, vision.PagePolicy())[0] == "engineering_drawing"
+    logo = dict(page, nonorthogonal_ratio=0.80, nonorthogonal_area_fraction=0.01)
+    assert vision.classify_page(logo, vision.PagePolicy())[0] == "complex_table"
+    mixed = dict(page, image_ratio=0.20, image_ratio_pct=20.0)
+    assert vision.classify_page(mixed, vision.PagePolicy())[0] == "complex_table"
+    page.update(image_ratio=0.70, image_ratio_pct=70.0)
+    assert vision.classify_page(page, vision.PagePolicy())[0] == "raster_scan"
+
+
 def test_routing_rules_always_end_unconditionally():
     # The table must be total; a page type that matches nothing would crash
     # router instead of routing.

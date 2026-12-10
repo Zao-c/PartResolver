@@ -117,6 +117,18 @@ class PagePolicy:
     dense_table_max_chars: int = 600
     # Above this drawing count we stop enumerating segments (cost control).
     max_drawings_inspect: int = 20000
+    drawing_disambiguation: bool = True
+    axis_tolerance_pt: float = 1.0
+    drawing_axis_max_slope: float = 0.10
+    drawing_min_nonorthogonal_ratio: float = 0.25
+    drawing_labeled_min_nonorthogonal_ratio: float = 0.17
+    drawing_min_nonorthogonal_area_fraction: float = 0.025
+    drawing_max_image_ratio: float = 0.10
+    drawing_min_short_labels: int = 6
+    drawing_label_max_chars: int = 5
+    grid_rule_min_page_fraction: float = 0.075
+    grid_min_rails: int = 3
+    grid_max_pairs: int = 250_000
     # Table crop: the dense rule band to send instead of the whole page.
     table_crop_min_gap: float = 40.0
     table_crop_min_height: float = 60.0
@@ -145,13 +157,8 @@ def policy_from_env(base=None):
 # ---------------------------------------------------------------------------
 # Page measurement
 # ---------------------------------------------------------------------------
-def _axis_aligned_counts(drawings):
-    """Count horizontal and vertical segments in a drawings list.
-
-    A ruled table is drawn as separate hairline segments, and the counts per
-    direction are what separates a table from an arbitrary illustration: a
-    logo is all diagonals, and diagonals are counted here as neither.
-    """
+def _axis_aligned_counts(drawings, tolerance):
+    """Keep the original straight-segment counts for the table candidate gate."""
     horizontal = 0
     vertical = 0
     for item in drawings:
@@ -161,11 +168,96 @@ def _axis_aligned_counts(drawings):
             p1, p2 = line[1], line[2]
             dx = abs(p1.x - p2.x)
             dy = abs(p1.y - p2.y)
-            if dy <= 1.0 and dx > dy:
+            if dy <= tolerance and dx > dy:
                 horizontal += 1
-            elif dx <= 1.0 and dy > dx:
+            elif dx <= tolerance and dy > dx:
                 vertical += 1
     return horizontal, vertical
+
+
+def _has_orthogonal_grid(horizontal, vertical, policy):
+    """Find repeated intersections across distinct row and column coordinates."""
+    if len(horizontal) * len(vertical) > policy.grid_max_pairs:
+        return True  # Beyond the geometry budget, preserve the fallback.
+    tolerance = policy.axis_tolerance_pt
+    supported_columns = []
+    for x, top, bottom in vertical:
+        if any(abs(x - column) <= tolerance for column in supported_columns):
+            continue
+        rows = sorted(y for y, left, right in horizontal
+                      if top - tolerance <= y <= bottom + tolerance
+                      and left - tolerance <= x <= right + tolerance)
+        distinct_rows = []
+        for y in rows:
+            if not distinct_rows or y - distinct_rows[-1] > tolerance:
+                distinct_rows.append(y)
+        if len(distinct_rows) >= policy.grid_min_rails:
+            supported_columns.append(x)
+            if len(supported_columns) >= policy.grid_min_rails:
+                return True
+    return False
+
+
+def _drawing_features(drawings, blocks, rect, policy):
+    """Separate angled/curved CAD primitives from connected table rails."""
+    horizontal, vertical, angled_bounds = [], [], []
+    diagonal = curved = orthogonal = 0
+    tolerance = policy.axis_tolerance_pt
+    min_length = min(rect.width, rect.height) * policy.grid_rule_min_page_fraction
+
+    def add_edge(a, b):
+        nonlocal orthogonal, diagonal
+        dx, dy = abs(a.x - b.x), abs(a.y - b.y)
+        if dx and dy <= min(tolerance, dx * policy.drawing_axis_max_slope):
+            orthogonal += 1
+            if dx >= min_length:
+                horizontal.append(((a.y + b.y) / 2, min(a.x, b.x), max(a.x, b.x)))
+        elif dy and dx <= min(tolerance, dy * policy.drawing_axis_max_slope):
+            orthogonal += 1
+            if dy >= min_length:
+                vertical.append(((a.x + b.x) / 2, min(a.y, b.y), max(a.y, b.y)))
+        elif dx or dy:
+            diagonal += 1
+
+    for path in drawings:
+        nonorthogonal_before = diagonal + curved
+        for item in path["items"]:
+            if item[0] == "l":
+                add_edge(item[1], item[2])
+            elif item[0] in ("re", "qu"):
+                shape = item[1]
+                corners = ((shape.tl, shape.tr, shape.br, shape.bl) if item[0] == "re"
+                           else (shape.ul, shape.ur, shape.lr, shape.ll))
+                for a, b in zip(corners, corners[1:] + corners[:1]):
+                    add_edge(a, b)
+            elif item[0] == "c":
+                curved += 1
+        if diagonal + curved > nonorthogonal_before:
+            angled_bounds.append(path["rect"])
+
+    area_fraction = 0.0
+    if angled_bounds:
+        width = max(box.x1 for box in angled_bounds) - min(box.x0 for box in angled_bounds)
+        height = max(box.y1 for box in angled_bounds) - min(box.y0 for box in angled_bounds)
+        area_fraction = width * height / max(1.0, rect.width * rect.height)
+
+    # Single short text lines are a proxy for callout numbers. Numbers inside
+    # multi-line blocks are less specific and do not contribute.
+    short_labels = 0
+    for block in blocks:
+        lines = block.get("lines") or ()
+        if len(lines) == 1:
+            label = "".join(span.get("text", "") for span in lines[0]["spans"]).strip()
+            if len(label) <= policy.drawing_label_max_chars and re.fullmatch(r"[A-Z]?\d+(?:\.\d+)?", label):
+                short_labels += 1
+    return {
+        "diagonal_segments": diagonal,
+        "curve_segments": curved,
+        "nonorthogonal_ratio": (diagonal + curved) / max(1, orthogonal + diagonal + curved),
+        "nonorthogonal_area_fraction": area_fraction,
+        "short_labels": short_labels,
+        "orthogonal_grid": _has_orthogonal_grid(horizontal, vertical, policy),
+    }
 
 
 def inspect_page_mode(target, page_number=None, policy=None):
@@ -197,7 +289,7 @@ def inspect_page_mode(target, page_number=None, policy=None):
     drawings = page.get_drawings() or []
     drawing_count = len(drawings)
     if drawing_count <= policy.max_drawings_inspect:
-        hlines, vlines = _axis_aligned_counts(drawings)
+        hlines, vlines = _axis_aligned_counts(drawings, policy.axis_tolerance_pt)
     else:
         # Enumerating tens of thousands of segments is pure cost: the page is
         # already known to be path-dense.
@@ -224,6 +316,12 @@ def inspect_page_mode(target, page_number=None, policy=None):
         "page_area_pt2": round(area, 1),
         "text_preview": raw_text.strip()[:160],
     }
+    if (policy.drawing_disambiguation and _rule_dense_ruled_table(metrics, policy)
+            and drawing_count <= policy.max_drawings_inspect
+            and metrics["image_ratio"] <= policy.drawing_max_image_ratio
+            and not _rule_heavy_raster(metrics, policy)
+            and not _rule_flattened_lettering(metrics, policy)):
+        metrics.update(_drawing_features(drawings, blocks, rect, policy))
     kind, route, reason = classify_page(metrics, policy)
     metrics.update(page_kind=kind, route_mode=route, route_reason=reason)
     return metrics
@@ -287,6 +385,17 @@ def _rule_sparse_text(m, p):
     return m["chars"] < p.vector_min_chars
 
 
+def _rule_engineering_drawing(m, p):
+    if (not p.drawing_disambiguation or m.get("orthogonal_grid") is not False
+            or m["image_ratio"] > p.drawing_max_image_ratio):
+        return False
+    threshold = (p.drawing_labeled_min_nonorthogonal_ratio
+                 if m["short_labels"] >= p.drawing_min_short_labels
+                 else p.drawing_min_nonorthogonal_ratio)
+    return (_rule_dense_ruled_table(m, p) and m["nonorthogonal_ratio"] >= threshold
+            and m["nonorthogonal_area_fraction"] >= p.drawing_min_nonorthogonal_area_fraction)
+
+
 # Ordered rules. First match wins; the final entry is unconditional. Each entry
 # is (page_kind, predicate, route, reason-template), so a new document family
 # is one tuple rather than a new branch inside a decision function.
@@ -297,6 +406,9 @@ ROUTING_RULES = (
      "lettering_flattened: %(chars)d chars but %(drawings)d vector objects"),
     ("heavy_raster", _rule_heavy_raster, "vision_fallback",
      "image_dominant: raster covers %(image_ratio_pct).0f%% of the page"),
+    ("engineering_drawing", _rule_engineering_drawing, "vector_fast",
+     "engineering_drawing: nonorthogonal ratio %(nonorthogonal_ratio).3f, "
+     "%(short_labels)d short labels, no coherent grid"),
     ("complex_table", _rule_dense_ruled_table, "vision_fallback",
      "dense_ruled_table: %(hlines)d h / %(vlines)d v rules for %(chars)d chars"),
     ("sparse_text", _rule_sparse_text, "vision_fallback",
