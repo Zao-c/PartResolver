@@ -21,6 +21,8 @@ const WorkOrderPage = lazy(() => import("./work-orders").then(module => ({ defau
 const Analytics = lazy(() => import("./analytics").then(module => ({ default: module.Analytics })));
 const AuditCatalogue = lazy(() => import("./audit").then(module => ({ default: module.AuditCatalogue })));
 const AuditCase = lazy(() => import("./audit").then(module => ({ default: module.AuditCase })));
+const CrossDocumentAudit = lazy(() => import("./p4-audit").then(module => ({ default: module.CrossDocumentAudit })));
+const ControlledQuestions = lazy(() => import("./p4-questions").then(module => ({ default: module.ControlledQuestions })));
 const roles = [
   { value: "eng:demo", label: "工程师" },
   { value: "tech:demo", label: "维修技师" },
@@ -71,6 +73,8 @@ function App() {
         <NavLink to="/assets"><ToolOutlined />设备与备件</NavLink>
         <NavLink to="/work-orders"><UnorderedListOutlined />业务工单</NavLink>
         <NavLink to="/analytics"><BarChartOutlined />企业问数</NavLink>
+        <NavLink to="/controlled-questions"><MessageOutlined />受控问数与选型</NavLink>
+        <NavLink to="/cross-document-audit"><TableOutlined />跨文档审表</NavLink>
         <NavLink to="/audit"><AuditOutlined />审计中心</NavLink>
       </nav>
       <a className="legacy" href="/legacy/" target="_blank" rel="noreferrer">旧调试工作台 ↗</a>
@@ -94,6 +98,8 @@ function App() {
         <Route path="/analytics" element={<Analytics canObserve={permissions.includes("case:observe")}
           canInspectOrders={permissions.includes("case:read") || permissions.includes("request:submit")} />} />
         <Route path="/audit" element={<AuditCatalogue />} />
+        <Route path="/cross-document-audit" element={<CrossDocumentAudit />} />
+        <Route path="/controlled-questions" element={<ControlledQuestions />} />
         <Route path="/audit/:caseId" element={<AuditCase />} />
         <Route path="/documents" element={<DocumentCenter />} />
         <Route path="/documents/:documentId/versions/:versionId" element={<DocumentVersionPage />} />

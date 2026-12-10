@@ -1,0 +1,36 @@
+model_name_or_path: Qwen/Qwen2.5-7B-Instruct
+quantization_method: bnb
+quantization_bit: 4
+quantization_type: nf4
+double_quantization: true
+
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_rank: 8
+lora_target: q_proj,v_proj
+template: qwen
+dataset_dir: data/distill
+dataset: p4_train_multiturn
+cutoff_len: 4096
+train_on_prompt: false
+mask_history: false
+packing: false
+preprocessing_num_workers: 2
+
+output_dir: saves/p4-qwen25-7b-t4
+logging_steps: 10
+save_strategy: epoch
+report_to: none
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+optim: paged_adamw_8bit
+learning_rate: 0.0001
+num_train_epochs: 2.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+max_grad_norm: 1.0
+fp16: true
+bf16: false
+seed: 42

@@ -14,7 +14,7 @@ dependencies = []
 # Without it the check reports unverified instead of guessing a page number.
 pdf = ["PyMuPDF>=1.24"]
 # Needed only for the self-check's optional-dependency probe and the test run.
-test = ["pytest>=7"]
+test = ["pytest>=7", "PyYAML>=6,<7", "jsonschema>=4.18,<5"]
 
 # Target environment for R03+. NOT installed on this machine (see M20 report):
 # no PostgreSQL server, no psql, no outbound network.

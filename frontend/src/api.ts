@@ -61,7 +61,9 @@ export type Overview = {
 export class ApiError extends Error {
   constructor(message: string, readonly code: string, readonly status: number) { super(message); }
 }
-export async function api<T>(path: string, query: Query, signal?: AbortSignal, post?: object): Promise<T> {
+export async function api<T>(
+  path: string, query: Query, signal?: AbortSignal, post?: object, acceptBusinessRefusal = false,
+): Promise<T> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && value !== "") params.set(key, String(value));
@@ -71,7 +73,7 @@ export async function api<T>(path: string, query: Query, signal?: AbortSignal, p
       : post ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(post) } : {}),
   });
   const body = await response.json();
-  if (!response.ok || body.ok !== true) {
+  if (!response.ok || (body.ok !== true && !(acceptBusinessRefusal && body.ok === false && body.result))) {
     throw new ApiError(body.error || "服务未能完成请求", body.code || "api_error", response.status);
   }
   return ("result" in body ? body.result : body) as T;
