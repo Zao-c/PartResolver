@@ -104,7 +104,7 @@ def _row_for_occurrence(occurrence_id: str, version: str):
     return bom.record_by_occurrence(occurrence_id, version)
 
 
-def _locate_in_snapshot(snapshot: bytes, assembly_number: str, version: str) -> dict:
+def _locate_in_snapshot(snapshot: bytes, assembly_number: str, version: str, digest: str) -> dict:
     """Locate the drawing page INSIDE the verified snapshot.
 
     ``evidence.locate_drawing_page`` re-reads the PDF by path, which would be
@@ -128,7 +128,8 @@ def _locate_in_snapshot(snapshot: bytes, assembly_number: str, version: str) -> 
                 "verification": "unverified", "reason": "PyMuPDF not available"}
 
     with fitz.open(stream=snapshot, filetype="pdf") as doc:
-        return evidence._locate_drawing_core(meta, doc)
+        return evidence._locate_drawing_core(
+            meta, doc, pdf_sha256=digest, cache=evidence.drawing_match_cache())
 
 
 def _base(version: str) -> dict:
@@ -246,7 +247,7 @@ def preview(occurrence_id=None, position=None, version=None, annotation_path=Non
         return dict(base, status="page_fallback",
                     reason="pdf_sha256 does not match the reviewed drawing sha")
 
-    located = _locate_in_snapshot(snapshot, row.get("assembly_number"), resolved)
+    located = _locate_in_snapshot(snapshot, row.get("assembly_number"), resolved, digest)
     page_number = located.get("drawing_pdf_page")
     base = dict(base, drawing_pdf_page=page_number,
                 drawing_reference=located.get("drawing_reference"))

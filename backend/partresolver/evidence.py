@@ -14,7 +14,7 @@ build a business flow on:
 This adapter keeps the read-only core and repairs the two contract holes at the
 boundary, without editing the frozen W6 sources (they are protected assets).
 
-Nothing here writes. The SQLite handle is mode=ro&immutable=1.
+Evidence sources are read-only. Optional comparison memoization uses a separate store.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ import sqlite3
 from pathlib import Path
 
 from . import config, sources  # noqa: F401  (sources used by the read gate)
+from .drawing_cache import SheetMatchKey, drawing_match_cache
 
 V2003 = "DV:2743b9ae7cd5e41c529c"
 VISSUEB = "DV:34102060932f22cc3714"
@@ -300,6 +301,10 @@ def _printed_page_number(page, words):
     return labels[0] if len(labels) == 1 else None
 
 
+_SHEET_MATCH_REVISION = 1  # Bump when the comparison rules change.
+_SHEET_MATCH_SCALE = 2
+
+
 def _sheet_matches(first, other):
     """Compare the drawing, excluding only the confirmed printed page number."""
     import fitz
@@ -331,9 +336,31 @@ def _sheet_matches(first, other):
             fitz.Rect(label.x1, label.y0, rect.x1, label.y1),
         ]
     # A vector comparison alone misses raster images and other page content.
-    scale = fitz.Matrix(2, 2)
+    scale = fitz.Matrix(_SHEET_MATCH_SCALE, _SHEET_MATCH_SCALE)
     return all(first.get_pixmap(matrix=scale, clip=region).samples ==
                other.get_pixmap(matrix=scale, clip=region).samples for region in regions)
+
+
+def _verified_sheet_matches(doc, first_page, other_page, pdf_sha256, cache):
+    first, other = doc[first_page - 1], doc[other_page - 1]
+    if cache is None or pdf_sha256 is None:
+        return _sheet_matches(first, other)
+
+    import fitz
+
+    aa = fitz.TOOLS.show_aa_level()
+    parameters = (
+        _SHEET_MATCH_REVISION, _SHEET_MATCH_SCALE, fitz.VersionBind, fitz.VersionFitz,
+        aa["graphics"], aa["text"], aa.get("graphics_min_line_width", 0.0),
+        fitz.TOOLS.set_small_glyph_heights(), fitz.TOOLS.unset_quad_corrections(),
+    )
+    key = SheetMatchKey(pdf_sha256, first_page, other_page, parameters)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    matched = _sheet_matches(first, other)
+    cache.put(key, matched)
+    return matched
 
 
 # A drawing reference token: <part>-<rev>_<sheet>_<size> (e.g. 207637-3_1_AA).
@@ -363,7 +390,7 @@ def _recover_drawing_reference(bom_page_text, assembly_number):
     return None
 
 
-def _locate_drawing_core(meta, doc, search_radius=4) -> dict:
+def _locate_drawing_core(meta, doc, search_radius=4, *, pdf_sha256=None, cache=None) -> dict:
     """Shared drawing-page locator over an already-open, already-verified PDF.
 
     One core, two callers: ``locate_drawing_page`` (verified file bytes) and
@@ -397,7 +424,7 @@ def _locate_drawing_core(meta, doc, search_radius=4) -> dict:
         elif ref in text and verdict["is_bom_page"]:
             rejected.append({"pdf_page": number, "why": "bom_page_not_drawing"})
     duplicate = len(candidates) > 1 and all(
-        _sheet_matches(doc[candidates[0] - 1], doc[number - 1])
+        _verified_sheet_matches(doc, candidates[0], number, pdf_sha256, cache)
         for number in candidates[1:]
     )
     found = len(candidates) == 1 or duplicate
@@ -484,7 +511,9 @@ def locate_drawing_pages(assemblies, document_version=None, db_path=None,
         return pending("PyMuPDF not available", "unverified")
 
     with fitz.open(stream=snapshot, filetype="pdf") as doc:
-        return [dict(base, **_locate_drawing_core(meta, doc, search_radius)) if meta
+        cache = drawing_match_cache()
+        return [dict(base, **_locate_drawing_core(
+                    meta, doc, search_radius, pdf_sha256=digest, cache=cache)) if meta
                 else {"assembly_number": assembly, "found": False, "reason": missing}
                 for assembly, meta in requested]
 
