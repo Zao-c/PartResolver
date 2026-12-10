@@ -27,11 +27,11 @@ function StockQuery() {
   const data = result.data;
   return <>
     <form className="analytics-form" onSubmit={event => { event.preventDefault(); if (input.trim()) ask(input.trim()); }}>
-      <label htmlFor="stock-question">库存问题<Input id="stock-question" value={input} onChange={event => setInput(event.target.value)} /></label>
+      <label htmlFor="stock-question">库存问题<Input className="mono" id="stock-question" value={input} onChange={event => setInput(event.target.value)} /></label>
       <Button type="primary" htmlType="submit" disabled={!input.trim()}>查询库存风险</Button>
     </form>
     <div className="analytics-examples">{stockExamples.map(example =>
-      <Button size="small" key={example} onClick={() => { setInput(example); ask(example); }}>{example}</Button>)}</div>
+      <Button className="mono" size="small" key={example} onClick={() => { setInput(example); ask(example); }}>{example}</Button>)}</div>
     <LoadState {...result} />
     {data?.status === "clarify" && <Alert type="info" title="请按示例填写库存阈值、仓库或料号" />}
     {(data?.status === "no_scope_data" || data?.status === "unknown_part") &&
@@ -39,9 +39,9 @@ function StockQuery() {
     {data?.status === "answered" && <>
       <p className="analytics-summary">检查 <strong>{data.checked}</strong> 条 · 库存不足 <strong>{data.risk_count}</strong> 条 · 待确认 <strong>{data.unknown_count}</strong> 条</p>
       <p className="meta">模拟库存快照 {data.snapshot?.id} {data.snapshot?.as_of}</p>
-      <Table<StockRow> pagination={false} scroll={{ x: 530 }} locale={{ emptyText: "当前范围没有需关注的库存行" }}
+      <Table<StockRow> size="small" pagination={false} scroll={{ x: 530 }} locale={{ emptyText: "当前范围没有需关注的库存行" }}
         rowKey={row => row.part_number + "/" + row.warehouse} dataSource={data.rows} columns={[
-          { title: "料号", dataIndex: "part_number" }, { title: "仓库", dataIndex: "warehouse" },
+          { title: "料号", dataIndex: "part_number", className: "mono" }, { title: "仓库", dataIndex: "warehouse" },
           { title: "现有量", render: (_, row) => row.status === "unknown_stock" ? "—" : [row.on_hand, row.unit].filter(value => value != null).join(" ") },
           { title: "缺口", dataIndex: "shortage", render: value => value ?? "—" },
           { title: "判定", dataIndex: "status", render: value => <Tag color={value === "available" ? "green" : "orange"}>
@@ -57,10 +57,10 @@ function ImpactResult({ data }: { data: Impact }) {
   if (data.status === "no_match") return <Alert type="info" title="本版次没有匹配的已回执工单" />;
   return <>
     <p className="analytics-summary">匹配 {data.match_count} 张已回执工单{data.rows.length < (data.match_count || 0) ? ` · 显示前 ${data.rows.length} 张` : ""}</p>
-    <Table<Order> rowKey="work_order_id" scroll={{ x: 725 }} dataSource={data.rows} columns={[
+    <Table<Order> size="small" rowKey="work_order_id" scroll={{ x: 725 }} dataSource={data.rows} columns={[
       { title: "工单", render: (_, row) => <Link to={"/work-orders/" + encodeURIComponent(row.work_order_id)}>{row.work_order_id}</Link> },
       { title: "回执", dataIndex: "receipt_id" }, { title: "数量", dataIndex: "quantity" },
-      { title: "BOM 依据", render: (_, row) => row.pdf_page ? `第 ${row.pdf_page} 页 · 位号 ${row.bom_position}` : "待核对" },
+      { title: "BOM 依据", className: "mono", render: (_, row) => row.pdf_page ? `第 ${row.pdf_page} 页 · 位号 ${row.bom_position}` : "待核对" },
     ]} />
   </>;
 }
@@ -78,8 +78,8 @@ function ImpactQuery() {
   }
   return <>
     <form className="analytics-form" onSubmit={submit}>
-      <label htmlFor="impact-part">料号<Input id="impact-part" value={part} onChange={event => setPart(event.target.value)} /></label>
-      <label>资料版次<Select aria-label="工单资料版次" value={version} onChange={setVersion}
+      <label htmlFor="impact-part">料号<Input className="mono" id="impact-part" value={part} onChange={event => setPart(event.target.value)} /></label>
+      <label>资料版次<Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="工单资料版次" value={version} onChange={setVersion}
         options={[{ value: "issue-B", label: "Issue B" }, { value: "2003", label: "2003" }]} /></label>
       <Button type="primary" htmlType="submit" disabled={!part.trim()}>查受影响工单</Button>
     </form>
@@ -98,11 +98,11 @@ const changeReasons: Record<string, string> = {
 };
 function Edition({ row, version, assembly, canObserve }: { row: EditionRow; version: string; assembly: string; canObserve: boolean }) {
   return <div className="edition-review">
-    <strong>{version === "issue-B" ? "Issue B" : version}</strong>
-    <p>{row.part_number} · 用量 {row.quantity ?? "—"} {row.unit}</p>
-    {canObserve && row.occurrence_id ? <Link to={"/drawings/" + encodeURIComponent(assembly) + "?" + new URLSearchParams({
+    <strong className="mono">{version === "issue-B" ? "Issue B" : version}</strong>
+    <p className="mono">{row.part_number} · 用量 {row.quantity ?? "—"} {row.unit}</p>
+    {canObserve && row.occurrence_id ? <Link className="mono" to={"/drawings/" + encodeURIComponent(assembly) + "?" + new URLSearchParams({
       version, occurrence: row.occurrence_id, sheet: "bom",
-    })}>查看 BOM 第 {row.pdf_page} 页</Link> : <span>BOM 第 {row.pdf_page} 页</span>}
+    })}>查看 BOM 第 {row.pdf_page} 页</Link> : <span className="mono">BOM 第 {row.pdf_page} 页</span>}
   </div>;
 }
 function ChangeQuery({ canObserve }: { canObserve: boolean }) {
@@ -119,8 +119,8 @@ function ChangeQuery({ canObserve }: { canObserve: boolean }) {
   }
   return <>
     <form className="analytics-form" onSubmit={submit}>
-      <label htmlFor="change-assembly">装配号<Input id="change-assembly" value={assembly} onChange={event => setAssembly(event.target.value)} /></label>
-      <label htmlFor="change-position">位号<Input id="change-position" value={position} onChange={event => setPosition(event.target.value)} /></label>
+      <label htmlFor="change-assembly">装配号<Input className="mono" id="change-assembly" value={assembly} onChange={event => setAssembly(event.target.value)} /></label>
+      <label htmlFor="change-position">位号<Input className="mono" id="change-position" value={position} onChange={event => setPosition(event.target.value)} /></label>
       <Button type="primary" htmlType="submit" disabled={!assembly.trim() || !position.trim()}>对比两个版次</Button>
     </form>
     <LoadState {...result} />

@@ -49,7 +49,7 @@ export function AuditCatalogue() {
         <Button type="primary" htmlType="submit">查询审计</Button>
       </form>
       <LoadState {...rows} />
-      {rows.data && <Table<CaseRow> rowKey="case_id" dataSource={rows.data.items} scroll={{ x: 600 }}
+      {rows.data && <Table<CaseRow> size="small" rowKey="case_id" dataSource={rows.data.items} scroll={{ x: 600 }}
         locale={{ emptyText: reference ? "没有匹配的业务编号" : "暂无维修审计记录" }}
         pagination={{ current: rows.data.page, total: rows.data.total, pageSize: rows.data.page_size,
           showSizeChanger: false, onChange: next => setParams({ ...(reference ? { reference } : {}), page: String(next) }) }}
@@ -106,9 +106,9 @@ export function AuditCase() {
         {data.requests.length ? data.requests.map(request => <div className="audit-request" key={request.request_id}>
           <Link to={"/requests/" + encodeURIComponent(request.request_id)}>{request.request_id}</Link> <Tag>{conditions[request.status] || request.status}</Tag>
           {request.lines.map(line => <div className="request-line" key={line.line_id}>
-            <strong>{line.part_number}</strong><span>{line.request_quantity} {line.unit}</span>
-            {line.pdf_page && <span>BOM 第 {line.pdf_page} 页 · 位号 {line.bom_position}</span>}
-            {line.evidence_id && <details><summary>证据编号</summary><small>{line.evidence_id}</small></details>}
+            <strong className="mono">{line.part_number}</strong><span>{line.request_quantity} {line.unit}</span>
+            {line.pdf_page && <span className="mono">BOM 第 {line.pdf_page} 页 · 位号 {line.bom_position}</span>}
+            {line.evidence_id && <details><summary>证据编号</summary><small className="mono">{line.evidence_id}</small></details>}
           </div>)}
           {request.delivery && <p><Link to={"/work-orders/" + encodeURIComponent(request.delivery.work_order_id)}>
             {request.delivery.work_order_id}</Link> · {request.delivery.receipt_id}</p>}

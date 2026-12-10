@@ -32,7 +32,7 @@ function Inventory({ part = "" }: { part?: string }) {
   return <section className="surface business-panel">
     <div className="panel-head"><h2>备件库存</h2><Tag color="blue">模拟库存</Tag></div>
     <form className="stock-form" onSubmit={search}>
-      <label htmlFor="stock-part">料号<Input id="stock-part" value={number} placeholder="例如 495765-0000"
+      <label htmlFor="stock-part">料号<Input className="mono" id="stock-part" value={number} placeholder="例如 495765-0000"
         onChange={event => { setNumber(event.target.value); setQuery(""); }} /></label>
       <label htmlFor="stock-quantity">需求数量<InputNumber id="stock-quantity" min={1} max={999999} precision={0}
         value={quantity} onChange={value => { setQuantity(value); setQuery(""); }} /></label>
@@ -66,15 +66,15 @@ export function Assets() {
       <div className="panel-head"><h2>设备资产</h2><Tag color="blue">演示资产</Tag></div>
       <Input className="business-search" aria-label="搜索设备" placeholder="搜索设备编号、序列号或名称" value={filter} onChange={event => setFilter(event.target.value)} />
       <LoadState {...assets} />
-      {assets.data && <Table<Asset> rowKey="asset_id" size="middle" pagination={false} scroll={{ x: 580 }}
+      {assets.data && <Table<Asset> rowKey="asset_id" size="small" pagination={false} scroll={{ x: 580 }}
         locale={{ emptyText: "没有符合条件的资产" }}
         dataSource={assets.data.assets.filter(asset => [asset.asset_id, asset.serial_number, asset.display_name, asset.equipment_model]
           .join(" ").toLowerCase().includes(search))}
         columns={[
           { title: "资产编号", render: (_, asset) => <Link to={"/assets/" + encodeURIComponent(asset.asset_id)}>{asset.asset_id}</Link> },
           { title: "设备名称", dataIndex: "display_name" },
-          { title: "序列号", dataIndex: "serial_number" },
-          { title: "配置", dataIndex: "base_configuration_id" },
+          { title: "序列号", dataIndex: "serial_number", className: "mono" },
+          { title: "配置", dataIndex: "base_configuration_id", className: "mono" },
         ]} />}
     </section>
     <Inventory />
@@ -103,8 +103,8 @@ export function AssetPage({ canObserve }: { canObserve: boolean }) {
         <div className="panel-head"><h2>设备档案</h2><Tag color="blue">演示资产</Tag></div>
         <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
           { key: "serial", label: "序列号", children: asset.serial_number },
-          { key: "configuration", label: "装机配置", children: asset.base_configuration_id },
-          { key: "version", label: "手册版次", children: asset.base_document_version },
+          { key: "configuration", label: "装机配置", children: <span className="mono">{asset.base_configuration_id}</span> },
+          { key: "version", label: "手册版次", children: <span className="mono">{asset.base_document_version}</span> },
           { key: "source", label: "装机记录", children: asset.installed_source?.doc_ref || "待核对" },
         ]} />
         <h3>改装记录</h3>
@@ -117,11 +117,11 @@ export function AssetPage({ canObserve }: { canObserve: boolean }) {
         <LoadState {...match} />
         {match.data && !selected && <Alert type="warning" title={match.data.message || "当前资料不足以确认适用备件"} />}
         {selected && <>
-          <p><strong>{selected.effective_part_number}</strong> · 选件 {selected.effective_option_code}</p>
+          <p><strong className="mono">{selected.effective_part_number}</strong> · 选件 {selected.effective_option_code}</p>
           <p>{selected.basis_summary}</p>
           <LoadState {...citation} />
           {row && citation.data && isCitable(citation.data) && citation.data.evidence_id === row.evidence_id
-            && citation.data.document_version_id === row.document_version_id && <Link to={drawingUrl(row, {
+            && citation.data.document_version_id === row.document_version_id && <Link className="mono" to={drawingUrl(row, {
             principal, version: asset.base_document_version, configuration: selected.configuration_id, asset_id: asset.asset_id,
           }, undefined, "bom")}>核对 BOM 第 {row.pdf_page} 页 · 位号 {row.bom_position}</Link>}
         </>}

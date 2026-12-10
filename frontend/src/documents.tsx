@@ -54,7 +54,7 @@ export function DocumentCenter() {
       <div><h2><UploadOutlined /> 导入 PDF</h2><p>每份最多 20 MiB、100 页。同一标题下用不同版次登记修订资料。</p></div>
       <form onSubmit={submit} className="document-form">
         <label>文档标题<Input value={title} onChange={event => setTitle(event.target.value)} maxLength={100} required /></label>
-        <label>版次<Input value={edition} onChange={event => setEdition(event.target.value)} maxLength={32} required /></label>
+        <label>版次<Input className="mono" value={edition} onChange={event => setEdition(event.target.value)} maxLength={32} required /></label>
         <label>PDF 文件<input type="file" accept="application/pdf,.pdf" required onChange={event => {
           const chosen = event.target.files?.[0];
           setFile(chosen);
@@ -68,11 +68,11 @@ export function DocumentCenter() {
       <div className="panel-head"><h2>我的导入</h2><Input aria-label="搜索导入文档" placeholder="搜索标题" prefix={<SearchOutlined />}
         value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} /></div>
       <LoadState {...docs} />
-      {docs.data && <><Table<ImportedVersion> rowKey="version_id" dataSource={docs.data.items} pagination={false} scroll={{ x: 630 }}
+      {docs.data && <><Table<ImportedVersion> size="small" rowKey="version_id" dataSource={docs.data.items} pagination={false} scroll={{ x: 630 }}
         locale={{ emptyText: "暂无导入资料" }} columns={[
           { title: "文档", render: (_, item) => <Link to={documentUrl(item)}><FilePdfOutlined /> {item.title}</Link> },
-          { title: "版次", dataIndex: "edition", width: 90 },
-          { title: "页数", dataIndex: "page_count", width: 75 },
+          { title: "版次", dataIndex: "edition", className: "mono", width: 90 },
+          { title: "页数", dataIndex: "page_count", className: "mono", width: 75 },
           { title: "解析状态", width: 124, render: (_, item) => <StateTag item={item} /> },
           { title: "更新", render: (_, item) => new Date(item.updated_at).toLocaleString() },
         ]} />
@@ -146,8 +146,8 @@ function ImportedDetail({ document, version, onBom = false }: { document: string
     {item && <>
       {location.state?.duplicate && <Alert type="info" title="相同文档已登记，打开原版本与解析任务。" showIcon />}
       <section className="surface docs-card version-summary">
-        <div><strong>{item.filename}</strong><p>{item.page_count} 页 · 第 {item.attempts} 次解析</p></div>
-        <Select aria-label="已导入版次" value={version} options={item.versions.map(entry => ({ value: entry.version_id, label: "版次 " + entry.edition }))}
+        <div><strong>{item.filename}</strong><p className="mono">{item.page_count} 页 · 第 {item.attempts} 次解析</p></div>
+        <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="已导入版次" value={version} options={item.versions.map(entry => ({ value: entry.version_id, label: "版次 " + entry.edition }))}
           onChange={value => {
             const next = item.versions.find(entry => entry.version_id === value);
             if (next) navigate(onBom ? bomUrl(next) : documentUrl(next));
@@ -166,24 +166,24 @@ function ImportedDetail({ document, version, onBom = false }: { document: string
             rowClassName={row => row.row_id === selected?.row_id ? "selected-row" : ""}
             locale={{ emptyText: active(item) ? "正在处理原文" : "暂无候选行" }}
             columns={[
-              { title: "位号", dataIndex: "position", width: 60 },
-              { title: "料号", dataIndex: "part_number", width: 116 },
+              { title: "位号", dataIndex: "position", className: "mono", width: 60 },
+              { title: "料号", dataIndex: "part_number", className: "mono", width: 116 },
               { title: "描述", dataIndex: "description" }, { title: "用量", width: 60,
                 render: (_, row) => row.quantity ?? "待核对" },
-              { title: "依据", width: 85, render: (_, row) => <Button type="link" size="small" onClick={() => {
+              { title: "依据", width: 85, render: (_, row) => <Button className="mono" type="link" size="small" onClick={() => {
                 setPage(row.pdf_page); setSelected(row);
               }}>第 {row.pdf_page} 页</Button> },
             ]} />
         </section>
         <section className="surface docs-card">
-          <div className="panel-head"><h2>PDF 原文</h2><span>{page} / {item.page_count}</span></div>
+          <div className="panel-head"><h2>PDF 原文</h2><span className="mono">{page} / {item.page_count}</span></div>
           <div className="pdf-controls">
             <Button disabled={page === 1} onClick={() => { setPage(page - 1); setSelected(undefined); }}>上一页</Button>
             <Button disabled={page === item.page_count} onClick={() => { setPage(page + 1); setSelected(undefined); }}>下一页</Button>
-            {selected && <span className="meta">{source?.rotation ? "旋转页仅定位到原页" : "位号 " + selected.position + " · 原文行框"}</span>}
+            {selected && <span className="meta mono">{source?.rotation ? "旋转页仅定位到原页" : "位号 " + selected.position + " · 原文行框"}</span>}
           </div>
           <PdfViewer key={version} url={"/api/" + path + "/pdf?" + new URLSearchParams({ principal })} number={page} source={source} row={selected} />
-          <details className="evidence-detail"><summary>版本指纹</summary><p>{item.sha256}</p></details>
+          <details className="evidence-detail"><summary>版本指纹</summary><p className="mono">{item.sha256}</p></details>
         </section>
       </div>
     </>}
@@ -213,19 +213,19 @@ function CatalogueBom() {
     ><Link to="/documents">查看导入候选</Link></Title>
     <section className="surface docs-card">
       <div className="bom-toolbar">
-        <Select aria-label="BOM 资料版次" value={version} options={[{ value: "issue-B" }, { value: "2003" }]} onChange={value => { setAssembly(""); setVersion(value); }} />
-        <Select aria-label="BOM 设备配置" value={includes ? configuration : undefined} placeholder="选择配置"
+        <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="BOM 资料版次" value={version} options={[{ value: "issue-B" }, { value: "2003" }]} onChange={value => { setAssembly(""); setVersion(value); }} />
+        <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="BOM 设备配置" value={includes ? configuration : undefined} placeholder="选择配置"
           options={options.data?.configurations.map(value => ({ value }))} onChange={value => { setAssembly(""); setConfiguration(value); }} />
-        <Select aria-label="BOM 装配" placeholder="选择装配" showSearch value={assembly || undefined}
+        <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="BOM 装配" placeholder="选择装配" showSearch value={assembly || undefined}
           options={catalogue.data?.assemblies.map(item => ({ value: item.assembly_number }))} onChange={setAssembly} />
         <Input aria-label="搜索物料" placeholder="搜索料号、位号或描述" value={filter} onChange={event => setFilter(event.target.value)} />
       </div>
       <LoadState {...options} /><LoadState {...catalogue} /><LoadState {...data} />
       {assembly ? <Table<Row> rowKey="occurrence_id" dataSource={rows} size="small" scroll={{ x: 530 }}
         pagination={{ pageSize: 20, hideOnSinglePage: true }} columns={[
-          { title: "位号", dataIndex: "bom_position", width: 85 }, { title: "料号", dataIndex: "part_number" },
+          { title: "位号", dataIndex: "bom_position", className: "mono", width: 85 }, { title: "料号", dataIndex: "part_number", className: "mono" },
           { title: "描述", dataIndex: "description" }, { title: "用量", dataIndex: "quantity", width: 80 },
-          { title: "证据", width: 110, render: (_, row) => <Link to={"/drawings/" + encodeURIComponent(assembly) + "?" +
+          { title: "证据", width: 110, render: (_, row) => <Link className="mono" to={"/drawings/" + encodeURIComponent(assembly) + "?" +
             new URLSearchParams({ version, configuration, occurrence: row.occurrence_id, sheet: "bom" })}>BOM {row.pdf_page} 页</Link> },
         ]} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先选择装配，再搜索清单中的物料" />}
     </section>

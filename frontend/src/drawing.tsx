@@ -111,7 +111,7 @@ function DraftAction({ row, citation, scope, enabled }: { row: Row; citation?: R
     {!enabled && <p className="meta">工程师身份方可确认申请。</p>}
     <Modal title="确认备件申请" open={open} onCancel={() => !saving && setOpen(false)} onOk={submit}
       okText="确认生成待审批需求" cancelText="取消" confirmLoading={saving} okButtonProps={{ disabled: !valid }}>
-      <p>{row.part_number} · 位号 {row.bom_position} · BOM 第 {row.pdf_page} 页</p>
+      <p className="mono">{row.part_number} · 位号 {row.bom_position} · BOM 第 {row.pdf_page} 页</p>
       <p>BOM 用量 {row.quantity ?? "未登记"}</p>
       <label htmlFor="draft-quantity">本次申请数量</label>
       <Input id="draft-quantity" inputMode="numeric" value={quantity} onChange={(event) => setQuantity(event.target.value)} />
@@ -223,13 +223,13 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
     ? [currentAssembly, ...assemblies.filter(item => item !== currentAssembly)] : assemblies;
   const layerText = layer?.path?.length ? (matched ? "候选引线" : "已复核引线") : layer?.box ? "仅位号高亮" : "仅页级定位";
   return <div className="page drawing-page">
-    <Title name="智能审图" description="按装配、资料版次和位号核对原厂图纸与 BOM。">
+    <Title name="智能审图">
       {sessionId && <Link to={"/assistant/" + encodeURIComponent(sessionId)}>← 返回助手</Link>}
     </Title>
     <div className="drawing-scope surface">
-      <label>资料版次 <Select aria-label="资料版次" value={version} options={editions}
+      <label>资料版次 <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="资料版次" value={version} options={editions}
         onChange={value => update({ version: value, occurrence: null, candidate: null })} /></label>
-      <label>设备配置 <Select aria-label="审图设备配置" value={configured ? configuration : undefined}
+      <label>设备配置 <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="审图设备配置" value={configured ? configuration : undefined}
         placeholder="选择当前版次的配置" options={(catalog.data?.configurations || []).map(value => ({ value }))}
         onChange={value => update({ configuration: value, occurrence: null, candidate: null })} /></label>
       {assembly && <span className="version-chip">装配 {assembly}</span>}
@@ -241,7 +241,7 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
           <BatchDrawingCheck key={[principal, version, configuration].join("/")} scope={scope}
             assemblies={visibleAssemblies.map(item => item.assembly_number)} openAssembly={chooseAssembly} />
         </div>
-        <Input prefix={<SearchOutlined />} aria-label="搜索装配" placeholder="搜索装配号" value={filter} onChange={event => setFilter(event.target.value)} />
+        <Input className="mono" prefix={<SearchOutlined />} aria-label="搜索装配" placeholder="搜索装配号" value={filter} onChange={event => setFilter(event.target.value)} />
         <LoadState {...hierarchy} />
         {inConfig && assembly && hierarchy.data && <AssemblyHierarchy key={[principal, version, configuration, assembly].join("/")}
           assembly={assembly} links={hierarchy.data.links} openAssembly={chooseAssembly}
@@ -262,16 +262,16 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
       </aside>
       <div className="review-center">
         <section className="surface sheet-panel">
-          <div className="panel-head"><h2>原厂资料</h2>{sheetReady && <Tag color="green">第 {sheet?.page} 页 · 版次已核验</Tag>}</div>
+          <div className="panel-head"><h2>原厂资料</h2>{sheetReady && <Tag color="green" className="mono">第 {sheet?.page} 页 · 版次已核验</Tag>}</div>
           {assembly && list.data && !inConfig && <Alert type="warning" title="此装配不在当前配置与版次中" />}
           {entry && bom.data && !row && <Alert type="warning" title="旧引用不在当前范围，请从装配和 BOM 重新选位。" />}
-          {!assembly && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="从左侧选择装配，或从助手打开证据" />}
+          {!assembly && <div className="canvas-empty"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择装配，或从助手打开证据" /></div>}
           <LoadState {...drawing} />
           {drawing.data && <>
             <div className="sheet-tabs">
-              <Button type={sheetMode === "drawing" && !candidatePage ? "primary" : "default"}
+              <Button className="mono" type={sheetMode === "drawing" && !candidatePage ? "primary" : "default"}
                 onClick={() => update({ sheet: "drawing", candidate: null })}>装配图 {drawing.data.drawing_pdf_page ?? "—"}</Button>
-              <Button type={sheetMode === "bom" ? "primary" : "default"}
+              <Button className="mono" type={sheetMode === "bom" ? "primary" : "default"}
                 onClick={() => update({ sheet: "bom", candidate: null })}>BOM {row?.pdf_page || drawing.data.bom_pdf_page || "—"}</Button>
               {sheetReady && onOriginalDrawing && row && <Button onClick={() => {
                 setSequence(sequence + 1); setPreview({ key: previewKey, sequence: sequence + 1 });
@@ -288,7 +288,7 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
             {sheetReady && <div className="sheet-note"><span>{onOriginalDrawing ? layerText : candidatePage ? "候选原页 · 仅供核对" : "原页证据"}
               {onOriginalDrawing && previewRun.loading && " · 正在核对引线"}
               {onOriginalDrawing && previewRun.error && " · 引线读取失败"}</span>
-              <span>PDF 第 {page} 页</span>
+              <span className="mono">PDF 第 {page} 页</span>
             </div>}
           </>}
         </section>
@@ -302,9 +302,9 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
           } : false}
             scroll={{ x: 430, y: 280 }} rowClassName={item => item.occurrence_id === entry ? "selected-row" : ""}
             columns={[
-              { title: "位号", dataIndex: "bom_position", width: 95,
+              { title: "位号", dataIndex: "bom_position", width: 95, className: "mono",
                 render: (_value, item) => <Button type="link" onClick={() => update({ occurrence: item.occurrence_id })}>{item.bom_position || "选中"}</Button> },
-              { title: "料号", dataIndex: "part_number", width: 138 },
+              { title: "料号", dataIndex: "part_number", width: 138, className: "mono" },
               { title: "描述", dataIndex: "description" },
               { title: "用量", dataIndex: "quantity", width: 68 },
             ]} />
@@ -315,11 +315,11 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
         {!row ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择一条 BOM 行查看证据" /> :
           <><div className="part-card"><span className="meta">当前定位料号</span><h3>{row.part_number}</h3><span>{row.bom_position} · {version}</span></div>
           <dl><dt>物料描述</dt><dd>{row.description || "未登记"}</dd><dt>BOM 用量</dt><dd>{row.quantity ?? "未登记"}</dd>
-            <dt>图纸证据</dt><dd>{drawing.data?.drawing_pdf_page ? "PDF " + drawing.data.drawing_pdf_page + " 页" : "待核验"}</dd>
-            <dt>BOM 证据</dt><dd>PDF {row.pdf_page} 页</dd><dt>装配配置</dt><dd>{configuration}</dd></dl>
+            <dt>图纸证据</dt><dd className="mono">{drawing.data?.drawing_pdf_page ? "PDF " + drawing.data.drawing_pdf_page + " 页" : "待核验"}</dd>
+            <dt>BOM 证据</dt><dd className="mono">PDF {row.pdf_page} 页</dd><dt>装配配置</dt><dd className="mono">{configuration}</dd></dl>
           <LoadState {...citation} />
           {citation.data && isCitable(citation.data) && <details className="evidence-detail"><summary>证据详情</summary>
-            <p>{citation.data.document_id}</p><p>{citation.data.evidence_id}</p></details>}
+            <p className="mono">{citation.data.document_id}</p><p className="mono">{citation.data.evidence_id}</p></details>}
           <DraftAction key={row.occurrence_id + configuration} row={row} scope={scope} citation={citation.data} enabled={canApprove} /></>}
       </aside>
     </div>

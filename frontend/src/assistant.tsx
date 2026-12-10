@@ -90,13 +90,13 @@ export function Assistant() {
       <aside className="chat-history">
         <Button icon={<PlusOutlined />} block onClick={() => changeSession()}>新建会话</Button>
         <h2>会话</h2>
-        <Conversations items={sessions.map(item => ({ key: item.id, label: item.title }))}
+        <Conversations items={sessions.map(item => ({ key: item.id, label: <span className="mono">{item.title}</span> }))}
           activeKey={sessionId} onActiveChange={changeSession} />
       </aside>
       <section className="chat-main">
         <div className="chat-scope">
-          <Select aria-label="手册版次" value={version} options={options} onChange={setVersion} />
-          <Select aria-label="设备配置" value={configuration} onChange={setConfiguration}
+          <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="手册版次" value={version} options={options} onChange={setVersion} />
+          <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="设备配置" value={configuration} onChange={setConfiguration}
             options={(catalog.data?.configurations || []).map(value => ({ value, label: "配置 " + value }))} />
           <Select aria-label="设备资产" value={asset} onChange={setAsset} options={[
             { value: "", label: "不限资产" }, ...(assets.data?.assets || []).map(item => ({ value: item.asset_id, label: item.asset_id })),
@@ -106,25 +106,25 @@ export function Assistant() {
         <div className="messages" aria-live="polite">
           {!active?.turns.length && <div className="chat-intro"><h2>今天要查哪件备件？</h2>
             <p>输入料号或维修描述。遇到多个位号时，助手会先请你选定位置。</p>
-            {starters.map(text => <Button key={text} onClick={() => ask(text)}>{text}</Button>)}
+            {starters.map(text => <Button className="mono" key={text} onClick={() => ask(text)}>{text}</Button>)}
           </div>}
           {active?.turns.map(turn => <div className="turn" key={turn.id}>
-            <Bubble placement="end" content={turn.text} />
+            <Bubble className="mono" placement="end" content={turn.text} />
             <div className="answer">
               <Bubble content={summary(turn)} />
               <div className="answer-body">
-                <span className="meta">{turn.scope.version} · {turn.scope.configuration}{turn.scope.asset_id && " · " + turn.scope.asset_id}</span>
+                <span className="meta mono">{turn.scope.version} · {turn.scope.configuration}{turn.scope.asset_id && " · " + turn.scope.asset_id}</span>
                 {!turn.answer && !turn.error && !turn.chosen && !busy && <Alert type="info" title="查询已中断，请重新发送。" />}
                 {turn.answer?.tool_calls?.length ? <details className="tools"><summary>工具调用状态</summary>
                   {turn.answer.tool_calls.map((tool, i) => <div key={i}>{tool.tool === "search_candidates" ? "检索备件候选" : tool.tool} · {tool.ok ? "完成" : "失败"}</div>)}
                 </details> : null}
-                {turn.answer?.position_options?.map(choice => <Button key={choice.assembly_number + choice.bom_position}
+                {turn.answer?.position_options?.map(choice => <Button className="mono" key={choice.assembly_number + choice.bom_position}
                   disabled={busy} onClick={() => select(turn, choice)}>{choice.bom_position} · 装配 {choice.assembly_number}</Button>)}
-                {turn.answer?.candidates?.map(row => <Button key={row.occurrence_id} disabled={busy}
+                {turn.answer?.candidates?.map(row => <Button className="mono" key={row.occurrence_id} disabled={busy}
                   onClick={() => select(turn, row, row)}>{row.part_number} · 位号 {row.bom_position}</Button>)}
                 {turn.chosen && <div className="citation">
-                  <FileTextOutlined /><div><strong>{turn.chosen.part_number} · {turn.chosen.bom_position}</strong>
-                    <div><Link to={drawingUrl(turn.chosen, turn.scope, active.id)}>打开装配图</Link><Link to={drawingUrl(turn.chosen, turn.scope, active.id, "bom")}>BOM 第 {turn.chosen.pdf_page} 页</Link></div>
+                  <FileTextOutlined /><div><strong className="mono">{turn.chosen.part_number} · {turn.chosen.bom_position}</strong>
+                    <div><Link to={drawingUrl(turn.chosen, turn.scope, active.id)}>打开装配图</Link><Link className="mono" to={drawingUrl(turn.chosen, turn.scope, active.id, "bom")}>BOM 第 {turn.chosen.pdf_page} 页</Link></div>
                   </div>
                 </div>}
               </div>

@@ -51,18 +51,19 @@ function ChatOutput({ result }: { result: ChatResult }) {
         <strong>repair_hint</strong> {result.repair_hint.suggestion}
         <details><summary>查看完整修复提示</summary><pre>{JSON.stringify(result.repair_hint, null, 2)}</pre></details>
       </div>}</>} />}
-    <div className="p4-sql">
+    <div className="p4-sql sql-comparison">
       <section aria-label="原始 SQL"><h3>原始 SQL</h3><pre>{result.original_sql ?? "服务端未提供"}</pre></section>
       <section aria-label="AST 改写 SQL"><h3>AST 改写 SQL</h3>
         <pre>{result.rewritten_sql?.split(/(\bWHERE\s+"site"\s+IN\s+\([^)]*\)|\bLIMIT\s+\d+)/gi).map((chunk, index) =>
-          index % 2 ? <mark key={index}>{chunk}</mark> : chunk) ?? "服务端未提供"}</pre>
-        {result.rewritten_sql && <small>高亮显示逐表站点限域与 LIMIT。</small>}
+          index % 2 ? <mark key={index} className={/^LIMIT/i.test(chunk) ? "sql-limit" : undefined}>{chunk}</mark> : chunk) ?? "服务端未提供"}</pre>
+        {result.rewritten_sql && <div className="sql-legend"><span>站点限域</span><span>LIMIT</span></div>}
       </section>
     </div>
-    <div className="p4-sql">
-      <section aria-label="执行计划"><h3>执行计划 <code>query_plan</code></h3>
+    <div className="query-diagnostics">
+      <section aria-label="执行计划"><h3>执行计划 <code>{result.dry_run ? "dry_plan" : "query_plan"}</code></h3>
         {result.query_plan.length ? <ul className="p4-plan">{result.query_plan.map(node =>
-          <li key={node.id}><code>{node.id} / {node.parent} · {node.detail}</code></li>)}</ul> : <p>服务端未返回计划。</p>}
+          <li key={node.id}><code className="plan-node-id" title="节点 ID / 父节点 ID">{node.id} / {node.parent}</code>
+            <code>{node.detail}</code></li>)}</ul> : <p>服务端未返回计划。</p>}
       </section>
       <section><h3>指标口径 <small>{result.semantics_version}</small></h3>
         {Object.keys(result.metric_definitions).length ? <dl className="p4-definitions">
@@ -96,9 +97,8 @@ function ChatPanel() {
     void request.submit({ question: text.trim(), dry_run: preview });
   }
 
-  return <section className="surface">
-    <h2>受控 ChatBI</h2>
-    <p className="p4-context">查询演示快照。限域由服务端启动角色决定。</p>
+  return <section className="surface chatbi-panel">
+    <div className="panel-head"><h2>受控 ChatBI</h2><span className="meta">站点范围由服务端角色决定</span></div>
     <div className="p4-actions" aria-label="问数示例">
       {chatExamples.map(example => <Button key={example.label} disabled={request.loading}
         onClick={() => query(example.question, Boolean(example.dryRun))}>{example.label}</Button>)}
@@ -128,8 +128,8 @@ function RagPanel() {
     setQuestion(text);
     void request.submit({ question: text.trim() });
   }
-  return <section className="surface">
-    <h2>选型追问</h2>
+  return <section className="surface selection-panel">
+    <div className="panel-head"><h2>选型追问</h2></div>
     <div className="p4-actions" aria-label="选型示例">
       {ragExamples.map(example => <Button key={example.label} disabled={request.loading}
         onClick={() => ask(example.question)}>{example.label}</Button>)}
@@ -151,9 +151,9 @@ function RagPanel() {
       {request.data.citations.length > 0 && <section aria-label="原文引用">
         <h3>原文引用</h3>
         <div className="p4-citations">{request.data.citations.map((citation, index) => <article key={index}>
-          <strong>{citation.doc_name}</strong>
-          <small>{citation.page != null ? `PDF 第 ${citation.page} 页`
-            : citation.row != null ? `${citation.sheet ?? ""} · 第 ${citation.row} 行` : "来源位置未返回"}</small>
+          <div className="citation-head"><strong>{citation.doc_name}</strong>
+            <small className="page-stamp">{citation.page != null ? `PDF 第 ${citation.page} 页`
+              : citation.row != null ? `${citation.sheet ?? ""} · 第 ${citation.row} 行` : "来源位置未返回"}</small></div>
           <blockquote><mark>{citation.exact_quote}</mark></blockquote>
         </article>)}</div>
       </section>}
@@ -162,9 +162,8 @@ function RagPanel() {
 }
 
 export function ControlledQuestions() {
-  return <div className="page p4-demo">
-    <Title name="受控问数与选型" description="查看问数的执行边界与指标口径，按原文证据核对设备选型。" />
-    <ChatPanel />
-    <RagPanel />
+  return <div className="page p4-demo questions-workbench">
+    <Title name="受控问数与选型" description="SQL 审计 / 选型证据" />
+    <div className="questions-layout"><ChatPanel /><RagPanel /></div>
   </div>;
 }

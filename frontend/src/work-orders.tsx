@@ -31,14 +31,14 @@ export function WorkOrders() {
           onChange={status => setSelection({ status, page: 1 })} />
       </div>
       <LoadState {...queue} />
-      {queue.data && <Table<QueueItem> rowKey="request_id" size="middle" dataSource={queue.data.items}
+      {queue.data && <Table<QueueItem> rowKey="request_id" size="small" dataSource={queue.data.items}
         locale={{ emptyText: "此状态下暂无备件申请" }} scroll={{ x: 690 }}
         pagination={{ current: queue.data.page, total: queue.data.total, pageSize: queue.data.page_size,
           showSizeChanger: false, onChange: page => setSelection(old => ({ ...old, page })) }}
         columns={[
           { title: "需求编号", render: (_, item) => <Link to={requestUrl(item.request_id)}>{item.request_id}</Link> },
           { title: "申请状态", dataIndex: "status", render: value => <Status value={value} /> },
-          { title: "料号", dataIndex: "part_number" },
+          { title: "料号", dataIndex: "part_number", className: "mono" },
           { title: "设备资产", dataIndex: "asset_id", render: value => value || "—" },
           { title: "本次申请", render: (_, item) => item.request_quantity == null ? "—" : [item.request_quantity, item.unit].filter(Boolean).join(" ") },
           { title: "更新时间", dataIndex: "updated_at", render: date => new Date(date).toLocaleString("zh-CN") },
@@ -51,13 +51,13 @@ function RequestLines({ detail, canObserve }: { detail: RequestDetail; canObserv
   return <section className="surface business-panel request-detail">
     <div className="panel-head"><h2>{detail.request.request_id}</h2><Status value={detail.request.status} /></div>
     {detail.lines.map(line => <div className="request-line" key={line.line_id}>
-      <strong>{line.part_number}</strong><span>位号 {line.bom_position}</span>
+      <strong className="mono">{line.part_number}</strong><span className="mono">位号 {line.bom_position}</span>
       <span>BOM 用量 {line.bom_quantity ?? "—"}</span><span>本次申请 {line.request_quantity} {line.unit}</span>
       {canObserve && line.pdf_page && line.assembly_number && line.occurrence_id ?
-        <Link to={"/drawings/" + encodeURIComponent(line.assembly_number) + "?" + new URLSearchParams({
+        <Link className="mono" to={"/drawings/" + encodeURIComponent(line.assembly_number) + "?" + new URLSearchParams({
           version: line.document_version_id, occurrence: line.occurrence_id, sheet: "bom",
           ...(line.asset_id ? { asset: line.asset_id } : {}),
-        })}>BOM 原页 {line.pdf_page}</Link> : line.pdf_page ? <span>BOM 原页 {line.pdf_page}</span> : null}
+        })}>BOM 原页 {line.pdf_page}</Link> : line.pdf_page ? <span className="mono">BOM 原页 {line.pdf_page}</span> : null}
     </div>)}
   </section>;
 }
@@ -133,7 +133,7 @@ export function WorkOrderPage() {
       <Descriptions column={{ xs: 1, sm: 2 }} items={[
         { key: "receipt", label: "回执编号", children: delivery.receipt_id },
         { key: "request", label: "来源申请", children: <Link to={requestUrl(result.data.request.request_id)}>{result.data.request.request_id}</Link> },
-        { key: "part", label: "料号", children: delivery.part_number },
+        { key: "part", label: "料号", children: <span className="mono">{delivery.part_number}</span> },
         { key: "quantity", label: "申请数量", children: [delivery.quantity, result.data.lines[0]?.unit].filter(Boolean).join(" ") },
         { key: "received", label: "回执时间", children: new Date(delivery.received_at).toLocaleString("zh-CN") },
       ]} />

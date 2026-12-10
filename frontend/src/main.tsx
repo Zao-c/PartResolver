@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider, Empty, Select } from "antd";
 import { XProvider } from "@ant-design/x";
-import { ApartmentOutlined, AppstoreOutlined, AuditOutlined, BarChartOutlined, FileSearchOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined, ToolOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { ApartmentOutlined, AppstoreOutlined, AuditOutlined, BarChartOutlined, CodeOutlined, ExportOutlined, FileSearchOutlined, FileExcelOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined, ToolOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router-dom";
 import { useResource, type Identity, type Overview } from "./api";
 import { LoadState, Principal, Title, usePrincipal } from "./shared";
@@ -32,13 +32,13 @@ function Workspace() {
   const principal = usePrincipal();
   const result = useResource<Overview>("product/overview", { version: "issue-B", principal });
   return <div className="page home">
-    <Title name="工程工作台" description="核对备件证据、浏览装配图并处理需求申请。" />
+    <Title name="工程工作台" />
     <section className="home-hero">
-      <div><h2>从维修需求找到备件依据</h2><p>按设备配置和资料版次查询料号，定位到装配图与 BOM 原页。</p>
+      <div><h2>从维修需求找到备件依据</h2><p>按设备配置和资料版次定位装配图与 BOM 原页。</p></div>
+      <div className="home-actions">
         <Link className="hero-action" to="/assistant"><MessageOutlined /> 打开 AI 助手</Link>
         <Link className="secondary-action" to="/drawings">进入智能审图 →</Link>
       </div>
-      <div className="hero-art" aria-hidden="true"><ApartmentOutlined /></div>
     </section>
     <LoadState {...result} />
     {result.data && <div className="home-grid">
@@ -62,29 +62,32 @@ function App() {
   const profile = useResource<{ current: Identity }>("identity", { principal });
   const permissions = profile.data?.current.permissions || [];
   return <Principal.Provider value={principal}><div className="product">
-    <aside className="sidebar">
-      <Link className="brand" to="/"><span className="brand-icon"><ApartmentOutlined /></span><span>PartResolver<small>工业备件与智能审图</small></span></Link>
-      <nav aria-label="产品导航">
-        <NavLink end to="/"><AppstoreOutlined />工程工作台</NavLink>
-        <NavLink to="/assistant"><MessageOutlined />AI 助手</NavLink>
-        <NavLink to="/drawings"><FileSearchOutlined />智能审图</NavLink>
-        <NavLink to="/documents"><FolderOpenOutlined />文档中心</NavLink>
-        <NavLink to="/bom"><TableOutlined />BOM 管理</NavLink>
-        <NavLink to="/assets"><ToolOutlined />设备与备件</NavLink>
-        <NavLink to="/work-orders"><UnorderedListOutlined />业务工单</NavLink>
-        <NavLink to="/analytics"><BarChartOutlined />企业问数</NavLink>
-        <NavLink to="/controlled-questions"><MessageOutlined />受控问数与选型</NavLink>
-        <NavLink to="/cross-document-audit"><TableOutlined />跨文档审表</NavLink>
-        <NavLink to="/audit"><AuditOutlined />审计中心</NavLink>
-      </nav>
-      <a className="legacy" href="/legacy/" target="_blank" rel="noreferrer">旧调试工作台 ↗</a>
-    </aside>
-    <div className="main-frame">
-      <header className="topbar"><span>备件工程</span><div><span className="demo-tag">本地演示</span>
+    <header className="topbar">
+      <div><Link className="brand" to="/"><span className="brand-icon"><ApartmentOutlined /></span>PartResolver</Link>
+        <span className="product-area">备件工程</span></div>
+      <div><span className="demo-tag">本地演示</span>
         <Select aria-label="演示身份" value={principal} options={roles} onChange={(value) => {
           sessionStorage.setItem("pr-role", value); setPrincipal(value);
         }} />
-      </div></header>
+      </div>
+    </header>
+    <aside className="sidebar">
+      <nav aria-label="产品导航">
+        <NavLink end to="/" title="工程工作台"><AppstoreOutlined aria-hidden="true" /><span className="nav-label">工程工作台</span></NavLink>
+        <NavLink to="/assistant" title="AI 助手"><MessageOutlined aria-hidden="true" /><span className="nav-label">AI 助手</span></NavLink>
+        <NavLink to="/drawings" title="智能审图"><FileSearchOutlined aria-hidden="true" /><span className="nav-label">智能审图</span></NavLink>
+        <NavLink to="/documents" title="文档中心"><FolderOpenOutlined aria-hidden="true" /><span className="nav-label">文档中心</span></NavLink>
+        <NavLink to="/bom" title="BOM 管理"><TableOutlined aria-hidden="true" /><span className="nav-label">BOM 管理</span></NavLink>
+        <NavLink to="/assets" title="设备与备件"><ToolOutlined aria-hidden="true" /><span className="nav-label">设备与备件</span></NavLink>
+        <NavLink to="/work-orders" title="业务工单"><UnorderedListOutlined aria-hidden="true" /><span className="nav-label">业务工单</span></NavLink>
+        <NavLink to="/analytics" title="企业问数"><BarChartOutlined aria-hidden="true" /><span className="nav-label">企业问数</span></NavLink>
+        <NavLink to="/controlled-questions" title="受控问数与选型"><CodeOutlined aria-hidden="true" /><span className="nav-label">受控问数与选型</span></NavLink>
+        <NavLink to="/cross-document-audit" title="跨文档审表"><FileExcelOutlined aria-hidden="true" /><span className="nav-label">跨文档审表</span></NavLink>
+        <NavLink to="/audit" title="审计中心"><AuditOutlined aria-hidden="true" /><span className="nav-label">审计中心</span></NavLink>
+      </nav>
+      <a className="legacy" href="/legacy/" target="_blank" rel="noreferrer" title="旧调试工作台"><ExportOutlined aria-hidden="true" /><span className="nav-label">旧调试工作台 ↗</span></a>
+    </aside>
+    <div className="main-frame">
       {profile.error && <LoadState {...profile} />}
       <main key={principal}><Suspense fallback={<LoadState loading />}><Routes>
         <Route path="/" element={<Workspace />} />
@@ -110,7 +113,11 @@ function App() {
   </div></Principal.Provider>;
 }
 createRoot(document.getElementById("root")!).render(
-  <ConfigProvider theme={{ token: { colorPrimary: "#2563eb", borderRadius: 8, fontFamily: "Inter, Segoe UI, Microsoft YaHei, sans-serif" } }}>
+  <ConfigProvider theme={{
+    token: { colorPrimary: "#0369a1", colorLink: "#075985", colorText: "#0f172a", colorBorder: "#cbd5e1",
+      borderRadius: 4, fontSize: 13, fontFamily: '"Segoe UI", "Microsoft YaHei", sans-serif' },
+    components: { Table: { headerBg: "#f1f5f9", headerColor: "#334155", cellPaddingBlockSM: 6, cellPaddingInlineSM: 9 } },
+  }}>
     <XProvider><BrowserRouter><App /></BrowserRouter></XProvider>
   </ConfigProvider>
 );
