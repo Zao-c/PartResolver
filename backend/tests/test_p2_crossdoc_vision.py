@@ -181,10 +181,50 @@ def test_drawing_disambiguation_preserves_a_coherent_grid(with_grid, expected):
         assert result["diagonal_segments"] == 16
 
 
+def test_oversized_page_samples_shapes_but_checks_even_unsampled_grid_rails():
+    import fitz
+    from dataclasses import replace
+
+    policy = vision.PagePolicy(max_drawings_inspect=20, oversized_sample_paths=8,
+                               oversized_item_budget=32)
+    with fitz.open() as document:
+        page = document.new_page(width=600, height=800)
+        page.insert_text((30, 40), "Machine overview")
+        for i in range(64):
+            x, y = 30 + 6 * i, 110 + 7 * i
+            page.draw_line((x, y), (x + 3, y + 2))
+
+        def inspect(settings):
+            return vision.inspect_page_mode(page, policy=settings)
+
+        result = inspect(policy)
+        assert result["page_kind"] == "engineering_drawing"
+        assert result["inspected_paths"] == result["inspected_items"] == 8
+        assert result == inspect(policy)
+        for index in range(6):
+            page.insert_text((20, 50 + 12 * index), f"{index:03d} - Assembly module")
+        page.insert_text((20, 130), "001 - Repeated description")
+        assert inspect(policy)["legend_labels"] == 6
+        assert inspect(replace(policy, oversized_sample_paths=0))["page_kind"] == "complex_table"
+        exhausted = inspect(replace(policy, oversized_item_budget=7))
+        assert exhausted["oversized_geometry_complete"] is False
+        assert exhausted["page_kind"] == "complex_table"
+
+        # All six rails are after the last sampled index.
+        for offset in (100, 160, 220):
+            page.draw_line((100, offset), (220, offset))
+            page.draw_line((offset, 100), (offset, 220))
+        grid = inspect(policy)
+        assert grid["inspected_paths"] == 14
+        assert grid["orthogonal_grid"]
+        assert grid["page_kind"] == "complex_table"
+
+
 def test_numbered_callouts_support_borderline_geometry_but_raster_takes_priority():
     page = _metrics(chars=80, hlines=24, vlines=24, orthogonal_grid=False,
                     nonorthogonal_ratio=0.20, short_labels=0, nonorthogonal_area_fraction=0.20)
     assert vision.classify_page(page, vision.PagePolicy())[0] == "complex_table"
+    assert vision.classify_page(dict(page, legend_labels=6), vision.PagePolicy())[0] == "engineering_drawing"
     page["short_labels"] = 6
     assert vision.classify_page(page, vision.PagePolicy())[0] == "engineering_drawing"
     logo = dict(page, nonorthogonal_ratio=0.80, nonorthogonal_area_fraction=0.01)

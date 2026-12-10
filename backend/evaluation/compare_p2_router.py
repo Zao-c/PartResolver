@@ -43,9 +43,11 @@ def manifest_routes(before, after):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf", type=Path)
+    parser.add_argument("--baseline", choices=("original", "first-calibration"), default="original")
     parser.add_argument("--json", type=Path, help="write the page-level measurements")
     args = parser.parse_args()
-    old_policy = vision_fallback.PagePolicy(drawing_disambiguation=False)
+    old_policy = vision_fallback.PagePolicy(
+        drawing_disambiguation=args.baseline == "first-calibration", oversized_sample_paths=0)
     new_policy = vision_fallback.PagePolicy()
     with fitz.open(args.pdf) as document:
         before, before_s = scan(document, old_policy)
@@ -82,7 +84,7 @@ def main():
                 digest.update(chunk)
         args.json.write_text(json.dumps({
             "pdf": args.pdf.name, "sha256": digest.hexdigest(), "pymupdf": fitz.VersionBind,
-            "seconds": {"before": before_s, "after": after_s},
+            "baseline": args.baseline, "seconds": {"before": before_s, "after": after_s},
             "before": before, "after": after, "manifest": samples,
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

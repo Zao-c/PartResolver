@@ -117,6 +117,10 @@ class PagePolicy:
     dense_table_max_chars: int = 600
     # Above this drawing count we stop enumerating segments (cost control).
     max_drawings_inspect: int = 20000
+    # Oversized pages: sample path order for shape evidence, but always include
+    # every path whose box could contain a long grid rail. Zero disables this pass.
+    oversized_sample_paths: int = 512
+    oversized_item_budget: int = 4096
     drawing_disambiguation: bool = True
     axis_tolerance_pt: float = 1.0
     drawing_axis_max_slope: float = 0.10
@@ -260,6 +264,41 @@ def _drawing_features(drawings, blocks, rect, policy):
     }
 
 
+def _oversized_drawing_features(drawings, blocks, rect, policy):
+    count = len(drawings)
+    sample_size = min(policy.oversized_sample_paths, policy.max_drawings_inspect, count)
+    if sample_size <= 0:
+        return {}
+    sample = {i * count // sample_size for i in range(sample_size)}
+    min_rail = min(rect.width, rect.height) * policy.grid_rule_min_page_fraction
+    selected = []
+    items = 0
+    for index, path in enumerate(drawings):
+        box = path["rect"]
+        if index not in sample and max(box.width, box.height) < min_rail:
+            continue
+        items += len(path["items"])
+        if len(selected) >= policy.max_drawings_inspect or items > policy.oversized_item_budget:
+            return {"oversized_geometry_complete": False}
+        selected.append(path)
+    # Overview drawings often put callout numbers in a single printed legend.
+    # Count distinct numbered descriptions, independently of isolated callouts.
+    legend_labels = set()
+    for block in blocks:
+        for line in block.get("lines", ()):
+            label = "".join(span["text"] for span in line["spans"]).strip()
+            match = re.fullmatch(r"(\d+)\s+[-–—]\s+[^\W\d_].*", label)
+            if match and len(match[1]) <= policy.drawing_label_max_chars:
+                legend_labels.add(match[1])
+    return {
+        **_drawing_features(selected, blocks, rect, policy),
+        "legend_labels": len(legend_labels),
+        "oversized_geometry_complete": True,
+        "inspected_paths": len(selected),
+        "inspected_items": items,
+    }
+
+
 def inspect_page_mode(target, page_number=None, policy=None):
     """Measure ONE page and decide vector_fast vs vision_fallback.
 
@@ -317,11 +356,13 @@ def inspect_page_mode(target, page_number=None, policy=None):
         "text_preview": raw_text.strip()[:160],
     }
     if (policy.drawing_disambiguation and _rule_dense_ruled_table(metrics, policy)
-            and drawing_count <= policy.max_drawings_inspect
             and metrics["image_ratio"] <= policy.drawing_max_image_ratio
             and not _rule_heavy_raster(metrics, policy)
             and not _rule_flattened_lettering(metrics, policy)):
-        metrics.update(_drawing_features(drawings, blocks, rect, policy))
+        if drawing_count <= policy.max_drawings_inspect:
+            metrics.update(_drawing_features(drawings, blocks, rect, policy))
+        else:
+            metrics.update(_oversized_drawing_features(drawings, blocks, rect, policy))
     kind, route, reason = classify_page(metrics, policy)
     metrics.update(page_kind=kind, route_mode=route, route_reason=reason)
     return metrics
@@ -390,7 +431,7 @@ def _rule_engineering_drawing(m, p):
             or m["image_ratio"] > p.drawing_max_image_ratio):
         return False
     threshold = (p.drawing_labeled_min_nonorthogonal_ratio
-                 if m["short_labels"] >= p.drawing_min_short_labels
+                 if max(m["short_labels"], m.get("legend_labels", 0)) >= p.drawing_min_short_labels
                  else p.drawing_min_nonorthogonal_ratio)
     return (_rule_dense_ruled_table(m, p) and m["nonorthogonal_ratio"] >= threshold
             and m["nonorthogonal_area_fraction"] >= p.drawing_min_nonorthogonal_area_fraction)
@@ -408,7 +449,7 @@ ROUTING_RULES = (
      "image_dominant: raster covers %(image_ratio_pct).0f%% of the page"),
     ("engineering_drawing", _rule_engineering_drawing, "vector_fast",
      "engineering_drawing: nonorthogonal ratio %(nonorthogonal_ratio).3f, "
-     "%(short_labels)d short labels, no coherent grid"),
+     "nonorthogonal area fraction %(nonorthogonal_area_fraction).3f, no coherent grid"),
     ("complex_table", _rule_dense_ruled_table, "vision_fallback",
      "dense_ruled_table: %(hlines)d h / %(vlines)d v rules for %(chars)d chars"),
     ("sparse_text", _rule_sparse_text, "vision_fallback",
