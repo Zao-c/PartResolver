@@ -23,6 +23,8 @@ from workbench.server import build_server
 @contextmanager
 def workbench(store_path, role="technician"):
     with build_server(store_path, port=0, chatbi_role=role) as server:
+        # Wait for request handlers to flush telemetry before reading the ledger.
+        server.daemon_threads = False
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
         try:

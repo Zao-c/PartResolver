@@ -6,6 +6,7 @@ from urllib.request import ProxyHandler, build_opener
 import pytest
 
 from evaluation.stage4_business import live_workbench
+from evaluation.run_p35_muddlebench_eval import synthetic_bom
 from runtime import model_routing, observability, routing
 
 
@@ -94,7 +95,7 @@ def test_http_keeps_multiple_positions_and_permissions_guarded(tmp_path, monkeyp
 
     monkeypatch.setattr(model_routing, "_call", model)
     opener = build_opener(ProxyHandler({}))
-    with live_workbench(tmp_path / "store.sqlite") as base:
+    with synthetic_bom(tmp_path), live_workbench(tmp_path / "store.sqlite") as base:
         with pytest.raises(HTTPError) as forbidden:
             opener.open(base + "/api/work-order-impact?part_number=495765-0000")
         assert forbidden.value.code == 403
