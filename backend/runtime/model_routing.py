@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from partresolver.query_guard import repair_model_json
+
 from . import observability, routing
 
 MODELS = {routing.LIGHT: "deepseek-flash", routing.FLAGSHIP: "deepseek-v4-pro"}
@@ -83,7 +85,7 @@ def _call(model, description, allowed):
             return None
         usage = _usage(model, payload.get("usage"))
         choice = payload["choices"][0]
-        plan = json.loads(choice["message"]["content"])
+        plan, _ = repair_model_json(choice["message"]["content"])
         if (choice["finish_reason"] == "stop" and isinstance(plan, dict)
                 and plan.keys() == {"action"} and isinstance(plan["action"], str)
                 and plan["action"] in allowed):

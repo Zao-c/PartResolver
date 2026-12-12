@@ -22,6 +22,7 @@ import sys
 import time
 
 from . import bom, config, evidence, relations
+from .query_guard import normalize_ood_query
 
 _W6_READY = False
 
@@ -101,6 +102,10 @@ BOM_CUES = ("bom", "清单", "明细", "零件", "全部", "整套", "结构")
 POSITION_CLAIM = re.compile(
     r"(?:pos\.?|position|位号)\s*[:：]?\s*([A-Za-z]?\d+(?:\.\d+)?)",
     re.IGNORECASE,
+)
+_BOM_OR_PART = re.compile(
+    r"(?:\bbom\b|清单|明细|整套|全部零件)[^。？！;；\n]{0,12}(?:还是|或者|或是|或)"
+    r"[^。？！;；\n]{0,12}(?:料号|单个|单件|备件|子件)", re.I,
 )
 
 
@@ -458,7 +463,8 @@ def _separate(scores):
     return {"top": round(top, 6), "ties": ties, "separated": ties == 1}
 
 
-def search(text, document_version=None, configuration=None, limit=5, mode="w6", inherited=False):
+def search(text, document_version=None, configuration=None, limit=5, mode="w6", inherited=False,
+           *, normalize_query=True):
     """One query, one trace, one verdict. Constraints are settled first.
 
     `inherited=True` means the text was carried over from the case's previous
@@ -468,10 +474,15 @@ def search(text, document_version=None, configuration=None, limit=5, mode="w6", 
     the final position, because the old text kept re-declaring the other one.
     """
     started = time.perf_counter()
+    original_text = text
+    steps = []
+    if normalize_query and text:
+        text, applied_rules = normalize_ood_query(text)
+        if applied_rules:
+            steps.append(trace_step("normalize_ood_query", applied_rules=applied_rules))
     con = resolve_constraints(text, document_version, configuration)
     version = con["version"]
     cls = con["classification"]
-    steps = []
 
     terms, mappings = _zh_terms(text)
     steps.append(trace_step(
@@ -496,7 +507,7 @@ def search(text, document_version=None, configuration=None, limit=5, mode="w6", 
     ))
 
     base = {
-        "query": text,
+        "query": original_text,
         "document_version_id": version,
         "terms": terms,
         "identifiers": cls,
@@ -552,7 +563,7 @@ def search(text, document_version=None, configuration=None, limit=5, mode="w6", 
     assemblies = cls["assembly_tokens"]
     wants_bom = "bom_list" in cls["intent"]
 
-    if ambiguous and not wants_bom:
+    if ambiguous and (not wants_bom or _BOM_OR_PART.search(text)):
         token = ambiguous[0]
         info = next(t for t in cls["tokens"] if t["token"] == token)
         return stop("ambiguous_identifier", "token_names_both_assembly_and_part",

@@ -180,24 +180,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoints", type=Path, required=True)
     parser.add_argument("--holdout", type=Path, default=ROOT / "data/distill/p4_eval_50.jsonl")
+    parser.add_argument("--only", choices=LABELS, help="Evaluate a single endpoint label (useful on single-GPU T4)")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--json", type=Path, dest="json_output")
     parser.add_argument("--timeout", type=float, default=60)
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     config = json.loads(args.endpoints.read_text(encoding="utf-8"))
     rows = [json.loads(line) for line in args.holdout.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if len(rows) != 50:
-        parser.error("Expected exactly 50 held-out trajectories")
-    for label in LABELS:
+    if not rows:
+        parser.error("Expected at least 1 held-out trajectory")
+    active_labels = (args.only,) if args.only else LABELS
+    for label in active_labels:
         endpoint = config[label]
         if endpoint.get("api_key_env") and not os.environ.get(endpoint["api_key_env"]):
             parser.error(f"{label}: missing environment variable {endpoint['api_key_env']}")
-    reports = [evaluate(rows, config[label], args.timeout) for label in LABELS]
-    lines = ["| 指标 | 基座小模型 | LoRA 小模型 | 云端模型 |", "| --- | --- | --- | --- |"]
-    lines.extend("| " + " | ".join([metric] + [report[metric] for report in reports]) + " |"
-                 for metric in reports[0])
+    reports = {label: evaluate(rows, config[label], args.timeout) for label in active_labels}
+    header_map = {"base": "基座小模型", "lora": "LoRA 小模型", "cloud": "云端模型"}
+    lines = [
+        "| 指标 | " + " | ".join(header_map[label] for label in active_labels) + " |",
+        "| --- | " + " | ".join("---" for _ in active_labels) + " |",
+    ]
+    first_report = reports[active_labels[0]]
+    lines.extend("| " + " | ".join([metric] + [reports[label][metric] for label in active_labels]) + " |"
+                 for metric in first_report)
     markdown = "\n".join(lines) + "\n"
+    if args.json_output:
+        args.json_output.write_text(json.dumps(reports, ensure_ascii=False, indent=2), encoding="utf-8")
     if args.output:
         args.output.write_text(markdown, encoding="utf-8")
     else:

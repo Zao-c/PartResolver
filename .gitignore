@@ -59,3 +59,13 @@ experiments/w6_finalization/w6jsonrpc/**/*.pyc
 /frontend/dist/
 /frontend/test-results/
 /frontend/playwright-report/
+
+# GitHub publish safety guards (proprietary manuals, secrets, local scratch)
+/Tetra Pak Project/
+/.tmp_*.py
+*.pem
+/pytest-of-*/
+/.archify/
+/.playwright-cli/
+/.vscode/
+/.claude/

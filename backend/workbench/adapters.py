@@ -40,6 +40,7 @@ from partresolver import leader_preview as leader_preview_mod  # noqa: E402
 from partresolver import dispatch as dispatch_mod  # noqa: E402
 from partresolver import request as request_mod  # noqa: E402
 from partresolver import engineering_change, relations, work_order_impact  # noqa: E402
+from partresolver.query_guard import normalize_ood_query  # noqa: E402
 from runtime import graph as rgraph  # noqa: E402
 from runtime import model_routing, routing  # noqa: E402
 from runtime.observability import timed  # noqa: E402
@@ -225,8 +226,13 @@ def search_candidates(text, configuration=None, version=None, principal_id="tech
                       asset_id=None, store_path=None):
     """Read-only candidate lookup. Uses the SAME retrieval tool the graph uses."""
     require_permission(principal_id, "case:observe")
+    text, applied_rules = normalize_ood_query(text)
     intent = model_routing.lookup_intent(text, contextual=bool(asset_id))
     result = _search_candidates(text, configuration, version, asset_id, store_path)
+    if applied_rules:
+        result.setdefault("trace", []).insert(
+            0, retrieve.trace_step("normalize_ood_query", applied_rules=applied_rules)
+        )
     if intent is not None:
         result["query_intent"] = intent
     return result

@@ -149,7 +149,7 @@ def restore(row):
     }]}
 
 
-DATASET_INFO = {
+_BASE_DATASET_INFO = {
     "p4_train_multiturn": {
         "file_name": "p4_train_multiturn.jsonl",
         "formatting": "sharegpt",
@@ -159,6 +159,19 @@ DATASET_INFO = {
                  "function_tag": "function_call", "observation_tag": "tool"},
     },
 }
+
+
+def dataset_info(directory):
+    """Register the base export and any C1 splits present in this directory."""
+    info = dict(_BASE_DATASET_INFO)
+    for split in ("p4_train_2000", "p4_eval_200"):
+        filename = f"{split}.jsonl"
+        if (directory / filename).is_file():
+            info[split] = dict(info["p4_train_multiturn"], file_name=filename)
+    return info
+
+
+DATASET_INFO = dataset_info(DATA_DIR)
 
 
 def main():
@@ -174,7 +187,7 @@ def main():
     args.out_dir.mkdir(parents=True, exist_ok=True)
     for name, rows in outputs.items():
         (args.out_dir / name).write_text("".join(encode(row) + "\n" for row in rows), encoding="utf-8")
-    (args.out_dir / "dataset_info.json").write_text(encode(DATASET_INFO) + "\n", encoding="utf-8")
+    (args.out_dir / "dataset_info.json").write_text(encode(dataset_info(args.out_dir)) + "\n", encoding="utf-8")
     print(f"Train: {len(train)} | Holdout: {len(holdout)}")
     print("Holdout categories:", dict(sorted(Counter(row["category"] for row in holdout).items())))
 

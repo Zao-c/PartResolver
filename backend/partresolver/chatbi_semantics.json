@@ -49,12 +49,13 @@
   },
   "metrics": {
     "installed_total": {"names": ["装机总量", "装机用量合计", "总用量"], "source": "bom_occurrence", "expression": "SUM(installed_quantity)", "definition": "在请求筛选范围内逐 BOM 位号累加装机用量。跨版次查询会分别计入各版次。"},
-    "bom_count": {"names": ["BOM行数", "BOM记录数", "位号数"], "source": "bom_occurrence", "expression": "COUNT(position)", "definition": "范围内 BOM 位号记录数。"},
+    "bom_count": {"names": ["BOM行数", "BOM记录数", "位号数", "位号数量"], "source": "bom_occurrence", "expression": "COUNT(position)", "definition": "范围内 BOM 位号记录数。"},
     "part_count": {"names": ["料号种数", "零件种数"], "source": "bom_occurrence", "expression": "COUNT(DISTINCT part_number)", "definition": "范围内去重后的零件料号数。"},
     "on_hand_total": {"names": ["在库总量", "库存总量", "现有库存合计"], "source": "inventory_snapshot", "expression": "SUM(on_hand)", "definition": "各库存记录的在库量合计，包含预留。"},
     "available_total": {"names": ["可用库存合计", "可用库存总量", "可用总量"], "source": "inventory_snapshot", "expression": "SUM(on_hand - reserved)", "definition": "各库存记录的在库量减预留量后再合计。"},
     "stock_risk_count": {"names": ["缺货料号数", "库存风险数"], "source": "inventory_snapshot", "expression": "COUNT(part_number)", "predicate": "on_hand - reserved <= 0", "definition": "统计快照中可用量小于等于零的库存记录，粒度为站点与料号。"},
     "order_count": {"names": ["工单数", "工单影响数"], "source": "work_orders", "expression": "COUNT(order_id)", "definition": "范围内快照记录的工单数量。"},
+    "replacement_events": {"names": ["更换频次"], "source": "work_orders", "expression": "COUNT(order_id)", "predicate": "status = 'closed' AND replacement_quantity > 0", "definition": "按快照工单统计已完工且实际发生更换的次数，每张工单计一次。"},
     "replacement_total": {"names": ["更换件数", "更换量", "高频更换备件"], "source": "work_orders", "expression": "SUM(replacement_quantity)", "predicate": "status = 'closed'", "group_by_alias": {"高频更换备件": ["part_number"]}, "definition": "累加已完工工单的更换件数。"}
   },
   "joins": {

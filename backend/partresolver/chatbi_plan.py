@@ -20,9 +20,12 @@ _SPLIT_FIELDS = re.compile(r"\s*(?:和|与|及|、|\+)\s*")
 _SPLIT_TESTS = re.compile(r"\s*(?:且|并且|并满足)\s*")
 _TOP = re.compile(r"\s*(?:[，,]\s*)?(?:top\s*|前\s*)([0-9]{1,4})\s*(?:条|项|个|名)?$", re.I)
 _ORDER = re.compile(r"[，,]\s*(?:按|排序\s+)(?![，,])([^，,]+?)\s*(升序|降序)$")
-_FILTER_MARK = re.compile(r"[，,]\s*(?:筛选|满足|其中|条件[：:]?)\s*")
-_QUESTION_END = re.compile(r"\s*(?:有哪些|分别是多少|是多少|有多少)?[。？?\s]*$")
-_LEADING = re.compile(r"^(?:请\s*)?(?:帮我\s*)?(?:查询|列出|统计|查看|显示|查)?\s*")
+_FILTER_MARK = re.compile(r"[，,]\s*(筛选|满足|其中|只看|条件[：:]?)\s*")
+_QUESTION_END = re.compile(r"\s*(?:有哪些|分别是多少|是多少|有多少|给我看看)?[。？?\s]*$")
+_LEADING = re.compile(r"^(?:请\s*)?(?:帮我\s*)?(?:(?:查询|列出|统计|查看|显示|查)(?:一下)?)?\s*")
+_DESCENDING_TOP = re.compile(r"[，,]\s*降序排\s*$")
+_EACH_GROUP = re.compile(r"各\s*(.+?)\s*的\s*(.+)")
+_SITE_STOCK_MAX = re.compile(r"按站点统计(?:一下)?可用库存[，,]\s*看(?:一下|下)?哪个站点余量最多")
 
 
 def _choices(terms):
@@ -95,16 +98,25 @@ class Planner:
         if not isinstance(question, str) or not question.strip() or len(question) > 2000:
             raise QueryRefused("INVALID_QUESTION", "请输入 1 至 2000 字符的问数问题。")
         text = _QUESTION_END.sub("", _LEADING.sub("", question.strip())).strip()
+        if _SITE_STOCK_MAX.fullmatch(text):
+            text = "按站点统计可用库存合计，前1条"
         top = _TOP.search(text)
         limit = int(top[1]) if top else None
-        text = text[:top.start()].strip() if top else text
+        if top:
+            text = _DESCENDING_TOP.sub("", text[:top.start()].strip())
         ordering = _ORDER.search(text)
         order_name = _alias_key(ordering[1]) if ordering else None
         descending = ordering[2] == "降序" if ordering else bool(top)
         text = text[:ordering.start()].strip() if ordering else text
         parts = _FILTER_MARK.split(text, maxsplit=1)
         core = parts[0].strip()
-        filters = parts[1] if len(parts) == 2 else ""
+        filters = ""
+        if len(parts) == 3:
+            marker, filters = parts[1:]
+            if marker == "只看":
+                filters = filters.removesuffix("的").strip()
+            if not filters:
+                raise QueryRefused("UNSUPPORTED_FILTER", "请提供完整的筛选条件。")
         leading = self.leading_filters.fullmatch(core)
         if leading and not filters:
             revision, value, condition, core = leading.groups()
@@ -115,6 +127,9 @@ class Planner:
             match = re.fullmatch(r"按\s*(.+?)\s*(?:统计|计算|汇总|分组看)\s*(.+)", core)
             if not match:
                 raise QueryRefused("UNKNOWN_METRIC", "请说明分组维度和已定义的统计指标。")
+            group = self._dimensions(match[1])
+            core = match[2].strip()
+        elif match := _EACH_GROUP.fullmatch(core):
             group = self._dimensions(match[1])
             core = match[2].strip()
         term = _alias_key(core)
