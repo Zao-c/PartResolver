@@ -1,0 +1,76 @@
+name: PartResolver CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-and-evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # One install command instead of four hand-assembled ones: the package
+      # metadata is now the single place that declares what the code needs.
+      # "eval" pulls in LangGraph, which the P3/P3.5/P4 harnesses import.
+      - name: Install the package (editable) with dev and eval extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,eval]"
+
+      # Undefined names and unused imports are the class of defect that unit
+      # tests only catch if they happen to execute the line.
+      - name: Lint backend with ruff
+        run: python -m ruff check backend/
+
+      # The public tier is every backend test that does not read the licensed
+      # Tetra Pak W3 corpus. That corpus is never committed, so this is the only
+      # selection that can be green on a clean clone; it used to cover just three
+      # files (37 of 128 tests), which let 26 corpus-dependent tests rot unnoticed.
+      - name: Run all public backend tests
+        run: python -m pytest backend/tests -m "not authorized_data" -q
+
+      # Kept as an explicit subset so a regression in these three files is still
+      # reported under its original name.
+      - name: Run P3 ChatBI & GroundedRAG & P3.5 MuddleBench unit tests
+        run: |
+          python -m pytest backend/tests/test_routing_observability.py backend/tests/test_p3_chatbi_groundedrag.py backend/tests/test_p35_muddlebench_wrenai.py -q
+
+      - name: Run P3 ChatBI 20-case safety & analytics evaluation
+        run: python -X utf8 backend/evaluation/run_p3_chatbi_eval.py
+
+      - name: Run P3 GroundedRAG equipment selection evaluation
+        run: python -X utf8 backend/evaluation/run_p3_groundedrag_eval.py
+
+      - name: Run P3.5 MuddleBench paired clarification evaluation
+        run: python -X utf8 backend/evaluation/run_p35_muddlebench_eval.py
+
+      # Note: run_p4_ood_e2e.py queries the licensed W3 corpus (w3_versions.sqlite)
+      # via retrieve.search(), so it belongs to the authorized-data tier and is
+      # executed locally when the private corpus is mounted.
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend
+
+      # `build` is `tsc --noEmit && vite build`, so this also type-checks.
+      - name: Build frontend
+        run: npm --prefix frontend run build

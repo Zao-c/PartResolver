@@ -1,0 +1,158 @@
+{
+  "variant": "blind",
+  "seed": 20261212,
+  "construction_note": "构造期未读取任何检测器阈值；仅校验 GT 成立（伪造料号确实不在库中）",
+  "timing": {
+    "elapsed_ms_report": 17606.8,
+    "wall_ms": 17607.4,
+    "sec_per_1000_rows": 17.607
+  },
+  "counts": {
+    "gt": 180,
+    "pred": 180,
+    "exact_hit": 180,
+    "family_hit": 180,
+    "misclassified": 0,
+    "miss": 0,
+    "false_positive": 0,
+    "by_code": {
+      "PART_NOT_FOUND": 40,
+      "PART_TYPO": 80,
+      "ISSUE_OUTDATED": 30,
+      "QTY_EXCEEDS_BOM": 0,
+      "SPEC_MISMATCH": 30
+    },
+    "by_trace_status": {
+      "complete": 117,
+      "partial": 1,
+      "no_counterpart": 62
+    }
+  },
+  "metrics_detection": {
+    "tp": 180,
+    "fp": 0,
+    "fn": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+  },
+  "metrics_type_exact": {
+    "tp": 180,
+    "fp": 0,
+    "fn": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+  },
+  "per_bucket": {
+    "typo_transpose": {
+      "gt": 40,
+      "expected_code": "PART_TYPO",
+      "exact_hit": 40,
+      "family_hit": 40,
+      "misclassified": 0,
+      "miss": 0,
+      "detection_rate": 1.0,
+      "type_accuracy": 1.0,
+      "reported_as": {
+        "PART_TYPO": 40
+      }
+    },
+    "typo_substitute": {
+      "gt": 40,
+      "expected_code": "PART_TYPO",
+      "exact_hit": 40,
+      "family_hit": 40,
+      "misclassified": 0,
+      "miss": 0,
+      "detection_rate": 1.0,
+      "type_accuracy": 1.0,
+      "reported_as": {
+        "PART_TYPO": 40
+      }
+    },
+    "not_found_fabricated": {
+      "gt": 40,
+      "expected_code": "PART_NOT_FOUND",
+      "exact_hit": 40,
+      "family_hit": 40,
+      "misclassified": 0,
+      "miss": 0,
+      "detection_rate": 1.0,
+      "type_accuracy": 1.0,
+      "reported_as": {
+        "PART_NOT_FOUND": 40
+      }
+    },
+    "spec_wrong_description": {
+      "gt": 30,
+      "expected_code": "SPEC_MISMATCH",
+      "exact_hit": 30,
+      "family_hit": 30,
+      "misclassified": 0,
+      "miss": 0,
+      "detection_rate": 1.0,
+      "type_accuracy": 1.0,
+      "reported_as": {
+        "SPEC_MISMATCH": 30
+      }
+    },
+    "issue_archived_real": {
+      "gt": 15,
+      "expected_code": "ISSUE_OUTDATED",
+      "exact_hit": 15,
+      "family_hit": 15,
+      "misclassified": 0,
+      "miss": 0,
+      "detection_rate": 1.0,
+      "type_accuracy": 1.0,
+      "reported_as": {
+        "ISSUE_OUTDATED": 15
+      }
+    },
+    "issue_unknown_text": {
+      "gt": 15,
+      "expected_code": "ISSUE_OUTDATED",
+      "exact_hit": 15,
+      "family_hit": 15,
+      "misclassified": 0,
+      "miss": 0,
+      "detection_rate": 1.0,
+      "type_accuracy": 1.0,
+      "reported_as": {
+        "ISSUE_OUTDATED": 15
+      }
+    }
+  },
+  "page_verification": {
+    "cited_page_count": 118,
+    "fabricated_page_count": 0,
+    "fabricated_pages": [],
+    "no_page_citable_issues": 62
+  },
+  "miss_samples": [],
+  "misclassified_samples": [],
+  "fp_samples": [],
+  "diagnostics": {
+    "rows_without_part_number": 0,
+    "rows_skipped_no_digit": 0,
+    "sheets_without_header": [],
+    "unresolved_issue_values": [
+      "Rev.8-SCAN",
+      "Rev.3-SCAN",
+      "Rev.7-COPY",
+      "Rev.4-SCAN",
+      "Rev.5-DRAFT",
+      "Rev.9-COPY",
+      "Rev.1-COPY",
+      "Rev.6-COPY",
+      "Rev.6-SCAN",
+      "Rev.7-DRAFT",
+      "Rev.9-SCAN"
+    ],
+    "qty_not_numeric": [],
+    "current_version": "DV:34102060932f22cc3714",
+    "current_issue": "issue-B",
+    "version_count": 2
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "partresolver": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "-I",
+        "-B",
+        "-X",
+        "utf8",
+        "backend/mcp_spare_parts/server.py",
+        "--store",
+        ".artifacts/pr-mcp-spare-parts/store.sqlite"
+      ]
+    }
+  }
+}

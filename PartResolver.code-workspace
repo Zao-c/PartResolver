@@ -1,0 +1,25 @@
+{
+  "folders": [
+    { "name": "PartResolver", "path": "." }
+  ],
+  "settings": {
+    "files.exclude": {
+      "experiments": true,
+      "archive/local-experiments": true,
+      ".artifacts": true,
+      "frontend/node_modules": true,
+      "frontend/dist": true,
+      "**/__pycache__": true,
+      "**/.pytest_cache": true,
+      "**/*.pyc": true
+    },
+    "search.exclude": {
+      "experiments": true,
+      "archive/local-experiments": true,
+      ".artifacts": true
+    },
+    "workbench.editorAssociations": {
+      "*.md": "default"
+    }
+  }
+}

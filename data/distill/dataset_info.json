@@ -1,0 +1,1 @@
+{"p4_train_multiturn":{"file_name":"p4_train_multiturn.jsonl","formatting":"sharegpt","columns":{"messages":"messages"},"tags":{"role_tag":"role","content_tag":"content","user_tag":"user","assistant_tag":"assistant","system_tag":"system","function_tag":"function_call","observation_tag":"tool"}}}

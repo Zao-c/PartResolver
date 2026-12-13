@@ -1,0 +1,519 @@
+# -*- coding: utf-8 -*-
+"""PR-SEC-01: the outbound gate fails closed, and it is measured in bytes.
+
+What this file pins
+-------------------
+Three separate claims, because they fail in three different ways:
+
+1. the ADMISSION DECISION is deny-by-default per channel -- a document channel
+   asked without a source status refuses, and internal text routing keeps the
+   historical "approved" so existing text callers are unchanged;
+2. the TRANSPORT really stays silent -- a refusal must mean zero remote client
+   calls and zero bytes on the wire, not merely an unhappy return value. A gate
+   that "decides" but still posts the page would pass a decision-only test;
+3. the GATE ITSELF cannot be disabled by removing it -- when the runtime module
+   cannot be imported, the vision gate refuses instead of allowing.
+
+The boundary case is deliberate and named: ``OpenRouterVLMEngine.analyze``
+called directly with no source status keeps its legacy behaviour, because two
+existing transport tests pin it. Every production entry point
+(``analyze_page`` / ``analyze_document``) is fail-closed, and the tests at the
+bottom exist so a future reader cannot mistake the engine default for the
+production default.
+"""
+import io
+import json
+import sys
+
+import pytest
+
+from partresolver import vision_fallback
+from runtime import model_routing
+
+
+# ---------------------------------------------------------------------------
+# Transport spies: count calls AND bytes, so "zero bytes" is a measurement.
+# ---------------------------------------------------------------------------
+class _Response(object):
+    status_code = 200
+    headers = {}
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def json(self):
+        return self.payload
+
+    @property
+    def text(self):
+        return json.dumps(self.payload)
+
+
+class _Client(object):
+    def __init__(self, payload, spy):
+        self.payload = payload
+        self.spy = spy
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        return False
+
+    def post(self, url, headers=None, json=None):
+        body = json if json is not None else {}
+        # A data URL embeds the encoded page image; its length is the bytes that
+        # would have left this host. Counting it is the point of the measurement.
+        raw = globals()["json"].dumps(body).encode("utf-8")
+        self.spy.append({"url": url, "bytes": len(raw), "body": body})
+        return _Response(self.payload)
+
+
+class _Httpx(object):
+    """Stand-in for the httpx module: records every outbound attempt."""
+
+    def __init__(self, spy, payload=None):
+        self.spy = spy
+        self.payload = payload or {
+            "choices": [{"message": {"content": __import__("json").dumps({"rows": []})}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+        }
+
+    def Client(self, **kwargs):
+        return _Client(self.payload, self.spy)
+
+
+def _vision_spy(monkeypatch):
+    """Install the counting httpx double; return the call log."""
+    spy = []
+    monkeypatch.setitem(sys.modules, "httpx", _Httpx(spy))
+    monkeypatch.setenv("PR_VISION_API_KEY", "unit-test-only")
+    return spy
+
+
+def _sent_bytes(spy):
+    return sum(call["bytes"] for call in spy)
+
+
+def _online(monkeypatch):
+    """A provider that is online: the gate is the only thing that can refuse."""
+    monkeypatch.setenv("PR_MODEL_PROVIDER", "deepseek")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "unit-test-only")
+    monkeypatch.delenv("PR_OFFLINE_ONLY", raising=False)
+
+
+DOCUMENT_STATUSES_REFUSED = ["pending", "denied", "unknown", "restricted", "", "APPROVED"]
+
+
+# ---------------------------------------------------------------------------
+# 1. The decision, per channel.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("status", ["approved", "authorized"])
+@pytest.mark.parametrize("channel", ["vision", "chatbi", "routing"])
+def test_approving_statuses_open_every_channel(monkeypatch, channel, status):
+    """Both spellings of approval admit: the registry's and the caller's."""
+    _online(monkeypatch)
+    assert model_routing.check_egress_allowed(channel, status) == (True, "allowed")
+
+
+@pytest.mark.parametrize("status", DOCUMENT_STATUSES_REFUSED)
+@pytest.mark.parametrize("channel", ["vision", "chatbi"])
+def test_document_channels_refuse_every_non_approving_status(monkeypatch, channel, status):
+    _online(monkeypatch)
+    assert model_routing.check_egress_allowed(channel, status) == (
+        False, "source_not_approved")
+
+
+@pytest.mark.parametrize("channel", ["vision", "chatbi"])
+def test_document_channel_refuses_when_status_is_none(monkeypatch, channel):
+    """None on a document channel is "unsaid", and unsaid is not consent.
+
+    This is the hardening itself: the signature used to default to "approved",
+    so a caller that forgot the argument sent the document anyway.
+    """
+    _online(monkeypatch)
+    assert model_routing.check_egress_allowed(channel, None) == (
+        False, "source_not_approved")
+    assert model_routing.check_egress_allowed(channel) == (False, "source_not_approved")
+
+
+def test_internal_text_routing_keeps_its_approved_default(monkeypatch):
+    """The channel-aware default is what keeps existing text routing unchanged."""
+    _online(monkeypatch)
+    assert model_routing.check_egress_allowed("routing") == (True, "allowed")
+    # ... and an explicit non-approving status still refuses on that channel.
+    assert model_routing.check_egress_allowed("routing", "pending") == (
+        False, "source_not_approved")
+
+
+def test_non_string_status_is_refused_not_crashed(monkeypatch):
+    """A list or a number is not an approval; it must refuse, never raise."""
+    _online(monkeypatch)
+    for value in (["approved"], 1, {"status": "approved"}, True):
+        assert model_routing.check_egress_allowed("vision", value) == (
+            False, "source_not_approved")
+
+
+def test_offline_and_local_take_precedence_over_any_status(monkeypatch):
+    """Offline stays the first decision: an approved source cannot open it."""
+    _online(monkeypatch)
+    monkeypatch.setenv("PR_OFFLINE_ONLY", "1")
+    for channel in ("vision", "chatbi", "routing"):
+        assert model_routing.check_egress_allowed(channel, "approved") == (
+            False, "offline_mode")
+    monkeypatch.delenv("PR_OFFLINE_ONLY", raising=False)
+    monkeypatch.setenv("PR_MODEL_PROVIDER", "local")
+    assert model_routing.check_egress_allowed("routing") == (False, "offline_mode")
+
+
+def test_refusal_is_recorded_in_the_ledger(tmp_path, monkeypatch):
+    """A denial is attributed to a channel, so it can be audited later."""
+    from runtime import observability
+
+    _online(monkeypatch)
+    monkeypatch.setenv("PR_TELEMETRY_PATH", str(tmp_path / "ledger.jsonl"))
+    with observability.request("GET", "/api/search") as ledger:
+        assert model_routing.check_egress_allowed("vision", "pending") == (
+            False, "source_not_approved")
+        ledger.status = 200
+    assert ledger.record["egress_decisions"][-1] == {
+        "channel": "vision", "allowed": False, "reason": "source_not_approved"}
+
+
+# ---------------------------------------------------------------------------
+# 2. The transport: a refusal is measured as zero calls and zero bytes.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("channel_status",
+                         ["pending", "denied", "unknown", "restricted", "", "APPROVED"])
+def test_refused_vision_call_sends_zero_bytes(monkeypatch, channel_status):
+    """The engine refuses before the image is encoded; the wire stays empty.
+
+    ``None`` is deliberately absent from this list: on a DIRECT engine call it
+    is the documented legacy marker (see test_engine_legacy_default_is_not_the_
+    production_default). The "unsaid means refused" case lives where it belongs,
+    at the gate and at analyze_page, both asserted below.
+    """
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch)
+    attempt = vision_fallback.OpenRouterVLMEngine().analyze(
+        b"\x89PNG-page-bytes", 1, None, source_status=channel_status)
+    assert attempt.outcome == "source_not_approved"
+    assert attempt.degraded is True
+    assert spy == [], "no remote client may be opened"
+    assert _sent_bytes(spy) == 0
+    assert attempt.tokens["total"] == 0, "a refused call consumes no tokens"
+
+
+def test_approved_vision_call_does_leave_this_host(monkeypatch):
+    """The gate must not be vacuously closed: approval still transports."""
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch)
+    attempt = vision_fallback.OpenRouterVLMEngine().analyze(
+        b"\x89PNG-page-bytes", 1, None, source_status="approved")
+    assert attempt.outcome == "ok"
+    assert len(spy) == 1
+    assert _sent_bytes(spy) > 0
+    assert "data:image/png;base64," in json.dumps(spy[0]["body"])
+
+
+def test_authorized_vision_call_also_transports(monkeypatch):
+    """The registry's own spelling ("authorized") is a real approval."""
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch)
+    attempt = vision_fallback.OpenRouterVLMEngine().analyze(
+        b"\x89PNG-page-bytes", 1, None, source_status="authorized")
+    assert attempt.outcome == "ok"
+    assert len(spy) == 1
+
+
+# ---------------------------------------------------------------------------
+# 3. The gate cannot be switched off by making it unreachable.
+# ---------------------------------------------------------------------------
+def test_vision_gate_fails_closed_when_the_runtime_is_missing(monkeypatch):
+    """A missing safety module must refuse, not allow.
+
+    This is the inversion that matters most: the old branch returned True when
+    `runtime.model_routing` could not be imported, so the one condition where
+    the gate was absent was also the one condition where everything passed.
+    """
+    import builtins
+
+    real_import = builtins.__import__
+
+    def deny_runtime(name, *args, **kwargs):
+        if name == "runtime.model_routing" or name.startswith("runtime.model_routing"):
+            raise ImportError("runtime is not importable in this test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", deny_runtime)
+    assert vision_fallback.check_egress_allowed("vision", "approved") == (
+        False, "runtime_unavailable")
+
+
+def test_vision_gate_fails_closed_on_any_import_time_error(monkeypatch):
+    """An error that is not ImportError is still not an approval."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def explode(name, *args, **kwargs):
+        if name == "runtime.model_routing" or name.startswith("runtime.model_routing"):
+            raise RuntimeError("import-time explosion")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", explode)
+    allowed, reason = vision_fallback.check_egress_allowed("vision", "approved")
+    assert allowed is False
+    assert reason == "runtime_unavailable"
+
+
+def test_missing_gate_blocks_the_engine_end_to_end(monkeypatch):
+    """With the runtime unreachable, no page image reaches the wire either."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def deny_runtime(name, *args, **kwargs):
+        if name == "runtime.model_routing" or name.startswith("runtime.model_routing"):
+            raise ImportError("runtime is not importable in this test")
+        return real_import(name, *args, **kwargs)
+
+    spy = _vision_spy(monkeypatch)
+    monkeypatch.setattr(builtins, "__import__", deny_runtime)
+    attempt = vision_fallback.OpenRouterVLMEngine().analyze(
+        b"\x89PNG-page-bytes", 1, None, source_status="approved")
+    assert attempt.outcome == "runtime_unavailable"
+    assert spy == []
+    assert _sent_bytes(spy) == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. Registry resolution: absence is never proof of permission.
+# ---------------------------------------------------------------------------
+def test_resolve_source_status_reads_the_permission(tmp_path):
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"entries": [
+        {"source_id": "OK", "permissions": {"model_processing": "authorized"}},
+        {"source_id": "PENDING", "permissions": {"model_processing": "pending"}},
+        {"source_id": "NOFIELD", "permissions": {"read_local": "authorized"}},
+        {"source_id": "NOPERMS"},
+    ]}), encoding="utf-8")
+    assert vision_fallback.resolve_source_status("OK", registry) == "authorized"
+    assert vision_fallback.resolve_source_status("PENDING", registry) == "pending"
+    assert vision_fallback.resolve_source_status("NOFIELD", registry) == "unknown"
+    assert vision_fallback.resolve_source_status("NOPERMS", registry) == "unknown"
+    assert vision_fallback.resolve_source_status("ABSENT", registry) == "unknown"
+
+
+def test_resolve_source_status_never_raises_on_a_broken_registry(tmp_path):
+    """Missing file, corrupt JSON and wrong shape all answer "unknown"."""
+    assert vision_fallback.resolve_source_status("X", tmp_path / "absent.json") == "unknown"
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json at all", encoding="utf-8")
+    assert vision_fallback.resolve_source_status("X", broken) == "unknown"
+    wrong = tmp_path / "wrong.json"
+    wrong.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+    assert vision_fallback.resolve_source_status("X", wrong) == "unknown"
+    noentries = tmp_path / "noentries.json"
+    noentries.write_text(json.dumps({"entries": "not-a-list"}), encoding="utf-8")
+    assert vision_fallback.resolve_source_status("X", noentries) == "unknown"
+
+
+def test_resolve_source_status_for_path_matches_by_basename(tmp_path):
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"entries": [
+        {"source_id": "DOC", "path": "data/private/raw/TP-A1-85603.pdf",
+         "permissions": {"model_processing": "pending"}},
+        {"source_id": "SYN", "path": "backend/fixtures/spec.pdf",
+         "permissions": {"model_processing": "authorized"}},
+    ]}), encoding="utf-8")
+    # An absolute path from a completely different root must still resolve.
+    assert vision_fallback.resolve_source_status_for_path(
+        "/elsewhere/entirely/TP-A1-85603.pdf", registry) == "pending"
+    assert vision_fallback.resolve_source_status_for_path(
+        tmp_path / "spec.pdf", registry) == "authorized"
+    assert vision_fallback.resolve_source_status_for_path(
+        tmp_path / "unknown.pdf", registry) == "unknown"
+    assert vision_fallback.resolve_source_status_for_path(None, registry) == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# 5. Production paths are fail-closed even though the engine legacy path is not.
+# ---------------------------------------------------------------------------
+class _Raster(object):
+    """A page with no text layer and a full-page image: forces the fallback."""
+
+    import fitz as _fitz
+
+    rect = _fitz.Rect(0.0, 0.0, 612.0, 792.0)
+
+    def get_text(self, mode="text"):
+        return "" if mode == "text" else {"blocks": []}
+
+    def get_image_info(self):
+        return [{"bbox": (0.0, 0.0, 612.0, 792.0)}]
+
+    def get_drawings(self):
+        return []
+
+    def get_pixmap(self, dpi=72, clip=None):
+        class _Pixmap(object):
+            def tobytes(self, fmt="png"):
+                return b"\x89PNG-rendered-page"
+
+        return _Pixmap()
+
+
+def test_analyze_page_defaults_to_the_strict_status(monkeypatch):
+    """analyze_page with no source_status must refuse; zero bytes leave."""
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch)
+    result = vision_fallback.analyze_page(
+        _Raster(), 1, chain=[vision_fallback.OpenRouterVLMEngine()])
+    assert result["outcome"] == "source_not_approved"
+    assert result["degraded"] is True
+    assert result["extracted_rows"] == []
+    assert spy == []
+    assert _sent_bytes(spy) == 0
+
+
+def test_analyze_page_still_transports_when_approved(monkeypatch):
+    """The page path is only closed by default, not closed unconditionally."""
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch)
+    result = vision_fallback.analyze_page(
+        _Raster(), 1, chain=[vision_fallback.OpenRouterVLMEngine()],
+        source_status="authorized")
+    assert result["outcome"] == "ok"
+    assert len(spy) == 1
+
+
+def test_analyze_document_resolves_the_registry_instead_of_assuming_approval(tmp_path, monkeypatch):
+    """The document path asks the registry; it no longer defaults to approved."""
+    _online(monkeypatch)
+    import fitz
+
+    pdf = tmp_path / "some-doc.pdf"
+    document = fitz.open()
+    document.new_page(width=612, height=792)
+    document.save(str(pdf))
+    document.close()
+
+    seen = {}
+
+    def fake_analyze_page(page, page_number, policy=None, chain=None, source_status="pending"):
+        seen["source_status"] = source_status
+        return {"page": page_number, "outcome": "source_not_approved", "degraded": True,
+                "extracted_rows": [], "extracted_text": "", "confidence": None,
+                "tokens": {"prompt": 0, "completion": 0, "total": 0}, "cost_usd": 0.0,
+                "fallback_reason": "egress_refused", "route_mode": "vision_fallback",
+                "engine_attempts": [], "engine": "none", "page_kind": "raster_scan",
+                "route_reason": "test", "latency_ms": 0.0, "metrics": {},
+                "extraction_mode": "bom"}
+
+    monkeypatch.setattr(vision_fallback, "analyze_page", fake_analyze_page)
+    monkeypatch.setattr(vision_fallback, "resolve_source_status_for_path",
+                        lambda path, registry_path=None: "denied")
+
+    vision_fallback.analyze_document(pdf, [1], chain=[])
+    assert seen["source_status"] == "denied", "the registry value must be forwarded"
+
+
+def test_analyze_document_forwards_an_explicit_status_verbatim(tmp_path, monkeypatch):
+    """An explicit argument wins over the registry lookup."""
+    _online(monkeypatch)
+    import fitz
+
+    pdf = tmp_path / "other-doc.pdf"
+    document = fitz.open()
+    document.new_page(width=612, height=792)
+    document.save(str(pdf))
+    document.close()
+
+    seen = {}
+
+    def fake_analyze_page(page, page_number, policy=None, chain=None, source_status="pending"):
+        seen["source_status"] = source_status
+        return {}
+
+    monkeypatch.setattr(vision_fallback, "analyze_page", fake_analyze_page)
+    monkeypatch.setattr(vision_fallback, "resolve_source_status_for_path",
+                        lambda path, registry_path=None: "denied")
+
+    vision_fallback.analyze_document(pdf, [1], chain=[], source_status="authorized")
+    assert seen["source_status"] == "authorized"
+
+
+def test_legacy_adapter_never_receives_an_unapproved_page(monkeypatch):
+    """A third-party adapter without source_status is not a way around the gate."""
+    _online(monkeypatch)
+
+    class LegacyEngine(object):
+        """Written against the original three-argument signature."""
+
+        name = "legacy-adapter"
+        kind = "vlm"
+        calls = 0
+
+        def unavailable_reason(self):
+            return None
+
+        def analyze(self, image_png, page_number, policy):
+            LegacyEngine.calls += 1
+            return vision_fallback.EngineResult(self.name, "ok")
+
+    result = vision_fallback.analyze_page(_Raster(), 1, chain=[LegacyEngine()])
+    assert LegacyEngine.calls == 0, "an unapproved page must not reach a legacy adapter"
+    assert result["outcome"] == "source_not_approved"
+    assert result["degraded"] is True
+
+
+def test_legacy_adapter_is_still_callable_when_approved(monkeypatch):
+    """The compatibility branch stays usable: refusal is about the status, not the signature."""
+    _online(monkeypatch)
+
+    class LegacyEngine(object):
+        name = "legacy-adapter"
+        kind = "vlm"
+        calls = 0
+
+        def unavailable_reason(self):
+            return None
+
+        def analyze(self, image_png, page_number, policy):
+            LegacyEngine.calls += 1
+            return vision_fallback.EngineResult(self.name, "ok")
+
+    result = vision_fallback.analyze_page(_Raster(), 1, chain=[LegacyEngine()],
+                                          source_status="authorized")
+    assert LegacyEngine.calls == 1
+    assert result["outcome"] == "ok"
+
+
+def test_engine_legacy_default_is_not_the_production_default(monkeypatch):
+    """Pin the boundary: the engine's None-means-approved branch exists ONLY for
+    direct transport callers, and both production entry points override it.
+
+    The two existing transport tests (test_approved_source_still_reaches_every_
+    transport and test_vision_array_content_degrades_instead_of_raising) drive
+    the engine directly and depend on this branch. That is why it is kept, and
+    why this test exists: so nobody later reads the engine default as the
+    production default and relaxes analyze_page/analyze_document back to it.
+    """
+    _online(monkeypatch)
+
+    # Production entry points do NOT inherit the engine's legacy behaviour.
+    import inspect
+
+    page_sig = inspect.signature(vision_fallback.analyze_page)
+    assert page_sig.parameters["source_status"].default == "pending"
+    doc_sig = inspect.signature(vision_fallback.analyze_document)
+    assert doc_sig.parameters["source_status"].default is None
+    # analyze_document resolves (rather than assumes) when no status is given.
+    assert vision_fallback.resolve_source_status_for_path(
+        "/nonexistent/unknown-document.pdf") == "unknown"
+
+    # The engine's own default is the legacy marker, documented as such.
+    engine_sig = inspect.signature(vision_fallback.OpenRouterVLMEngine.analyze)
+    assert engine_sig.parameters["source_status"].default is None
+    assert "LEGACY" in (vision_fallback.OpenRouterVLMEngine.analyze.__doc__ or "")

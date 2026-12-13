@@ -1,0 +1,263 @@
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Empty, Select, Spin } from "antd";
+import { Bubble, Conversations, Sender } from "@ant-design/x";
+import { FileTextOutlined, PlusOutlined } from "@ant-design/icons";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { api, drawingUrl, isCitable, useResource, type Catalogue, type Choice, type Row, type Scope, type Search } from "./api";
+import { LoadState, ReadinessNotice, Title, usePrincipal, useReadiness } from "./shared";
+
+type Turn = { id: string; text: string; scope: Scope; answer?: Search; chosen?: Row; error?: string };
+type Conversation = { id: string; title: string; turns: Turn[] };
+const options = [{ value: "issue-B", label: "Issue B" }, { value: "2003", label: "2003" }];
+const starters = ["帮我查一下料号 359241-0228，在哪些位置使用？", "进料机构更换垫圈 495765-0000 位号 100"];
+function saved(key: string): Conversation[] {
+  try { return JSON.parse(sessionStorage.getItem(key) || "[]"); } catch { return []; }
+}
+function summary(turn: Turn) {
+  if (turn.error) return turn.error;
+  if (turn.chosen) return "已核对该物料的版次和原页证据。";
+  if (!turn.answer) return "正在查询备件…";
+  if (turn.answer.status === "clarify") return turn.answer.position_options?.length
+    ? "这个料号对应多个装配位号。请选择实际位置。" : (turn.answer.clarification?.ask || "请补充料号、配置或位号。");
+  if (turn.answer.candidates?.length) return "查询到有证据的备件。请选择要核对的记录。";
+  return "当前配置与版次内没有可确认的备件。";
+}
+// The scope fingerprint. Typed text resolves against EXACTLY the same key the
+// click path records on a turn, so a selection can never leak across a change of
+// person, asset, configuration or edition.
+function scopeOf(scope: Scope) {
+  return [scope.principal, scope.version, scope.configuration, scope.asset_id || ""].join("/");
+}
+function positionToken(value: string) {
+  return value.trim().toLowerCase().normalize("NFKC");
+}
+// "申请 1 件" carries two facts the click path needs: that an application was
+// asked for, and how many. Reading the number here keeps the quantity the user
+// already typed instead of making them retype it on the confirm page.
+const applicationIntent = /(申请|申领|领用|补料|报缺|要\s*备件)/;
+// Read the FULL numeric token (including decimals/negatives) so "1.5 件" is
+// never silently truncated into "1". Whole-piece requests must be positive
+// integers; anything else is refused with a prompt to correct it.
+const quantityPattern = /(?:申请|申领|领用|补料|报缺)\s*(-?\d+(?:\.\d+)?)|(-?\d+(?:\.\d+)?)\s*(?:个|件|只|套|pcs|pc)/i;
+function parseRequestedQuantity(text: string): { quantity?: number; invalid?: string } {
+  if (!applicationIntent.test(text)) return {};
+  const match = quantityPattern.exec(text);
+  if (!match) return {};
+  const raw = (match[1] || match[2] || "").trim();
+  if (!/^[1-9]\d{0,5}$/.test(raw)) return { invalid: raw };
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 && value <= 999999 ? { quantity: value } : { invalid: raw };
+}
+export function Assistant() {
+  const principal = usePrincipal();
+  const storage = "pr-conversations:" + principal;
+  const { sessionId } = useParams();
+  const navigate = useNavigate();
+  const [sessions, setSessions] = useState(() => saved(storage));
+  const active = sessions.find(session => session.id === sessionId);
+  const [input, setInput] = useState("");
+  const [version, setVersion] = useState("issue-B");
+  const [configuration, setConfiguration] = useState("630451-0200");
+  const [asset, setAsset] = useState("");
+  const [busy, setBusy] = useState(false);
+  // Text refused because the directory was missing. Keeping it is what makes the
+  // draft survive, so a recovered directory can send it with one click.
+  const [held, setHeld] = useState("");
+  const controller = useRef<AbortController | null>(null);
+  const catalog = useResource<Catalogue>("product/catalogue", { version, principal });
+  const assets = useResource<{ assets: { asset_id: string }[] }>("assets", { principal });
+  const readiness = useReadiness();
+  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => { sessionStorage.setItem(storage, JSON.stringify(sessions)); }, [sessions, storage]);
+  const scope = { version, configuration, principal, ...(asset ? { asset_id: asset } : {}) };
+  // Neither signal is authoritative alone: /api/ready says the process is ready,
+  // the catalogue says THIS scope actually resolved. A failed catalogue read is
+  // the "directory missing" case, so it disables the composer even when readiness
+  // answers 200.
+  const ready = readiness.readiness?.ok === true && !readiness.loading;
+  const catalogueOk = Boolean(catalog.data?.configurations.includes(configuration));
+  const blocked = !readiness.loading && !ready;
+  const catalogueMissing = Boolean(catalog.error) || (ready && !catalogueOk && !catalog.loading);
+  const canSearch = !blocked && !catalogueMissing && !busy;
+  const disabledSend = blocked || catalogueMissing;
+  // The draft must become a stated fact, not an accident of the component tree: a
+  // read-only composer can still be remounted, so the text is ALSO mirrored into
+  // `held`. The field itself keeps showing the same value, which is what makes
+  // "草稿保留" observable while recovery offers a one-click send.
+  useEffect(() => {
+    if (!disabledSend || !input.trim()) return;
+    setHeld(input.trim());
+  }, [disabledSend, input]);
+  const activeScope = scopeOf(scope);
+  const lastAnswer = [...(active?.turns || [])].reverse().find(turn => turn.answer && scopeOf(turn.scope) === activeScope);
+  const candidates = lastAnswer?.answer?.candidates || [];
+  const choices = lastAnswer?.answer?.position_options || [];
+  function changeSession(id?: string) {
+    controller.current?.abort(); setBusy(false); setInput(""); setHeld("");
+    navigate(id ? "/assistant/" + id : "/assistant");
+  }
+  function write(id: string, turn: Turn) {
+    setSessions(list => list.map(session => session.id !== id ? session : {
+      ...session, turns: session.turns.map(item => item.id === turn.id ? turn : item),
+    }));
+  }
+  // One selection routine for both paths: resolve the full row identity
+  // (assembly + position + part no + occurrence), verify the citation against the
+  // current edition, and only then hand back the row. It writes no request.
+  async function resolve(turn: Turn, choice: Choice, candidate?: Row) {
+    if (!active || busy) return undefined;
+    const run = new AbortController();
+    controller.current?.abort(); controller.current = run; setBusy(true);
+    try {
+      const row = candidate || await api<Row>("row", { ...turn.scope, assembly: choice.assembly_number, position: choice.bom_position }, run.signal);
+      const citation = await api<Row>("evidence", { ...turn.scope, occurrence: row.occurrence_id }, run.signal);
+      if (!isCitable(citation) || citation.evidence_id !== row.evidence_id || citation.document_version_id !== row.document_version_id) {
+        throw new Error("当前版次与物料证据不一致，请重新查询。");
+      }
+      const chosen = { ...row, ...citation };
+      if (!run.signal.aborted) write(active.id, { ...turn, chosen, error: undefined });
+      return chosen;
+    } catch (error) {
+      if (!run.signal.aborted) write(active.id, { ...turn, error: (error as Error).message });
+      return undefined;
+    } finally { if (!run.signal.aborted) setBusy(false); }
+  }
+  // Typed position -> the very same selection the button performs. The tokens are
+  // matched against the CURRENT scope candidates only.
+  function matchCandidate(text: string) {
+    const token = positionToken(text);
+    if (!token) return undefined;
+    const parts = token.split(/[\s,，、]+/).filter(Boolean);
+    const hits = candidates.filter(row => parts.includes(positionToken(row.bom_position)));
+    if (hits.length === 1) return { turn: lastAnswer!, choice: hits[0] as Choice, candidate: hits[0] };
+    const picks = choices.filter(choice => parts.includes(positionToken(choice.bom_position)));
+    if (picks.length === 1) return { turn: lastAnswer!, choice: picks[0], candidate: undefined as Row | undefined };
+    return undefined;
+  }
+  // Prefill the confirm page with the resolved identity plus the parsed quantity.
+  // It jumps to the page; the confirmation button there stays the only writer.
+  function openConfirm(row: Row, turn: Turn, quantity?: number) {
+    const url = drawingUrl(row, turn.scope, active?.id, "drawing");
+    const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+    if (quantity) query.set("draft", String(quantity));
+    navigate(url.slice(0, url.indexOf("?")) + "?" + query);
+  }
+  async function ask(text: string) {
+    if (!text.trim() || busy) return;
+    // A missing directory used to make this a silent return: the composer looked
+    // usable, Enter did nothing, and the typed text vanished. Hold the draft and
+    // let the notice say why.
+    if (!canSearch) { setHeld(text.trim()); setInput(""); return; }
+    const id = active?.id || crypto.randomUUID();
+    const contextual = [...(active?.turns || [])].reverse().find(item => item.chosen && scopeOf(item.scope) === activeScope);
+    const follow = contextual && /^(再)?(看|打开|查看|这件的?)(图纸|BOM|来源|依据)[？?。]?$/i.test(text.trim());
+    const parsedQty = parseRequestedQuantity(text);
+    const picked = !follow && active ? matchCandidate(text.trim()) : undefined;
+    const applyContextual = Boolean(!follow && !picked && contextual && applicationIntent.test(text) && /(这个|这件|它|该备件|刚才)/.test(text));
+    const turn: Turn = {
+      id: crypto.randomUUID(),
+      text: text.trim(),
+      scope,
+      ...(follow || applyContextual ? { chosen: contextual?.chosen } : {}),
+      ...(parsedQty.invalid ? { error: "申请数量不合法（" + parsedQty.invalid + "）：整件备件请输入 1 至 999999 的正整数，不会自动取整。" } : {}),
+    };
+    setInput(""); setHeld("");
+    setSessions(list => active ? list.map(item => item.id === id ? { ...item, turns: [...item.turns, turn] } : item)
+      : [{ id, title: text.trim().slice(0, 26), turns: [turn] }, ...list]);
+    if (!active) navigate("/assistant/" + id);
+    if (follow || parsedQty.invalid) return;
+    if (picked) {
+      // Typed position: run the same selection the button runs, then prefill.
+      const chosen = await resolve(picked.turn, picked.choice, picked.candidate);
+      if (chosen) openConfirm(chosen, picked.turn, parsedQty.quantity);
+      return;
+    }
+    if (applyContextual && contextual?.chosen) {
+      openConfirm(contextual.chosen, contextual, parsedQty.quantity);
+      return;
+    }
+    const run = new AbortController();
+    controller.current?.abort(); controller.current = run;
+    setBusy(true);
+    try {
+      const answer = await api<Search>("search", { ...scope, text: turn.text }, run.signal);
+      if (!run.signal.aborted) write(id, { ...turn, answer });
+    } catch (error) {
+      if (!run.signal.aborted) write(id, { ...turn, error: (error as Error).message });
+    } finally { if (!run.signal.aborted) setBusy(false); }
+  }
+  async function select(turn: Turn, choice: Choice, candidate?: Row) {
+    const chosen = await resolve(turn, choice, candidate);
+    if (chosen) openConfirm(chosen, turn);
+  }
+  const notice = disabledSend
+    ? <ReadinessNotice readiness={readiness.readiness}
+        reasons={catalog.error ? ["备件目录读取失败：" + catalog.error.message]
+          : catalogueMissing ? ["当前版次与配置没有可用的备件目录，请切换版次或配置后重试"] : undefined}
+        onRetry={() => { readiness.retry(); catalog.retry(); }}
+        note={held ? "已保留草稿：「" + held.slice(0, 26) + "」，恢复后可由“发送草稿”一键发出。" : undefined} />
+    : null;
+  return <div className="page assistant-page"><Title name="AI 助手" description="查找备件、澄清位号并回到原厂资料。" />
+    <div className="chat-layout surface">
+      <aside className="chat-history">
+        <Button icon={<PlusOutlined />} block onClick={() => changeSession()}>新建会话</Button>
+        <h2>会话</h2>
+        <Conversations items={sessions.map(item => ({ key: item.id, label: <span className="mono">{item.title}</span> }))}
+          activeKey={sessionId} onActiveChange={changeSession} />
+      </aside>
+      <section className="chat-main">
+        <div className="chat-scope">
+          <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="手册版次" value={version} options={options} onChange={setVersion} />
+          <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="设备配置" value={configuration} onChange={setConfiguration}
+            options={(catalog.data?.configurations || []).map(value => ({ value, label: "配置 " + value }))} />
+          <Select aria-label="设备资产" value={asset} onChange={setAsset} options={[
+            { value: "", label: "不限资产" }, ...(assets.data?.assets || []).map(item => ({ value: item.asset_id, label: item.asset_id })),
+          ]} />
+        </div>
+        <LoadState {...catalog} />
+        {notice}
+        <div className="messages" aria-live="polite">
+          {!active?.turns.length && <div className="chat-intro"><h2>今天要查哪件备件？</h2>
+            <p>输入料号或维修描述。遇到多个位号时，助手会先请你选定位置。</p>
+            {starters.map(text => <Button className="mono" key={text} disabled={disabledSend} onClick={() => ask(text)}>{text}</Button>)}
+            {disabledSend && <p className="meta">备件目录未就绪，示例按钮已停用；已输入的文本会原样保留。</p>}
+          </div>}
+          {active?.turns.map(turn => <div className="turn" key={turn.id}>
+            <Bubble className="mono" placement="end" content={turn.text} />
+            <div className="answer">
+              <Bubble content={summary(turn)} />
+              <div className="answer-body">
+                <span className="meta mono">{turn.scope.version} · {turn.scope.configuration}{turn.scope.asset_id && " · " + turn.scope.asset_id}</span>
+                {!turn.answer && !turn.error && !turn.chosen && !busy && <Alert type="info" title="查询已中断，请重新发送。" />}
+                {turn.answer?.tool_calls?.length ? <details className="tools"><summary>工具调用状态</summary>
+                  {turn.answer.tool_calls.map((tool, i) => <div key={i}>{tool.tool === "search_candidates" ? "检索备件候选" : tool.tool} · {tool.ok ? "完成" : "失败"}</div>)}
+                </details> : null}
+                {turn.answer?.position_options?.map(choice => <Button className="mono" key={choice.assembly_number + choice.bom_position}
+                  disabled={busy || disabledSend} onClick={() => select(turn, choice)}>{choice.bom_position} · 装配 {choice.assembly_number}</Button>)}
+                {turn.answer?.candidates?.map(row => <Button className="mono" key={row.occurrence_id} disabled={busy || disabledSend}
+                  onClick={() => select(turn, row, row)}>{row.part_number} · 位号 {row.bom_position}</Button>)}
+                {turn.chosen && <div className="citation">
+                  <FileTextOutlined /><div><strong className="mono">{turn.chosen.part_number} · {turn.chosen.bom_position}</strong>
+                    <div><Link to={drawingUrl(turn.chosen, turn.scope, active.id)}>打开装配图</Link><Link className="mono" to={drawingUrl(turn.chosen, turn.scope, active.id, "bom")}>BOM 第 {turn.chosen.pdf_page} 页</Link></div>
+                  </div>
+                </div>}
+              </div>
+            </div>
+          </div>)}
+          {busy && <div className="chat-busy"><Spin size="small" /> 正在读取服务结果</div>}
+          {sessionId && !active && <Empty description="此标签页未保存该会话" />}
+        </div>
+        {held && !disabledSend && <Alert type="warning" showIcon
+          title={"备件目录已恢复，草稿仍保留：「" + held.slice(0, 26) + "」"}
+          action={<Button size="small" onClick={() => ask(held)}>发送草稿</Button>} />}
+        <div className="composer">{/* A disabled Sender is still controlled: the value stays
+           rendered, so a draft typed before the outage remains visible while sending is refused. */}
+        <Sender value={input} onChange={setInput} disabled={disabledSend}
+          onSubmit={(message) => ask(typeof message === "string" && message ? message : input)}
+          placeholder={disabledSend ? "备件目录未就绪：已输入内容会保留，恢复后可发送" : "输入料号、位号或维修描述"} loading={busy} onCancel={() => {
+            controller.current?.abort(); setBusy(false);
+          }} /></div>
+      </section>
+    </div>
+  </div>;
+}

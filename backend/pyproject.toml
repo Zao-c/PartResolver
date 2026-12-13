@@ -1,0 +1,40 @@
+[project]
+name = "partresolver-maintenance-agent"
+version = "0.1.0-r01"
+description = "PartResolver maintenance & spare-part decision agent (R01 baseline slice)"
+requires-python = ">=3.9"
+
+# R01 runtime: standard library + SQLite only.
+# The read-only evidence path deliberately has NO third-party requirement, so a
+# clean interpreter can still answer "what page is this washer on?".
+dependencies = []
+
+[project.optional-dependencies]
+# Needed to verify that a drawing page actually prints a drawing reference.
+# Without it the check reports unverified instead of guessing a page number.
+pdf = ["PyMuPDF>=1.24"]
+# Needed only for the self-check's optional-dependency probe and the test run.
+test = ["pytest>=7", "PyYAML>=6,<7", "jsonschema>=4.18,<5"]
+
+# Target environment for R03+. NOT installed on this machine (see M20 report):
+# no PostgreSQL server, no psql, no outbound network.
+agent = [
+    "langgraph>=0.5,<0.6",
+    "langgraph-checkpoint-sqlite>=2.0",
+    "langgraph-checkpoint-postgres>=2.0",
+    "psycopg[binary]>=3.2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", ".."]
+# The suite is split in two tiers:
+#   public          - synthetic fixtures committed to this repository. Must be
+#                      green on a clean clone with no licensed corpus present.
+#   authorized_data - needs the licensed Tetra Pak W3 corpus (the frozen
+#                      w3_versions.sqlite index and/or the issue-B PDF), which
+#                      is never committed. Run those with -m authorized_data on
+#                      a licensed machine; the default CI selection excludes them.
+markers = [
+    "authorized_data: requires licensed/private Tetra Pak W3 corpus",
+]

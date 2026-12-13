@@ -1,0 +1,123 @@
+{
+  "_schema": "partresolver.asset_bindings.synthetic/1",
+  "_synthetic": true,
+  "_note": "Synthetic demo assets and retrofit histories for R10. All asset ids, serials, retrofit orders, and effective timestamps are synthetic; referenced BOM rows and PDF pages come from the read-only W3 catalogue under existing authorisation.",
+  "rules": [
+    {
+      "rule_id": "RULE-PENDULUM-ROLLER-130",
+      "assembly_number": "2523930-0100",
+      "bom_position": "130",
+      "query_cues": [
+        "摆动滚轮",
+        "摆动机构滚轮",
+        "滚轮",
+        "ROLLER",
+        "2523930-0100"
+      ],
+      "description": "摆动滚轮（2523930-0100 位号 130）按装机/改装选件生效记录区分适用料号"
+    }
+  ],
+  "assets": [
+    {
+      "asset_id": "A1-SYN-01",
+      "synthetic": true,
+      "display_name": "A1 演示机 #01（原装 0150S）",
+      "equipment_model": "A1",
+      "serial_number": "SYN-A1-0001",
+      "base_configuration_id": "630451-0200",
+      "base_document_version": "issue-B",
+      "base_option_code": "0150S",
+      "base_part_number": "2523928-0000",
+      "base_assembly_number": "2523930-0100",
+      "base_bom_position": "130",
+      "installed_source": {
+        "source_id": "SYN:ASSET:BINDINGS@1",
+        "doc_ref": "SYN-COMMISSION-A1-01",
+        "effective_from": "2026-01-01T00:00:00+00:00",
+        "status": "verified",
+        "note": "合成出厂装机基线：摆动滚轮组件 2523930-0100 采用 0150S 原装配置（料号 2523928-0000，对应手册 183 页位号 130）。"
+      },
+      "retrofits": []
+    },
+    {
+      "asset_id": "A1-SYN-02",
+      "synthetic": true,
+      "display_name": "A1 演示机 #02（已改装 0200S）",
+      "equipment_model": "A1",
+      "serial_number": "SYN-A1-0002",
+      "base_configuration_id": "630451-0200",
+      "base_document_version": "issue-B",
+      "base_option_code": "0150S",
+      "base_part_number": "2523928-0000",
+      "base_assembly_number": "2523930-0100",
+      "base_bom_position": "130",
+      "installed_source": {
+        "source_id": "SYN:ASSET:BINDINGS@1",
+        "doc_ref": "SYN-COMMISSION-A1-02",
+        "effective_from": "2026-01-01T00:00:00+00:00",
+        "status": "verified",
+        "note": "合成出厂装机基线：原配 0150S 滚轮 2523928-0000。"
+      },
+      "retrofits": [
+        {
+          "retrofit_id": "RF-2026-0200S",
+          "synthetic": true,
+          "title": "摆动滚轮 0200S 升级改装包（合成记录）",
+          "assembly_number": "2523930-0100",
+          "bom_position": "130",
+          "from_option_code": "0150S",
+          "to_option_code": "0200S",
+          "from_part_number": "2523928-0000",
+          "target_part_number": "2543086-0000",
+          "effective_from": "2026-06-01T00:00:00+00:00",
+          "effective_to": null,
+          "status": "active",
+          "evidence_ref": "SYN-ECO-2026-014",
+          "approved_by": "eng:demo",
+          "source_kind": "synthetic_retrofit_record",
+          "note": "2026-06-01 生效的合成改装记录：将摆动滚轮从 0150S（2523928-0000）变更为 0200S（2543086-0000），资料版次仍为 issue-B（第 183 页位号 130）。"
+        }
+      ]
+    },
+    {
+      "asset_id": "A1-SYN-03-PENDING",
+      "synthetic": true,
+      "display_name": "A1 演示机 #03（改装未生效/缺依据，测试用）",
+      "equipment_model": "A1",
+      "serial_number": "SYN-A1-0003",
+      "base_configuration_id": "630451-0200",
+      "base_document_version": "issue-B",
+      "base_option_code": "0150S",
+      "base_part_number": "2523928-0000",
+      "base_assembly_number": "2523930-0100",
+      "base_bom_position": "130",
+      "installed_source": {
+        "source_id": "SYN:ASSET:BINDINGS@1",
+        "doc_ref": "SYN-COMMISSION-A1-03",
+        "effective_from": "2026-01-01T00:00:00+00:00",
+        "status": "verified",
+        "note": "合成出厂基线，当前存在一条尚未生效且缺改装依据的待审核记录。"
+      },
+      "retrofits": [
+        {
+          "retrofit_id": "RF-2026-PEND",
+          "synthetic": true,
+          "title": "待生效改装记录（缺来源与复核，合成示例）",
+          "assembly_number": "2523930-0100",
+          "bom_position": "130",
+          "from_option_code": "0150S",
+          "to_option_code": "0200B",
+          "from_part_number": "2523928-0000",
+          "target_part_number": "2543074-0000",
+          "effective_from": "2099-01-01T00:00:00+00:00",
+          "effective_to": null,
+          "status": "pending_evidence",
+          "evidence_ref": null,
+          "approved_by": null,
+          "source_kind": "synthetic_retrofit_record",
+          "note": "缺少改装依据且未生效，应停在待补证直到有效记录经审核生效。"
+        }
+      ]
+    }
+  ]
+}

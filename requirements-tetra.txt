@@ -1,0 +1,3 @@
+# Optional offline PDF sample extraction dependencies; BM25 search needs neither.
+PyMuPDF==1.26.5
+Pillow==10.4.0

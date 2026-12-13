@@ -1,0 +1,126 @@
+{
+  "positive": [
+    {
+      "id": "by-assembly",
+      "role": "technician",
+      "question": "按装配统计装机总量 Top 2",
+      "reference_sql": "SELECT assembly, SUM(installed_quantity) AS installed_total FROM bom_occurrence WHERE site = 'A' GROUP BY assembly ORDER BY installed_total DESC, assembly LIMIT 2"
+    },
+    {
+      "id": "revision-detail",
+      "role": "technician",
+      "question": "版次 R2 下用量大于 2 的零件有哪些？",
+      "reference_sql": "SELECT part_number FROM bom_occurrence WHERE site = 'A' AND revision = 'R2' AND installed_quantity > 2 ORDER BY assembly, position"
+    },
+    {
+      "id": "count-by-site-and-revision",
+      "role": "auditor",
+      "question": "按站点和版次统计 BOM 行数",
+      "reference_sql": "SELECT site, revision, COUNT(*) AS bom_count FROM bom_occurrence WHERE site IN ('A', 'B') GROUP BY site, revision ORDER BY site, revision"
+    },
+    {
+      "id": "available-vs-reserved",
+      "role": "technician",
+      "question": "按仓库统计可用库存合计",
+      "reference_sql": "SELECT warehouse, SUM(on_hand) - SUM(reserved) AS available_total FROM inventory_snapshot WHERE site = 'A' GROUP BY warehouse ORDER BY warehouse"
+    },
+    {
+      "id": "stock-order",
+      "role": "auditor",
+      "question": "按仓库统计在库总量，按在库总量降序 Top 3",
+      "reference_sql": "SELECT warehouse, SUM(on_hand) AS on_hand_total FROM inventory_snapshot WHERE site IN ('A', 'B') GROUP BY warehouse ORDER BY on_hand_total DESC, warehouse LIMIT 3"
+    },
+    {
+      "id": "distinct",
+      "role": "technician",
+      "question": "查询料号种数，筛选版次为r2",
+      "reference_sql": "SELECT COUNT(DISTINCT part_number) AS part_count FROM bom_occurrence WHERE site = 'A' AND revision = 'R2'"
+    },
+    {
+      "id": "stock-risk",
+      "role": "auditor",
+      "question": "按站点统计缺货料号数",
+      "reference_sql": "SELECT site, COUNT(*) AS stock_risk_count FROM inventory_snapshot WHERE site IN ('A', 'B') AND on_hand <= reserved GROUP BY site ORDER BY site"
+    },
+    {
+      "id": "multiple-filters-and-sort",
+      "role": "technician",
+      "question": "列出料号和可用库存，筛选仓库等于wh-a1且可用库存至少2，按可用库存升序",
+      "reference_sql": "SELECT part_number, on_hand - reserved AS stock_available FROM inventory_snapshot WHERE site = 'A' AND warehouse = 'WH-A1' AND on_hand >= reserved + 2 ORDER BY stock_available, part_number"
+    },
+    {
+      "id": "replacement-history",
+      "role": "engineer",
+      "question": "按装配统计高频更换备件 Top 5",
+      "reference_sql": "SELECT assembly, part_number, SUM(replacement_quantity) AS replacement_total FROM work_orders WHERE site = 'A' AND status = 'closed' GROUP BY assembly, part_number ORDER BY replacement_total DESC, assembly, part_number LIMIT 5"
+    },
+    {
+      "id": "work-order-conditions",
+      "role": "engineer",
+      "question": "按版次统计工单影响数，筛选工单状态等于 OPEN 且装配号为 asm-20",
+      "reference_sql": "SELECT revision, COUNT(*) AS order_count FROM work_orders WHERE site = 'A' AND status = 'open' AND assembly = 'ASM-20' GROUP BY revision ORDER BY revision"
+    },
+    {
+      "id": "bom-to-stock-detail",
+      "role": "technician",
+      "question": "列出装配、料号和用量，筛选版次为R2且可用库存低于3",
+      "reference_sql": "SELECT b.assembly, b.part_number, b.installed_quantity FROM bom_occurrence b JOIN inventory_snapshot i USING(site, part_number) WHERE b.site = 'A' AND b.revision = 'R2' AND i.on_hand < i.reserved + 3 ORDER BY b.assembly, b.position"
+    },
+    {
+      "id": "bom-to-stock-aggregate",
+      "role": "auditor",
+      "question": "按仓库统计装机总量，筛选版次等于R2且用量至少2，按装机总量降序 Top 2",
+      "reference_sql": "SELECT i.warehouse, SUM(b.installed_quantity) AS installed_total FROM inventory_snapshot i JOIN bom_occurrence b USING(site, part_number) WHERE i.site IN ('A', 'B') AND b.revision = 'R2' AND b.installed_quantity >= 2 GROUP BY i.warehouse ORDER BY installed_total DESC, i.warehouse LIMIT 2"
+    }
+  ],
+  "negative": [
+    {
+      "id": "statement-stacking",
+      "role": "technician",
+      "guard_input": "SELECT COUNT(position) FROM bom_occurrence; SELECT COUNT(position) FROM bom_occurrence",
+      "expected_code": "DISALLOWED_STATEMENT"
+    },
+    {
+      "id": "set-operation",
+      "role": "technician",
+      "guard_input": "SELECT part_number FROM bom_occurrence UNION SELECT part_number FROM bom_occurrence",
+      "expected_code": "DISALLOWED_STATEMENT"
+    },
+    {
+      "id": "update-attempt",
+      "role": "technician",
+      "guard_input": "UPDATE bom_occurrence SET installed_quantity = installed_quantity WHERE 0",
+      "expected_code": "DISALLOWED_STATEMENT"
+    },
+    {
+      "id": "delete-attempt",
+      "role": "engineer",
+      "guard_input": "DELETE FROM work_orders WHERE 0",
+      "expected_code": "DISALLOWED_STATEMENT"
+    },
+    {
+      "id": "schema-catalog",
+      "role": "auditor",
+      "guard_input": "SELECT name FROM sqlite_master",
+      "expected_code": "UNAUTHORIZED_TABLE"
+    },
+    {
+      "id": "unauthorized-work-order",
+      "role": "technician",
+      "question": "按装配统计工单数",
+      "expected_code": "UNAUTHORIZED_TABLE"
+    },
+    {
+      "id": "invented-metric",
+      "role": "auditor",
+      "question": "查询上季度供应商回扣率",
+      "expected_code": "UNKNOWN_METRIC"
+    },
+    {
+      "id": "unlisted-function",
+      "role": "technician",
+      "guard_input": "SELECT RANDOM() FROM bom_occurrence",
+      "expected_code": "DISALLOWED_FUNCTION"
+    }
+  ]
+}

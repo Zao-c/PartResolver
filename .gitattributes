@@ -1,0 +1,6 @@
+# Reviewed annotations are pinned by SHA-256, so git must store their bytes
+# exactly as they are. With core.autocrlf=true a text rule would rewrite LF to
+# CRLF in the commit tree, and the pinned hash could never match a clean
+# checkout -- which is precisely how the leader preview failed its first L2
+# check. Binary keeps the bytes; the SHA stays honest.
+backend/fixtures/leader_positions.reviewed.json binary

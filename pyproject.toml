@@ -1,0 +1,94 @@
+# PartResolver -- installable package metadata.
+#
+# The project grew as a pile of script directories, so every entry point used to
+# prepend backend/ to sys.path by hand. That worked and was unreviewable: 25
+# copies of the same hack, each one a small lie about how imports resolve.
+# Declaring the packages here makes `import partresolver` a normal import.
+#
+# `pip install -e ".[dev]"` is the supported setup. The editable install writes
+# a .pth file, so it works offline and does not copy the tree.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "partresolver"
+version = "0.1.0"
+description = "Traceable engineering part retrieval baselines"
+requires-python = ">=3.9"
+
+# Runtime dependencies, aligned with backend/requirements-p3.txt. Kept in one
+# place so CI no longer assembles several ad-hoc pip install commands.
+dependencies = [
+    "PyYAML>=6,<7",
+    "PyMuPDF>=1.24",
+    "openpyxl>=3.1",
+    "sqlglot>=27,<28",
+]
+
+[project.optional-dependencies]
+# Everything needed to run and lint the suite.
+dev = [
+    "pytest>=7",
+    "ruff>=0.6",
+    "jsonschema>=4.20",
+]
+# The evaluation harnesses (P3 ChatBI, P3.5 MuddleBench, P4 OOD) additionally
+# need the LangGraph runtime.
+eval = [
+    "langgraph>=0.5,<0.6",
+]
+# Page-rendering checks that verify a drawing actually prints its reference.
+vision = [
+    "PyMuPDF>=1.24",
+]
+
+[tool.setuptools.packages.find]
+# The packages live one level down, so `where` is backend/ and the discovered
+# names are partresolver, runtime, workbench, evaluation and mcp_spare_parts --
+# exactly the names the code already imports.
+where = ["backend"]
+include = ["partresolver*", "runtime*", "workbench*", "evaluation*", "mcp_spare_parts*"]
+
+[tool.setuptools]
+# Tests, fixtures and compat shims are not part of the installed package.
+include-package-data = false
+
+[tool.ruff]
+target-version = "py39"
+line-length = 110
+exclude = [
+    ".venv",
+    ".pytest_tmp",
+    "experiments",
+    "frontend",
+    "backend/compat",
+]
+
+[tool.ruff.lint]
+# Deliberately narrow: the goal is "no undefined names, no unused imports, no
+# f-string bugs", not a reformatting campaign. A wide ruleset on a 20k-line
+# codebase would bury the signal under hundreds of style findings.
+select = [
+    "E9",    # syntax / IO errors
+    "F63",   # invalid print / assert usage
+    "F7",    # syntax-level errors
+    "F82",   # undefined names
+    "F401",  # unused imports
+    "F811",  # redefinition of an unused name
+    "F841",  # unused local variable
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests legitimately import things for side effects and reuse fixtures.
+"backend/tests/*" = ["F401", "F811"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend", "."]
+# Two tiers: public runs on a clean clone; authorized_data needs the licensed
+# Tetra Pak W3 corpus, which is never committed.
+markers = [
+    "authorized_data: requires licensed/private Tetra Pak W3 corpus",
+]

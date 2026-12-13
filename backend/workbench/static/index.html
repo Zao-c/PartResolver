@@ -1,0 +1,1975 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PartResolver · 工业备件与图纸决策工作台</title>
+<style>
+  :root{
+    --bg:#16181d; --panel:#1e2129; --panel2:#242833; --line:#2f3542;
+    --ink:#e6e9ef; --ink-dim:#9aa3b2; --ink-faint:#6b7484;
+    --accent:#4da3ff; --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+    --synth:#b184f5;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font:13px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  /* ---------- header ---------- */
+  header{
+    display:flex; gap:10px; align-items:center; flex-wrap:wrap;
+    padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line);
+  }
+  header .brand{font-weight:600; letter-spacing:.3px; white-space:nowrap}
+  header .brand small{color:var(--synth); font-weight:400}
+  input[type=text],select,textarea{
+    background:var(--panel2); border:1px solid var(--line); color:var(--ink);
+    border-radius:5px; padding:5px 8px; font:inherit; outline:none;
+  }
+  input[type=text]:focus,select:focus{border-color:var(--accent)}
+  #q{flex:1 1 340px; min-width:220px}
+  button{
+    background:var(--panel2); color:var(--ink); border:1px solid var(--line);
+    border-radius:5px; padding:5px 11px; font:inherit; cursor:pointer;
+  }
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button.primary{background:#1f4c7a; border-color:#2f6da8}
+  button:disabled{opacity:.45; cursor:not-allowed}
+  .spacer{flex:1}
+  .pill{
+    font-size:11px; padding:2px 7px; border-radius:10px;
+    background:var(--panel2); border:1px solid var(--line); color:var(--ink-dim);
+    white-space:nowrap;
+  }
+  .pill.ok{color:var(--ok); border-color:#2b5a33}
+  .pill.warn{color:var(--warn); border-color:#5a4a1d}
+  .pill.bad{color:var(--bad); border-color:#5f2b28}
+  .pill.synth{color:var(--synth); border-color:#4a3563}
+
+  /* ---------- three columns ---------- */
+  main{
+    flex:1; display:grid; min-height:0;
+    grid-template-columns:22% 48% 30%;
+  }
+  @media (max-width:1180px){ main{grid-template-columns:26% 44% 30%} }
+  section{min-width:0; min-height:0; display:flex; flex-direction:column; border-right:1px solid var(--line)}
+  section:last-child{border-right:none}
+  .colhead{
+    padding:6px 10px; font-size:11px; letter-spacing:.6px; text-transform:uppercase;
+    color:var(--ink-faint); background:var(--panel); border-bottom:1px solid var(--line);
+    display:flex; align-items:center; gap:6px; flex:0 0 auto;
+  }
+  .scroll{overflow:auto; flex:1; min-height:0}
+
+  /* left: assembly path */
+  .node{
+    padding:7px 10px; border-bottom:1px solid #262b35; cursor:default;
+  }
+  .node.assembly{background:#1b1f27}
+  .node .mono{font-family:ui-monospace,Consolas,monospace}
+  .node .row{display:flex; justify-content:space-between; gap:8px}
+  .node .meta{color:var(--ink-faint); font-size:11px}
+  .node.active{background:#20304a; box-shadow:inset 3px 0 0 var(--accent)}
+  .node.clickable{cursor:pointer}
+  .node.clickable:hover{background:#1f242e}
+
+  /* middle: drawing + BOM */
+  .split{display:flex; flex-direction:column; min-height:0; flex:1}
+  .drawing{flex:0 0 auto; border-bottom:1px solid var(--line); background:#0f1116}
+  .bomwrap{flex:1; min-height:0; display:flex; flex-direction:column}
+  .tabs{display:flex; gap:2px; padding:4px 8px; background:var(--panel); border-bottom:1px solid var(--line)}
+  .tabs button{padding:3px 10px; font-size:12px; border-radius:4px}
+  .tabs button.on{background:#20304a; border-color:var(--accent); color:#cfe4ff}
+  svg{display:block; width:100%; height:auto}
+  .pgwrap{background:#f2f2f2; display:flex; align-items:center; justify-content:center; min-height:190px; max-height:420px; overflow:hidden}
+  .pgwrap img{max-width:100%; max-height:420px; display:block; cursor:zoom-in}
+  .pgasset{position:relative;max-width:100%;min-width:0}
+  .pgwrap.hotspot-zoom{max-height:560px;overflow:auto;align-items:flex-start;justify-content:flex-start}
+  .pgwrap.hotspot-zoom .pgasset{flex:none;width:max(760px,100%);max-width:none}
+  .pgwrap.hotspot-zoom img{width:100%;max-height:none;cursor:zoom-out}
+  #sourcePageTag[hidden],#drawingHotspotZoom[hidden]{display:none}
+  .drawing-hotspot{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  .drawing-hotspot rect{fill:#ffc94055;stroke:#8b5200;stroke-width:2;vector-effect:non-scaling-stroke}
+  .drawing-hotspot polyline{fill:none;stroke:#008675;stroke-width:3;vector-effect:non-scaling-stroke}
+  .drawing-hotspot circle{fill:#008675;stroke:white;stroke-width:1.5;vector-effect:non-scaling-stroke}
+  .pgload{color:#5a6472; font-size:12px; padding:14px; text-align:center}
+  .sheetcap{padding:4px 10px; font-size:11px; color:var(--ink-faint); background:var(--panel); border-top:1px solid var(--line); display:flex; gap:8px; flex-wrap:wrap}
+
+  table{width:100%; border-collapse:collapse; font-size:12px}
+  th,td{padding:5px 8px; text-align:left; border-bottom:1px solid #262b35; white-space:nowrap}
+  th{position:sticky; top:0; background:var(--panel); color:var(--ink-faint);
+     font-weight:500; font-size:11px; text-transform:uppercase; letter-spacing:.4px; z-index:1}
+  tbody tr{cursor:pointer}
+  tbody tr:hover{background:#1f242e}
+  tbody tr.sel{background:#20304a; box-shadow:inset 2px 0 0 var(--accent)}
+  td.num{text-align:right; font-variant-numeric:tabular-nums}
+  .mono{font-family:ui-monospace,Consolas,monospace; font-size:11.5px}
+
+  /* right: evidence & confirmation */
+  .card{border-bottom:1px solid #262b35; padding:8px 10px}
+  .card h4{margin:0 0 6px; font-size:11px; letter-spacing:.6px; text-transform:uppercase; color:var(--ink-faint); font-weight:500}
+  .kv{display:grid; grid-template-columns:88px 1fr; gap:3px 8px; font-size:12px}
+  .kv dt{color:var(--ink-faint)}
+  .kv dd{margin:0; word-break:break-all}
+  .empty{color:var(--ink-faint); font-size:12px; padding:10px; text-align:center}
+  .reasons{list-style:none; margin:0; padding:0; font-size:12px}
+  .reasons li{
+    padding:5px 8px; margin-bottom:4px; border-radius:4px;
+    background:#2a1f1f; border:1px solid #5f2b28; color:#ffb4ae;
+  }
+  .reasons li.warn{background:#2a2418; border-color:#5a4a1d; color:#ffd98a}
+  .actions{display:flex; gap:6px; flex-wrap:wrap}
+  .formrow{display:flex; gap:6px; align-items:center; margin:4px 0}
+  .formrow label{color:var(--ink-faint); font-size:11px; min-width:52px}
+  .formrow input,.formrow select{flex:1; min-width:0}
+  #toast{
+    position:fixed; left:50%; bottom:18px; transform:translateX(-50%) translateY(20px);
+    background:#2a2f3a; border:1px solid var(--line); color:var(--ink);
+    padding:8px 14px; border-radius:6px; font-size:12px; opacity:0;
+    transition:opacity .18s, transform .18s; pointer-events:none; max-width:70vw; z-index:9;
+  }
+  #toast.show{opacity:1; transform:translateX(-50%) translateY(0)}
+  #toast.bad{border-color:#5f2b28; background:#2a1f1f}
+  #toast.ok{border-color:#2b5a33; background:#18251a}
+  .tag{
+    display:inline-block; font-size:10px; padding:0 4px; border-radius:3px;
+    background:#2b2340; color:var(--synth); border:1px solid #4a3563; margin-left:4px;
+  }
+  .tag.live{background:#1c2b1f; color:var(--ok); border-color:#2b5a33}
+  .statusbar{
+    flex:0 0 auto; padding:4px 12px; background:var(--panel); border-top:1px solid var(--line);
+    font-size:11px; color:var(--ink-faint); display:flex; gap:14px; flex-wrap:wrap;
+  }
+  .trace{
+    font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--ink-dim);
+    max-height:150px; overflow:auto; background:#12141a; border:1px solid #262b35;
+    border-radius:4px; padding:6px; white-space:pre-wrap; word-break:break-all;
+  }
+  .steps{display:flex; gap:4px; flex-wrap:wrap; font-size:11px}
+  .steps span{padding:1px 6px; border-radius:9px; background:var(--panel2); border:1px solid var(--line)}
+  .steps span.done{color:var(--ok); border-color:#2b5a33}
+  .sheet-btn{
+    padding:3px 10px; font-size:11.5px; border-radius:4px;
+    background:var(--panel2); color:var(--ink-dim); border:1px solid var(--line);
+    cursor:pointer; font-weight:500;
+  }
+  .sheet-btn:hover{border-color:var(--accent); color:var(--ink)}
+  .sheet-btn.on{background:#1f4c7a; border-color:var(--accent); color:#fff; font-weight:600}
+  #inventoryRiskLink,#workOrderImpactLink{text-decoration:none;white-space:nowrap}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">PartResolver · 工业备件与图纸决策工作台</div>
+  <input id="q" type="text" placeholder="中文维修描述，例如：进料机构更换垫圈 495765-0000 位号 100">
+  <select id="asset" title="设备资产（可选，决定装机与改装履历）">
+    <option value="">不限资产（通用查询）</option>
+    <option value="A1-SYN-01">A1-SYN-01（原装 0150S）</option>
+    <option value="A1-SYN-02">A1-SYN-02（已改装 0200S）</option>
+    <option value="A1-SYN-03-PENDING">A1-SYN-03-PENDING（改装待补证）</option>
+  </select>
+  <select id="cfg" title="设备配置">
+    <option value="630451-0200">配置 630451-0200</option>
+  </select>
+  <select id="ver" title="资料版次">
+    <option value="issue-B">版次 issue-B</option>
+    <option value="2003">版次 2003（历史）</option>
+  </select>
+  <button id="btnSearch" class="primary">查件</button>
+  <a id="inventoryRiskLink" class="sheet-btn" href="/inventory-risk.html?principal=eng%3Ademo">库存问数</a>
+  <a id="workOrderImpactLink" class="sheet-btn" href="/work-order-impact.html?principal=eng%3Ademo">工单影响</a>
+  <div class="spacer"></div>
+  <select id="role" title="操作身份（服务端判定权限）">
+    <option value="eng:demo" selected>工程师（审核/签发）</option>
+    <option value="tech:demo">技师（维修现场）</option>
+    <option value="auditor:demo">审计员（只读追溯）</option>
+  </select>
+  <span id="rolePill" class="pill">—</span>
+</header>
+
+<main>
+  <!-- ================= LEFT ================= -->
+  <section>
+    <div class="colhead">装配路径 / 候选<span class="spacer"></span><span id="candCount" class="pill">0</span></div>
+    <div class="scroll" id="left"></div>
+  </section>
+
+  <!-- ================= MIDDLE ================= -->
+  <section>
+    <div class="colhead">图纸与 BOM<span class="spacer"></span>
+      <button id="btnLeaderPreview" class="sheet-btn" type="button" title="为当前选中的 BOM 记录追踪候选引线（只读）">预览引线</button>
+      <span id="sheetPill" class="pill">—</span></div>
+    <div id="leaderPreviewStatus" class="sheetcap" hidden></div>
+    <div class="split">
+      <div class="drawing" id="drawingBox">
+        <div class="empty">尚未选择候选</div>
+      </div>
+      <div class="bomwrap">
+        <div class="tabs">
+          <button id="tabBom" class="on">BOM 清单</button>
+          <button id="tabTrace">检索追踪</button>
+        </div>
+        <div class="scroll" id="mid">
+          <div class="empty">检索后显示 BOM 行</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= RIGHT ================= -->
+  <section>
+    <div class="colhead">证据与确认<span class="spacer"></span><span id="reqPill" class="pill">无草稿</span></div>
+    <div class="scroll" id="right">
+      <div class="empty">选中一个 BOM 行以查看证据</div>
+    </div>
+  </section>
+</main>
+
+<div class="statusbar">
+  <span id="sb1">就绪</span>
+  <span id="sb2"></span>
+  <span class="spacer"></span>
+  <span id="sb3">SHA-256 证据核验 · 装机履历联动 · 审计全链路可追溯</span>
+</div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+// ------------------------------------------------------------------ state
+const S = {
+  principal: "eng:demo",
+  query: "",
+  assetId: "",
+  assets: [],
+  version: "issue-B",
+  configuration: "630451-0200",
+  search: null,          // /api/search result
+  selected: null,        // selected candidate (occurrence identity)
+  drawing: null,
+  bom: null,
+  caseResult: null,      // last /api/case result
+  requestId: null,
+  trace: null,
+  tab: "bom",
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const fmt = (n) => (n == null ? "—" : (Number.isInteger(+n) ? String(+n) : (+n).toFixed(2)));
+
+function toast(msg, kind) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.className = "show " + (kind || "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.className = kind || ""; }, 4200);
+}
+function sb(a, b) { $("sb1").textContent = a; if (b !== undefined) $("sb2").textContent = b; }
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  let body;
+  try { body = await res.json(); } catch (e) { body = { ok:false, error:"响应不是 JSON" }; }
+  if (!res.ok || body.ok === false) {
+    const err = new Error(body.error || ("HTTP " + res.status));
+    err.payload = body;
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+const get = (p, q) => api(p + (q ? "?" + new URLSearchParams(q) : ""));
+const post = (p, b) => api(p, {
+  method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(b||{})
+});
+
+// ------------------------------------------------------------------ identity
+let ROLE_TOKEN = 0;
+async function loadAssets() {
+  try {
+    const d = await get("/api/assets", { principal: S.principal });
+    S.assets = (d.result && d.result.assets) || [];
+    const sel = $("asset");
+    if (sel && S.assets.length) {
+      const prev = sel.value;
+      sel.innerHTML = '<option value="">不限资产（通用查询）</option>'
+        + S.assets.map(a => '<option value="' + esc(a.asset_id) + '">' + esc(a.display_name || a.asset_id) + '</option>').join("");
+      if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+      else if (S.assetId && [...sel.options].some(o => o.value === S.assetId)) sel.value = S.assetId;
+    }
+  } catch (e) { /* keep static fallback options */ }
+}
+
+async function loadIdentity() {
+  const principal = S.principal;
+  const roleToken = ++ROLE_TOKEN;
+  try {
+    const d = await get("/api/identity", { principal });
+    if (roleToken !== ROLE_TOKEN || principal !== S.principal) return;
+    const cur = d.current || {};
+    S.identity = cur;
+    const perms = cur.permissions || [];
+    const known = cur.known;
+    $("rolePill").textContent = known
+      ? (cur.principal_id + " · " + (cur.roles||[]).join("/") + (perms.length? "" : " · 无权限"))
+      : (cur.principal_id + " · 未知身份");
+    $("rolePill").className = "pill " + (known ? (perms.includes("case:read") ? "ok" : "") : "bad");
+    $("btnSearch").disabled = !perms.includes("case:observe");
+  } catch (e) {
+    if (roleToken !== ROLE_TOKEN || principal !== S.principal) return;
+    toast("身份读取失败：" + e.message, "bad");
+  }
+}
+
+function newTaskThread(assetId) {
+  const tag = (assetId || "GEN").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 14) || "GEN";
+  const rand = (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID().slice(0, 8)
+    : (Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+  return "WB-" + tag + "-" + rand;
+}
+
+function clearRememberedCase() {
+  if (location.hash && location.hash.includes("case=")) {
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
+  }
+}
+
+// ------------------------------------------------------------------ search
+async function doSearch() {
+  const text = $("q").value.trim();
+  if (!text) { toast("请先输入维修描述", "bad"); return; }
+  S.query = text; S.version = $("ver").value; S.configuration = $("cfg").value; S.assetId = ($("asset") && $("asset").value) || "";
+  // A new search describes a NEW problem. Drop EVERYTHING that belonged to the
+  // previous one: the thread (or a later supplement appends to the wrong case)
+  // and the stale case result (or choosePosition thinks a case already exists
+  // and sends position-only under a thread that has no observation yet -- which
+  // is exactly how F01 recovery kept failing with
+  // claimed_position_absent_from_candidates).
+  if (!S.resumingBlockedCase) {
+    S.thread = null;
+    S.caseResult = null;
+    S.requestId = null;
+    S.delivery = null;
+    S.baseCaseId = null;
+    clearRememberedCase();
+  }
+  // The previous selection and its drawing belong to the previous query. Left
+  // in place, the F01 screen still showed P01's page 480 / BOM 481, which reads
+  // as "this case cites 480" -- a wrong citation is worse than a blank panel.
+  S.selected = null;
+  S.drawing = null;
+  S.bom = null;
+  REAL_PAGE = { key: null, promise: null };
+  // Advance ALL operation tokens together: starting a new search invalidates
+  // any in-flight row lookup, selection fetch, case open, or confirmation from
+  // the previous query before its response can touch UI state.
+  const token = ++SEARCH_TOKEN;
+  ++SELECT_TOKEN;
+  ++CASE_TOKEN;
+  S.searching = true;      // blocks selecting a stale row mid-refresh
+  sb("检索中…");
+  try {
+    const searchParams = {
+      text, version: S.version, configuration: S.configuration, principal: S.principal
+    };
+    if (S.assetId) searchParams.asset_id = S.assetId;
+    const d = await get("/api/search", searchParams);
+    if (token !== SEARCH_TOKEN) return;   // a newer search owns the screen
+    S.search = d.result;
+    S.selected = null; S.drawing = null; S.bom = null; S.trace = null;
+    sb("检索完成：" + (S.search.status || "?") + " · " + (S.search.candidates||[]).length + " 个候选");
+  } catch (e) {
+    if (token !== SEARCH_TOKEN) return;
+    S.search = null;
+    sb("检索被拒绝");
+    toast("检索失败：" + e.message, "bad");
+  } finally {
+    // Clear the in-flight flag BEFORE painting: renderLeft() shows the loading
+    // placeholder while S.searching is true, so painting inside try() left the
+    // column stuck on "正在检索" even though the data had arrived.
+    if (token === SEARCH_TOKEN) {
+      S.searching = false;
+      renderLeft(); renderMiddle(); renderRight();
+    }
+  }
+
+  // A clarification ("several physical positions") is a BLOCKED CASE, not an
+  // empty search. The acceptance requires it to have a visible case id that
+  // survives a refresh, so open the case now -- read-only for anything else --
+  // and remember it. Selecting a position later supplements THAT case.
+  const res = S.search || {};
+  if (token === SEARCH_TOKEN
+      && (res.status === "clarify" || res.decision === "clarify")
+      && !(res.candidates || []).length && resumeEligible()) {
+    const ctx = caseContext();
+    const openThread = S.thread || newTaskThread(ctx.assetId);
+    const caseToken = ++CASE_TOKEN;
+    try {
+      const opened = await post("/api/case", {
+        principal_id: ctx.principal,
+        thread: openThread,
+        text: ctx.query, version: ctx.version, configuration: ctx.configuration,
+        asset_id: ctx.assetId || null,
+        quantity: 1,
+        // NO confirmed_by: opening the blocked case is an OBSERVATION, not a
+        // confirmation. Passing confirmed_by here made a technician attempt a
+        // confirmation they are not allowed to make, so the call was refused and
+        // no case id existed to survive a refresh.
+        confirmed_by: null
+      });
+      // Only apply while the search this open belonged to is STILL the current
+      // one. A late F01 open must not become the context of a later P01 search.
+      if (caseToken !== CASE_TOKEN || !caseContextCurrent(ctx)) return;
+      if (opened.result && opened.result.case_id) {
+        S.caseResult = opened.result;
+        S.thread = opened.result.thread || openThread;
+        S.baseCaseId = opened.result.case_id;
+        rememberCase(opened.result.case_id);
+        renderRight();
+        sb("已建立待补证维修单 " + opened.result.case_id + "（需求单与明细均为 0）");
+      }
+    } catch (e) {
+      // A technician cannot open a case; the clarification is still shown.
+      if (caseToken !== CASE_TOKEN || !caseContextCurrent(ctx)) return;
+    }
+  }
+}
+
+// Only a principal who may create cases should auto-open the blocked case.
+function resumeEligible() {
+  const perms = (S.identity && S.identity.permissions) || [];
+  return perms.includes("case:create");
+}
+
+// ------------------------------------------------------------------ left
+function renderLeft() {
+  const box = $("left");
+  const r = S.search;
+  $("candCount").textContent = r ? (r.candidates||[]).length : 0;
+  // While a re-search is in flight the previously painted rows must NOT be
+  // clickable: they belong to the previous edition/configuration.
+  if (S.searching) { box.innerHTML = '<div class="empty">正在按当前版本检索…</div>'; return; }
+  if (!r) { box.innerHTML = '<div class="empty">输入维修描述后点「查件」</div>'; return; }
+
+  let h = "";
+  h += '<div class="node assembly">'
+     + '<div class="row"><strong>查询结果</strong><span class="pill">' + esc(r.status||"—") + '</span></div>'
+     + '<div class="meta">' + esc(r.verdict_reason || "") + '</div>'
+     + '</div>';
+
+  if (r.asset_context && r.asset_context.applicable) {
+    const ac = r.asset_context;
+    const okAc = ac.status === "ok";
+    h += '<div class="node assembly" style="background:' + (okAc ? '#182434' : '#2a2418') + '">'
+       + '<div class="row"><strong>资产上下文：' + esc(ac.asset_id || "未指定") + '</strong>'
+       + '<span class="pill ' + (okAc ? 'ok' : 'warn') + '">' + esc(ac.effective_option_code || ac.code || ac.status) + '</span></div>'
+       + '<div class="meta">' + esc(ac.basis_summary || ac.message || "") + '</div>';
+    if (okAc && (ac.excluded_options || []).length) {
+      h += '<div class="meta" style="margin-top:3px">已排除同位号备件：'
+         + ac.excluded_options.map(x => esc(x.part_number) + '（' + esc(x.reason) + '）').join('；') + '</div>';
+    }
+    h += '</div>';
+  }
+
+  const cs = r.candidates || [];
+  if (!cs.length) {
+    h += '<div class="empty">没有可确认的候选';
+    if (r.clarification) {
+      const cm = typeof r.clarification === 'string'
+        ? r.clarification
+        : (r.clarification.message || r.clarification.question || r.clarification.reason || '');
+      if (cm) h += '<br>' + esc(cm);
+    }
+    h += '</div>';
+  }
+  cs.forEach((c, i) => {
+    const sel = S.selected && S.selected.occurrence_id === c.occurrence_id;
+    h += '<div class="node clickable' + (sel ? ' active' : '') + '" data-i="' + i + '">'
+       + '<div class="row"><span class="mono">' + esc(c.part_number) + '</span>'
+       + '<span class="meta">位号 ' + esc(c.bom_position) + '</span></div>'
+       + '<div class="meta">装配 ' + esc(c.assembly_number) + ' · BOM 用量 ' + fmt(c.quantity) + '</div>'
+       + '<div class="meta">第 ' + esc(c.pdf_page) + ' 页 · ' + esc(c.document_id) + '</div>'
+       + '</div>';
+  });
+
+  // F01-style refusal: the part exists at several positions, so the service
+  // returns status=clarify with ZERO candidates -- by design, a listing must
+  // never become a draftable candidate. But the user then needs a way to say
+  // WHICH position. Without this the case is unrecoverable in the UI.
+  if (r.status === "clarify" || r.decision === "clarify") {
+    const cl = r.clarification || {};
+    const needAsset = cl.policy === "asset_context_required";
+    h += '<div class="node assembly" style="background:#2a2418">'
+       + '<div class="row"><strong>' + (needAsset ? '待补证：需要有效资产与改装依据' : '待补证：需要位号') + '</strong><span class="pill warn">clarify</span></div>'
+       + '<div class="meta">' + esc(r.verdict_reason || "多个位号") + '</div>'
+       + '<div class="meta" style="margin-top:4px">' + esc(cl.ask || "请指定物理位号后再确认") + '</div>'
+       + '<div class="meta">补证前不会生成任何草稿。</div></div>';
+    if ((r.position_options || []).length) {
+      h += '<div class="node"><div class="meta">可选位号：</div>';
+      (r.position_options || []).forEach((p) => {
+        // The assembly is part of the identity, not decoration: A023.1 exists
+        // in two assemblies of this manual (2562330-0100 -> 359241-0228 and
+        // 2562331-0100 -> 551922-0000). Sending only the position made the
+        // backend resolve an ambiguous row; /api/row refuses that honestly, and
+        // this button carries what is needed to name exactly one row.
+        h += '<button class="posbtn" data-pos="' + esc(p.bom_position)
+           + '" data-assembly="' + esc(p.assembly_number || '') + '">'
+           + esc(p.bom_position) + ' · 装配 ' + esc(p.assembly_number) + '</button> ';
+      });
+      h += '</div>';
+    }
+  }
+  if (r.status === "answer_assembly_bom" || (cs.length > 1)) {
+    h += '<div class="node"><div class="meta">此结果有多个位号，必须选定一个位号才能确认：'
+       + '待补证（服务端不会替你猜）。</div></div>';
+  }
+  box.innerHTML = h;
+  box.querySelectorAll(".node.clickable").forEach((el) => {
+    el.onclick = () => selectCandidate(+el.dataset.i);
+  });
+  box.querySelectorAll(".posbtn").forEach((el) => {
+    el.onclick = () => choosePosition(el.dataset.pos, el.dataset.assembly);
+  });
+}
+
+// F01 recovery: re-run the SAME thread with the chosen position. The server
+// inherits the original description from the case, so an empty text is correct
+// here -- "just add the position" must not start a new problem.
+async function choosePosition(pos, assembly) {
+  if (!pos) return;
+  // R09 rework6: lock the ENTIRE operation context and bump the unique
+  // operation token synchronously at click time, BEFORE any async request is
+  // issued. Establish S.thread first so a null-thread click does not invalidate
+  // its own context snapshot right after capturing it.
+  const thread = S.thread || newTaskThread(effectiveAssetId());
+  S.thread = thread;
+  const caseToken = ++CASE_TOKEN;
+  const ctx = positionContext(pos, assembly, thread, caseToken);
+  const qty = Number(($("qty") && $("qty").value) || 1);
+  sb("正在补位号 " + ctx.position + " …");
+  try {
+    // STEP 1 -- READ the row this position names, verify the operation is still
+    // current, and only THEN select it BEFORE any confirmation is written.
+    const bound = await resolvePositionRow(ctx.position, ctx.assembly, { ctx, caseToken });
+    if (!bound || !positionCurrent(ctx, caseToken)) return;
+    // If the blocked case was not auto-opened yet (e.g. searched as technician,
+    // then switched to engineer and clicked a position), open the observation
+    // first WITHOUT confirmed_by, then submit the bound confirmation against
+    // the SAME thread.
+    if (!S.caseResult || !S.caseResult.case_id) {
+      const opened = await post("/api/case", {
+        principal_id: ctx.principal, thread: ctx.thread, text: ctx.query,
+        version: ctx.version, configuration: ctx.configuration,
+        asset_id: ctx.assetId || null,
+        quantity: qty,
+        confirmed_by: null
+      });
+      if (!positionCurrent(ctx, caseToken)) return;
+      S.caseResult = opened.result;
+      if (opened.result && opened.result.thread) S.thread = opened.result.thread;
+      if (opened.result && opened.result.case_id) {
+        S.baseCaseId = opened.result.case_id;
+        ctx.caseId = opened.result.case_id;
+        rememberCase(opened.result.case_id);
+      }
+      ctx.thread = S.thread;
+    }
+    // STEP 2 -- confirm THAT row using the locked effective configuration and
+    // bound occurrence/evidence/document_version identity.
+    const docVersionId = bound.document_version_id
+      || (S.search && S.search.document_version_id) || null;
+    const d = await post("/api/case", {
+      principal_id: ctx.principal,
+      thread: ctx.thread,
+      text: "",
+      version: ctx.version,
+      configuration: ctx.configuration,
+      asset_id: ctx.assetId || null,
+      position: ctx.position,
+      quantity: qty,
+      occurrence_id: bound.occurrence_id || null,
+      evidence_id: bound.evidence_id || null,
+      document_version_id: docVersionId,
+      confirmed_by: ctx.principal
+    });
+    if (!positionCurrent(ctx, caseToken)) return;
+    S.thread = (d.result && d.result.thread) || ctx.thread;
+    ctx.thread = S.thread;
+    S.caseResult = d.result;
+    if (d.result && d.result.case_id) {
+      ctx.caseId = d.result.case_id;
+      rememberCase(d.result.case_id);
+    }
+    // Re-link the middle column to the occurrence this case actually approved,
+    // binding our own select token synchronously so a concurrent selection made
+    // while drawing/BOM loads will still invalidate our final status/toast.
+    const line = (((d.result && d.result.readback) || {}).lines || [])[0];
+    if (line && line.occurrence_id) {
+      const reselected = await selectRow(
+        { ...bound, ...lineValue(line), quantity: line.bom_quantity },
+        { onSelectToken: (t) => { ctx.selection = t; } }
+      );
+      if (!reselected || !positionCurrent(ctx, caseToken)) return;
+    } else {
+      renderMiddle(); renderDrawing(); renderRight();
+    }
+    const st = d.result.status;
+    const sameCase = !S.baseCaseId || d.result.case_id === S.baseCaseId;
+    sb("补证结果：" + st + (sameCase ? "（同一 Case）" : "（Case 变了！）"));
+    toast(st === "REQUEST_DRAFTED"
+            ? ("已补位号 " + ctx.position + " 并生成草稿" + (sameCase ? "" : " ⚠ Case 不同"))
+            : ("补证未出单：" + st),
+          st === "REQUEST_DRAFTED" ? "ok" : "bad");
+  } catch (e) {
+    if (!positionCurrent(ctx, caseToken)) return;
+    toast("补证被拒绝：" + e.message, "bad");
+    sb("补证被拒绝");
+  }
+}
+
+// Read the exact BOM row a physical position names, in the locked edition and
+// effective configuration, and select it ONLY if this operation is still current.
+async function resolvePositionRow(pos, assembly, gate) {
+  const ctx = gate && gate.ctx;
+  const caseToken = gate ? gate.caseToken : undefined;
+  const reqVersion = ctx ? ctx.version : effectiveVersion();
+  const reqConfig = ctx ? ctx.configuration : effectiveConfiguration();
+  const reqPrincipal = ctx ? ctx.principal : S.principal;
+  const d = await get("/api/row", {
+    version: reqVersion, assembly: assembly || "", position: String(pos),
+    configuration: reqConfig, principal: reqPrincipal
+  });
+  // Discard stale responses BEFORE selectRow() can touch S.selected or trigger
+  // drawing/BOM fetches, and BEFORE any /api/case write can follow.
+  if (ctx && !positionCurrent(ctx, caseToken)) return null;
+  const row = d.result;
+  // Claim our own selection token synchronously when selectRow increments
+  // SELECT_TOKEN, NOT after selectRow's async drawing/BOM fetches return
+  // (otherwise a concurrent selection during those fetches would be adopted).
+  const selectedOk = await selectRow(row, {
+    refetch: true,
+    onSelectToken: ctx ? (t) => { ctx.selection = t; } : null
+  });
+  if (!selectedOk || (ctx && !positionCurrent(ctx, caseToken))) return null;
+  return row;
+}
+
+// ------------------------------------------------------------------ select
+// ONE selection entry point for ALL THREE entrances: the left candidate list,
+// the middle BOM row and the F01 position button. R09 reacceptance3 P1 was that
+// the middle column assigned S.selected itself, so it neither bumped the token
+// nor dropped the previous drawing: clicking A022.1 (page 469) showed row 469
+// while the still-cached issue-B page 471 stayed on screen and the "current"
+// page label still said 471. There is exactly one function that changes a
+// selection now, and it always bumps the token and invalidates the evidence.
+let SELECT_TOKEN = 0;
+let DRAWING_ACCESS = 0;
+// A search is a selection context too: its answer is only applied while it is
+// still the newest one.
+let SEARCH_TOKEN = 0;
+// Operation token shared across blocked-case open, F01 position supplement and
+// draft submission. Any newer case action, search or edition/config switch
+// advances it so late responses cannot overwrite the current context.
+let CASE_TOKEN = 0;
+
+function effectiveConfiguration() {
+  return S.configuration
+      || (S.caseResult && (S.caseResult.bound_configuration
+                           || S.caseResult.requested_configuration
+                           || S.caseResult.configuration))
+      || ($("cfg") && $("cfg").value)
+      || "";
+}
+
+function effectiveVersion() {
+  return S.version
+      || (S.caseResult && (S.caseResult.bound_version
+                           || S.caseResult.requested_version
+                           || S.caseResult.version))
+      || ($("ver") && $("ver").value)
+      || "";
+}
+
+function effectiveAssetId() {
+  return S.assetId
+      || (S.caseResult && S.caseResult.asset_id)
+      || ($("asset") && $("asset").value)
+      || "";
+}
+
+function caseContext() {
+  return {
+    search: SEARCH_TOKEN,
+    thread: S.thread,
+    query: S.query,
+    assetId: effectiveAssetId(),
+    version: effectiveVersion(),
+    configuration: effectiveConfiguration(),
+    principal: S.principal
+  };
+}
+
+function caseContextCurrent(ctx) {
+  return Boolean(ctx)
+      && ctx.search === SEARCH_TOKEN
+      && ctx.thread === S.thread
+      && ctx.query === S.query
+      && (ctx.assetId || "") === (effectiveAssetId() || "")
+      && ctx.version === effectiveVersion()
+      && ctx.configuration === effectiveConfiguration()
+      && ctx.principal === S.principal;
+}
+
+// A position click locks the target case/thread, search token, edition,
+// effective configuration, principal, position and selection token up front.
+function positionContext(pos, assembly, thread, caseToken) {
+  return {
+    caseToken: caseToken === undefined ? CASE_TOKEN : caseToken,
+    search: SEARCH_TOKEN,
+    thread: thread === undefined ? S.thread : thread,
+    caseId: (S.caseResult && S.caseResult.case_id) || null,
+    query: S.query,
+    version: effectiveVersion(),
+    configuration: effectiveConfiguration(),
+    principal: S.principal,
+    assembly: assembly || "",
+    position: String(pos),
+    selection: SELECT_TOKEN
+  };
+}
+
+function positionCurrent(ctx, caseToken) {
+  const tok = caseToken === undefined ? (ctx && ctx.caseToken) : caseToken;
+  const activeCaseId = (S.caseResult && S.caseResult.case_id) || null;
+  return Boolean(ctx)
+      && tok === CASE_TOKEN
+      && ctx.search === SEARCH_TOKEN
+      && ctx.thread === S.thread
+      && (!ctx.caseId || !activeCaseId || ctx.caseId === activeCaseId)
+      && ctx.query === S.query
+      && ctx.version === effectiveVersion()
+      && ctx.configuration === effectiveConfiguration()
+      && ctx.principal === S.principal
+      && ctx.selection === SELECT_TOKEN;
+}
+
+async function selectRow(c, opts) {
+  if (!c) return false;
+  const refetch = !opts || opts.refetch !== false;
+  // A version/config switch re-runs the search asynchronously. If the user (or a
+  // script) clicks a row painted for the PREVIOUS edition before that search
+  // lands, the selection would belong to the old edition while S.version already
+  // names the new one -- the cross-edition submit the acceptance caught.
+  if (S.searching) {
+    toast("正在按当前版本重新查件，请稍候", "bad");
+    return false;
+  }
+  // Identity travels as a VALUE, not as an index into a list that a late
+  // response can replace under the click.
+  S.selected = c;
+  const token = ++SELECT_TOKEN;
+  // A new record invalidates any overlay drawn for the previous one.
+  clearLeaderPreview();
+  if (opts && typeof opts.onSelectToken === "function") {
+    opts.onSelectToken(token);
+  }
+  if (!refetch) {
+    // Re-binding the SAME occurrence to the current search result (draftCase's
+    // stale-node repair): the evidence stays valid, but the token still moves so
+    // an in-flight response for the old object is dropped. No re-fetch.
+    renderLeft(); renderMiddle(); renderRight();
+    return true;
+  }
+  S.drawing = null;
+  S.bom = null;
+  clearLeaderPreview();
+  renderLeft(); renderMiddle();
+  // Draw the "locating" state FIRST. Previously the drawing area was only
+  // rendered after both HTTP calls resolved, so any screenshot or assertion
+  // taken between the click and the response saw "尚未选择候选" while the rest
+  // of the UI already showed the selection. That is what the browser run hit.
+  renderDrawing(); renderRight();
+  sb("已选中 " + c.part_number + " @ " + c.bom_position + "（第 " + c.pdf_page + " 页）");
+  await Promise.all([loadDrawing(c, token), loadBom(c, token)]);
+  if (token !== SELECT_TOKEN) return false;   // a newer selection won
+  renderMiddle(); renderDrawing(); renderRight();
+  return true;
+}
+
+function selectCandidate(i) {
+  const c = ((S.search || {}).candidates || [])[i];
+  if (!c) return;
+  return selectRow(c);
+}
+
+// Resolve a middle-column BOM row to the value it should select. Prefer the
+// CURRENT search candidate (it carries document_version_id); otherwise build the
+// same shape from the BOM row, which already has the occurrence identity.
+function lineValue(line) {
+  return {
+    part_number: line.part_number, assembly_number: line.assembly_number,
+    bom_position: line.bom_position, quantity: line.quantity,
+    occurrence_id: line.occurrence_id, evidence_id: line.evidence_id,
+    pdf_page: line.pdf_page, document_id: line.document_id,
+    document_version_id: line.document_version_id
+  };
+}
+function rowValue(line) {
+  return ((S.search || {}).candidates || [])
+    .find((x) => x.occurrence_id === line.occurrence_id) || lineValue(line);
+}
+
+async function loadDrawing(c, token) {
+  const mine = token === undefined ? SELECT_TOKEN : token;
+  // Freeze the edition this request is FOR. Checking only the token is enough
+  // for "a newer selection won", but the acceptance also reproduced a slow
+  // response for the SAME page number in a DIFFERENT edition (both editions have
+  // a page 471) painting over the current one. The request therefore carries the
+  // edition it asked about, and the answer is only applied if that edition is
+  // still the active one.
+  const version = S.version;
+  const principal = S.principal;
+  const access = DRAWING_ACCESS;
+  try {
+    const d = await get("/api/drawing", {
+      assembly: c.assembly_number, version, principal,
+      // Without the occurrence the service can only report the assembly's FIRST
+      // BOM page. A023.1/A025.1 live on 471, so the row must name itself.
+      occurrence: c.occurrence_id || ""
+    });
+    if (mine !== SELECT_TOKEN || version !== S.version || access !== DRAWING_ACCESS) return;
+    S.drawing = d.result;
+  } catch (e) {
+    if (mine !== SELECT_TOKEN || version !== S.version || access !== DRAWING_ACCESS) return;
+    S.drawing = { found:false, reason: e.message };
+  }
+}
+
+async function loadBom(c, token) {
+  const mine = token === undefined ? SELECT_TOKEN : token;
+  const version = S.version;
+  const configuration = effectiveConfiguration();
+  try {
+    const d = await get("/api/bom", {
+      assembly: c.assembly_number, version, configuration, principal: S.principal
+    });
+    if (mine !== SELECT_TOKEN || version !== S.version) return;
+    S.bom = d.result;
+  } catch (e) {
+    if (mine !== SELECT_TOKEN || version !== S.version) return;
+    S.bom = { lines: [], error: e.message };
+  }
+}
+
+// ------------------------------------------------------------------ drawing (REAL page)
+// R09: the owner authorised public_demo for the catalogue, so the middle column
+// now shows the REAL original page. The synthetic schematic stays as the
+// fallback used when the service refuses (permission downgraded, PyMuPDF
+// missing, page out of range) -- the UI must degrade, not lie.
+let REAL_PAGE = { key: null, promise: null };
+
+function loadRealPage(page, version, principal) {
+  const key = JSON.stringify([page, version, principal]);
+  if (REAL_PAGE.key === key) return REAL_PAGE.promise;
+  const promise = get("/api/page", { page, version, dpi: 150, principal })
+    .then(d => ({ data: d.result }))
+    .catch(e => {
+      if (REAL_PAGE.promise === promise) REAL_PAGE = { key: null, promise: null };
+      return { error: (e.payload && e.payload.code) || e.message };
+    });
+  REAL_PAGE = { key, promise };
+  return promise;
+}
+
+// ------------------------------------------------------------------ drawing (SYNTHETIC sheet)
+// The real catalogue PDF is authorized for local read/quote only; its
+// public_demo permission is PENDING. So the workbench draws its own schematic
+// sheet and states that plainly instead of rendering the original page.
+// Which real page is on screen: the assembly drawing, or the BOM listing page.
+// false = show the assembly DRAWING, true = show the BOM page.
+// R09 rework #3: the ternary and the click handler disagreed about this flag,
+// so clicking "装配图" showed the BOM page and clicking "BOM" showed the
+// drawing. One flag, one meaning, used the same way everywhere.
+let SHOW_BOM_PAGE = true;   // default view is the selected row's BOM page
+let DRAWING_RENDER = 0;
+
+async function renderDrawing() {
+  const generation = ++DRAWING_RENDER;
+  const box = $("drawingBox");
+  const d = S.drawing;
+  if (!S.selected) { box.innerHTML = '<div class="empty">尚未选择候选</div>'; return; }
+  if (!d) { box.innerHTML = '<div class="empty">图纸定位中…</div>'; return; }
+
+  const okFound = d.found;
+  const drawPage = okFound ? d.drawing_pdf_page : null;
+  // Prefer THIS ROW's own BOM page (from the occurrence); the assembly's first
+  // BOM page is only a fallback. A023.1 sits on 471 while the assembly starts
+  // at 469 -- showing 469 for a row that is on 471 is a wrong citation.
+  const bomPage = (d.occurrence_pdf_page
+                   || (S.selected && S.selected.pdf_page)
+                   || d.bom_pdf_page) || null;
+  // Default to the page the SELECTED ROW lives on, so the middle column always
+  // cites the evidence the user picked. The assembly drawing stays one click
+  // away. Previously the drawing page was shown first and the row's own BOM
+  // page was only visible after clicking -- one of them said 469 for a row on
+  // 471, which reads as a wrong citation.
+  const page = SHOW_BOM_PAGE ? bomPage : drawPage;
+  const ref = d.drawing_reference || "—";
+  const verified = (d.verification === "verified");
+  $("sheetPill").textContent = page
+    ? ("原厂页 " + page + " 页 · " + (verified ? "SHA 已核验" : "待核验"))
+    : "图纸未定位";
+  $("sheetPill").className = "pill " + (okFound && verified ? "ok" : "warn");
+
+  // Draw the frame immediately, then fill in the image when the PNG arrives.
+  box.innerHTML = (page
+    ? '<div class="pgwrap"><div class="pgload" id="pgload">加载原厂页…</div>'
+      + '<div class="pgasset"><img id="pgimg" style="display:none" alt="原厂页 ' + page + '"></div></div>'
+    : '<div class="empty">没有可显示的页号</div>')
+    + sheetFooter(page, bomPage, okFound, verified, d);
+
+  // Expose which page is on screen so acceptance can assert the ACTUAL rendered
+  // page, not just the label. Also used to reject stale image responses.
+  // `renderSeq` identifies THIS render call. A preview request is bound to the
+  // render that produced the sheet it was asked for, so leaving the sheet and
+  // coming back -- even to the very same page -- makes the old request stale.
+  const sheet = { page: page, mode: SHOW_BOM_PAGE ? "bom" : "drawing",
+                     drawing: drawPage, bom: bomPage, version: S.version,
+                     token: SELECT_TOKEN, principal: S.principal,
+                     occurrence: S.selected.occurrence_id,
+                     renderSeq: generation,
+                     // Set true only after the ORIGINAL image decoded, is on
+                     // screen, and its bytes matched the edition. A preview may
+                     // only be drawn on top of a sheet in this state.
+                     imageVerified: false };
+  window.__sheet = sheet;
+  // A new sheet invalidates any overlay drawn for the previous one.
+  if (typeof clearLeaderPreview === "function") clearLeaderPreview();
+  box.querySelectorAll("[data-sheet]").forEach(el => {
+    el.onclick = () => {
+      SHOW_BOM_PAGE = el.dataset.sheet === "bom";
+      renderDrawing();
+    };
+  });
+  if (!page) return;
+  const { data, error } = await loadRealPage(page, sheet.version, sheet.principal);
+  const isCurrent = () => generation === DRAWING_RENDER && window.__sheet === sheet
+    && sheet.token === SELECT_TOKEN && sheet.version === S.version && sheet.principal === S.principal
+    && sheet.occurrence === S.selected?.occurrence_id;
+  if (!isCurrent()) return;
+  const img = $("pgimg");
+  const load = $("pgload");
+  if (!img) return;
+  // Superseded checks the RENDERED SHEET (page + edition + token), not just the
+  // page number: 471 exists in both editions, so a page-only check accepted a
+  // late image from the other edition's 471.
+  const showFallback = reason => {
+    if (!isCurrent()) return;
+    img.style.display = "none";
+    if (load) {
+      load.innerHTML = '原厂页不可显示：' + esc(reason || "未收到图像")
+        + '<br><span style="font-size:11px">已切换为装配结构示意图</span>';
+    }
+    box.insertAdjacentHTML("beforeend", syntheticSheet(S.selected, d, okFound, drawPage, bomPage, ref));
+  };
+  if (data && data.png_base64) {
+    img.onload = () => {
+      if (!isCurrent()) return;
+      img.style.display = "block";
+      if (load) load.style.display = "none";
+      $("sourcePageTag").hidden = false;
+      // The image is decoded AND on screen. Only a byte-verified original may
+      // carry a candidate overlay; a mismatched edition stays unverified.
+      sheet.imageVerified = !!data.sha_matches;
+      if (sheet.mode === "drawing") paintDrawingHotspot(img, d.hotspots, data, sheet);
+      const style = $("pgsha");
+      style.textContent = (data.sha_matches ? "✓ 字节与版次一致 " : "⚠ 字节与版次不一致 ")
+        + String(data.pdf_sha256 || "").slice(0, 12) + "…";
+      style.style.color = data.sha_matches ? "var(--ok)" : "var(--bad)";
+    };
+    img.onerror = () => showFallback("图像无法解码");
+    img.src = "data:image/png;base64," + data.png_base64;
+    img.onclick = () => {
+      if (img.parentElement.querySelector(".drawing-hotspot")) $("drawingHotspotZoom").click();
+      else window.open(img.src, "_blank");
+    };
+  } else {
+    showFallback(error);
+  }
+}
+
+function paintDrawingHotspot(img, hotspots, data, sheet) {
+  const hotspot = (hotspots || []).find(item => item.occurrence_id === sheet.occurrence);
+  if (!hotspot || !data.sha_matches || data.rotation !== 0
+      || data.pdf_sha256 !== hotspot.pdf_sha256 || data.page !== sheet.page || data.page !== hotspot.page
+      || !Array.isArray(data.page_rect) || data.page_rect.length !== 4
+      || !hotspot.page_rect.every((value, index) => value === data.page_rect[index])) return;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const [x, y, right, bottom] = hotspot.page_rect;
+  svg.setAttribute("viewBox", [x, y, right - x, bottom - y].join(" "));
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.classList.add("drawing-hotspot");
+  svg.dataset.occurrence = hotspot.occurrence_id;
+  svg.setAttribute("aria-hidden", "true");
+  const add = (tag, attrs) => {
+    const element = document.createElementNS(ns, tag);
+    Object.entries(attrs).forEach(([name, value]) => element.setAttribute(name, value));
+    svg.append(element);
+  };
+  const [left, top, r, b] = hotspot.bbox;
+  add("rect", { x: left, y: top, width: r - left, height: b - top });
+  if (hotspot.leader.length > 1) {
+    add("polyline", { points: hotspot.leader.map(point => point.join(",")).join(" ") });
+    const [cx, cy] = hotspot.leader[hotspot.leader.length - 1];
+    add("circle", { cx, cy, r: 3 });
+  }
+  img.parentElement.append(svg);
+  const label = $("drawingHotspotStatus");
+  label.textContent = "位号 " + hotspot.position + (hotspot.leader.length > 1 ? " · 已定位引线" : " · 已定位标注");
+  label.hidden = false;
+  const zoom = $("drawingHotspotZoom");
+  zoom.hidden = false;
+  zoom.onclick = () => {
+    const enlarged = img.closest(".pgwrap").classList.toggle("hotspot-zoom");
+    zoom.textContent = enlarged ? "恢复显示" : "放大热点";
+    zoom.setAttribute("aria-pressed", String(enlarged));
+  };
+}
+
+// ---------------------------------------------------------------- leader preview
+// PR-DRAWING-WORKBENCH: an explicit, read-only "preview leader" action for the
+// BOM record currently selected. It is NOT automatic: the user asks for it,
+// and the existing hotspot behaviour is untouched.
+//
+// Two guards matter more than the drawing itself:
+//   * the preview is cleared whenever the selected row, page or edition
+//     changes, so an old overlay can never sit on a new record;
+//   * a late response is dropped unless it still matches the CURRENT
+//     selection token AND occurrence AND version. Without the second check a
+//     slow answer for row A could paint onto row B.
+// Monotonic id for preview REQUESTS. The sheet key changes when the page or
+// record changes, but two clicks on the same sheet share a key -- this counter
+// is what makes the older of two same-sheet responses stale.
+let LEADER_REQUEST = 0;
+
+function clearLeaderPreview() {
+  S.leaderPreview = null;
+  S.leaderPreviewKey = null;
+  const host = $("leaderPreviewHost");
+  if (host) host.remove();
+  const status = $("leaderPreviewStatus");
+  if (status) { status.textContent = ""; status.hidden = true; }
+}
+
+// The key must describe what is ACTUALLY on screen. `S.drawing.page` is the
+// page that was FETCHED; the sheet the user sees is `window.__sheet`, and its
+// `mode` says whether it is the BOM table or the assembly drawing. Using the
+// fetched page painted drawing-480 geometry onto the default BOM-481 view.
+function currentSheet() {
+  return window.__sheet || null;
+}
+
+// The key must include the RENDER SEQUENCE, not just page+mode.
+//
+// Acceptance reproduced this: hold a preview response, switch 480 -> 481 ->
+// 480, then release it. Page and mode are identical again, so a key built from
+// them alone matched and the stale overlay was painted. The render sequence
+// advances on every renderDrawing(), so leaving the sheet and returning always
+// produces a different key.
+function leaderKey(c) {
+  const sheet = currentSheet();
+  return [c && c.occurrence_id, effectiveVersion(),
+          sheet ? sheet.page : null, sheet ? sheet.mode : null,
+          sheet ? sheet.renderSeq : null].join("|");
+}
+
+// A candidate overlay is only meaningful on the assembly drawing of the row
+// it belongs to. Returns null when the current view can carry it, else a
+// human-readable reason why not.
+function leaderBlockedReason(c) {
+  const sheet = currentSheet();
+  if (!sheet) return "请先打开装配图";
+  if (sheet.mode !== "drawing") return "当前显示的是 BOM 表（第 " + sheet.page + " 页），请先切到装配图";
+  if (c && c.occurrence_id && sheet.occurrence && sheet.occurrence !== c.occurrence_id) {
+    return "图面属于另一条记录，请重新选择";
+  }
+  // No overlay without a successfully decoded, on-screen, byte-verified
+  // original. A 503 fallback or a decode failure shows a synthetic sheet, and
+  // drawing candidate geometry on top of a schematic would be a false claim.
+  if (!sheet.imageVerified) return "原厂图未成功显示或未通过版次核验，暂不能叠加候选引线";
+  return null;
+}
+
+async function previewLeader() {
+  const c = S.selected;
+  if (!c || !c.occurrence_id) { toast("请先选择一条 BOM 记录", "bad"); return; }
+  // Only draw on the assembly drawing of THIS row. The default view is the
+  // BOM table, so say so plainly instead of painting the wrong page.
+  const blocked = leaderBlockedReason(c);
+  if (blocked) {
+    clearLeaderPreview();
+    const s = $("leaderPreviewStatus");
+    if (s) { s.textContent = blocked; s.hidden = false; }
+    return;
+  }
+  const token = SELECT_TOKEN;
+  const key = leaderKey(c);
+  // A per-request id: two clicks on the SAME sheet produce the same `key`, so
+  // the key alone cannot tell the newer request from the older one.
+  const requestId = ++LEADER_REQUEST;
+  const version = effectiveVersion();
+  const status = $("leaderPreviewStatus");
+  if (status) { status.textContent = "正在追踪引线…"; status.hidden = false; }
+  // ONE predicate for success AND failure. A response -- of either kind -- may
+  // only touch the UI if the sheet is still the one it was asked for and no
+  // newer request has been issued since. Previously only the success path
+  // checked this, so a late ERROR cleared a fresh overlay.
+  const isCurrent = () => token === SELECT_TOKEN
+    && key === leaderKey(S.selected)
+    && requestId === LEADER_REQUEST;
+  let result;
+  try {
+    // Carry the CURRENT principal, exactly as the original page requests do.
+    // Without it the server falls back to tech:demo and the public_demo gate
+    // that protects the original sheet never applies to this overlay.
+    const r = await api("/api/leader-preview?occurrence=" + encodeURIComponent(c.occurrence_id)
+      + "&version=" + encodeURIComponent(version)
+      + "&principal=" + encodeURIComponent(S.principal));
+    result = r.result;
+  } catch (e) {
+    // Same predicate as the success path: a stale error leaves the current
+    // overlay, status line and toast untouched.
+    if (!isCurrent()) return;
+    clearLeaderPreview();
+    if (status) { status.textContent = "引线预览失败：" + e.message; status.hidden = false; }
+    toast("引线预览失败：" + e.message, "bad");
+    return;
+  }
+  // Same predicate again: the selection, edition, sheet or request moved on.
+  if (!isCurrent()) return;
+  S.leaderPreview = result;
+  S.leaderPreviewKey = key;
+  paintLeaderPreview();
+}
+
+function paintLeaderPreview() {
+  const result = S.leaderPreview;
+  const status = $("leaderPreviewStatus");
+  if (!result) return;
+  // At most ONE overlay, ever: repeated clicks must replace, not stack.
+  document.querySelectorAll("#leaderPreviewHost, svg.leader-preview").forEach((el) => el.remove());
+  const host = document.querySelector(".pgasset") || document.querySelector(".pgwrap");
+  if (status) {
+    status.hidden = false;
+    if (result.status === "matched" && result.leader) {
+      status.textContent = "候选引线 · 位号 " + (result.position || "")
+        + " · 落点 (" + result.leader.landing.map(v => v.toFixed(1)).join(", ") + ")"
+        + " · 证据 " + (result.evidence_id || "—");
+    } else {
+      status.textContent = "无候选引线 · " + (result.reason || result.status || "未返回原因");
+    }
+  }
+  if (!host || result.status !== "matched" || !result.leader) return;
+  // Same page-rect viewBox the hotspot layer uses, so coordinates line up.
+  const rect = result.page_rect || [0, 0, 842, 595];
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", [rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]].join(" "));
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.classList.add("drawing-hotspot", "leader-preview");
+  svg.id = "leaderPreviewHost";
+  svg.setAttribute("aria-hidden", "true");
+  const add = (tag, attrs) => {
+    const el = document.createElementNS(ns, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+    svg.append(el);
+  };
+  if (result.bbox) {
+    const [l, t, r, b] = result.bbox;
+    add("rect", { x: l, y: t, width: r - l, height: b - t });
+  }
+  const path = result.leader.path || [];
+  if (path.length > 1) {
+    add("polyline", { points: path.map(p => p.join(",")).join(" ") });
+    add("circle", { cx: path[path.length - 1][0], cy: path[path.length - 1][1], r: 3 });
+  }
+  host.append(svg);
+}
+
+function sheetFooter(page, bomPage, okFound, verified, d) {
+  return '<div class="sheetcap" style="align-items:center">'
+    + '<span id="sourcePageTag" class="tag live" hidden>原厂资料 · 已授权</span>'
+    + '<button type="button" class="sheet-btn ' + (SHOW_BOM_PAGE ? "" : "on") + '" data-sheet="drawing">查看装配图（第 ' + esc(d.drawing_pdf_page || "—") + ' 页）</button>'
+    + '<button type="button" class="sheet-btn ' + (SHOW_BOM_PAGE ? "on" : "") + '" data-sheet="bom">查看 BOM 表（第 ' + esc(bomPage || "—") + ' 页）</button>'
+    + '<span>核验：' + esc(d.verification === "verified" ? "✓ 已通过" : (d.verification || "—")) + '</span>'
+    + '<span id="pgsha" class="mono">…</span>'
+    + '<span id="drawingHotspotStatus" hidden></span>'
+    + '<button id="drawingHotspotZoom" type="button" class="sheet-btn" aria-pressed="false" hidden>放大热点</button>'
+    + '<span class="mono">图号 ' + esc(d.drawing_reference || "—") + '</span>'
+    + '</div>';
+}
+
+function syntheticSheet(sel, d, okFound, page, bomPage, ref) {
+  const pos = String(sel.bom_position || "");
+  const cx = 300, cy = 120;
+  return '<svg viewBox="0 0 600 200" role="img" aria-label="装配结构示意图">'
+   + '<rect x="0" y="0" width="600" height="200" fill="#0f1116"/>'
+   + '<rect x="26" y="24" width="380" height="152" rx="4" fill="none" stroke="#39414f" stroke-dasharray="5 4"/>'
+   + '<text x="34" y="42" fill="#6b7484" font-size="11">SCHEMATIC — 结构示意图</text>'
+   + '<rect x="70" y="76" width="300" height="70" rx="8" fill="none" stroke="#4a5568"/>'
+   + '<circle cx="' + cx + '" cy="' + cy + '" r="13" fill="none" stroke="#4da3ff" stroke-width="2"/>'
+   + '<line x1="' + (cx+13) + '" y1="' + (cy-9) + '" x2="' + (cx+62) + '" y2="' + (cy-34) + '" stroke="#4da3ff" stroke-width="1.2"/>'
+   + '<circle cx="' + (cx+76) + '" cy="' + (cy-40) + '" r="15" fill="#10233a" stroke="#4da3ff" stroke-width="1.6"/>'
+   + '<text x="' + (cx+76) + '" y="' + (cy-35) + '" fill="#9cc7ff" font-size="11" text-anchor="middle" font-family="monospace">' + esc(pos) + '</text>'
+   + '<text x="26" y="192" fill="#6b7484" font-size="10">结构示意图：仅展示装配与位号关系（受控 PDF 原页需授权角色查看）</text>'
+   + '</svg>';
+}
+// ------------------------------------------------------------------ middle
+function renderMiddle() {
+  const mid = $("mid");
+  if (S.tab === "trace") {
+    mid.innerHTML = S.trace
+      ? '<div class="trace">' + esc(JSON.stringify(S.trace, null, 2)) + '</div>'
+      : '<div class="empty">先执行一次查件或流程动作</div>';
+    return;
+  }
+  const b = S.bom;
+  if (!S.selected) { mid.innerHTML = '<div class="empty">选中左侧候选后显示 BOM</div>'; return; }
+  if (!b) { mid.innerHTML = '<div class="empty">BOM 读取中…</div>'; return; }
+  if (b.error) { mid.innerHTML = '<div class="empty">BOM 读取失败：' + esc(b.error) + '</div>'; return; }
+
+  const lines = b.lines || [];
+  let h = '<table><thead><tr>'
+        + '<th>位号</th><th>料号</th><th>描述</th><th class="num">BOM 用量</th>'
+        + '<th class="num">页</th><th>occurrence</th>'
+        + '</tr></thead><tbody>';
+  lines.forEach((l) => {
+    const sel = S.selected.occurrence_id === l.occurrence_id;
+    const pos = String(l.bom_position || "");
+    h += '<tr class="' + (sel ? 'sel' : '') + '" data-occ="' + esc(l.occurrence_id) + '">'
+       + '<td class="mono">' + esc(pos) + '</td>'
+       + '<td class="mono">' + esc(l.part_number) + '</td>'
+       + '<td>' + esc(l.description || "") + '</td>'
+       + '<td class="num">' + fmt(l.quantity) + '</td>'
+       + '<td class="num">' + esc(l.pdf_page) + '</td>'
+       + '<td class="mono" style="color:#6b7484">' + esc(String(l.occurrence_id||"").slice(0,14)) + '…</td>'
+       + '</tr>';
+  });
+  h += '</tbody></table>';
+  // R02-D: truncation must be stated, never silent.
+  h += '<div class="sheetcap">装配 ' + esc(b.assembly_number)
+     + ' · 共 ' + esc(b.row_count) + ' 行，返回 ' + esc(b.returned)
+     + ' · ' + (b.complete === false ? '<span style="color:#d29922">已截断</span>' : '完整')
+     + ' · 版次 ' + esc(String(b.document_version_id||"").slice(0,18)) + '</div>';
+  mid.innerHTML = h;
+  mid.querySelectorAll("tbody tr").forEach((tr) => {
+    tr.onclick = () => {
+      const occ = tr.dataset.occ;
+      const line = lines.find((x) => x.occurrence_id === occ);
+      if (!line) return;
+      // SAME entry as the left list and the position button: the token is
+      // bumped there and the previous drawing is dropped there, so a late image
+      // for the old row can never repaint over this one.
+      selectRow(rowValue(line));
+    };
+  });
+}
+
+// ------------------------------------------------------------------ right
+const STATUS_ZH = {
+  REQUEST_DRAFTED: "已生成草稿单",
+  NEEDS_EVIDENCE: "待补充位号/证据",
+  HUMAN_REVIEW: "待人工复核",
+  REFUSED: "已拦截拒绝",
+  SUBMITTED: "已提交工单",
+  DELIVERED: "已交付",
+};
+const STEP_ZH = {
+  intake: "受理",
+  gather: "取证",
+  check: "核验",
+  confirm: "确认",
+  draft: "起草",
+};
+const SOURCE_ZH = {
+  bom_row: "手册原表",
+  engineer_confirmed: "工程师确认",
+  default_request_unit: "标准件默认单位",
+};
+const REASON_ZH = {
+  part_exists_at_multiple_positions: "该料号在手册中有多个安装位号，请先在左侧点击确认具体位号（防发错件）",
+  not_authorised: "当前身份无此操作权限，请在右上角切换为「工程师」或「审计员」",
+  asset_retrofit_changed_since_approval: "设备改装履历已变更，原审批已自动失效，请重新核验",
+  citation_not_approved_by_this_revision: "所选证据版本与当前修订不一致，已拦截",
+};
+function reasonText(r) {
+  if (!r) return "";
+  if (typeof r === "string") return REASON_ZH[r] || r;
+  const code = r.code || r.reason || "unknown";
+  return REASON_ZH[code] || code;
+}
+function renderRight() {
+  const box = $("right");
+  const c = S.selected;
+  let h = "";
+
+  // --- identity of the action (server-resolved) ---
+  // Was reading $("rolePill").textContent, i.e. the value painted by the LAST
+  // loadIdentity(). After switching to auditor:demo the header updated but this
+  // card still said eng:demo -- in the audit screenshot the actor and the
+  // authenticated principal disagreed on screen. Read the live state, and if we
+  // have not resolved it yet, say so instead of showing a stale role.
+  const who = S.identity || { principal_id: S.principal, display: "未解析",
+                              roles: [], permissions: [] };
+  h += '<div class="card"><h4>当前身份（服务端判定）</h4>'
+     + '<div class="kv"><dt>主体</dt><dd class="mono">' + esc(who.principal_id) + '</dd>'
+     + '<dt>说明</dt><dd>' + esc(who.known === false ? "未知身份（无权限）"
+          : ((who.display || "") + (who.roles && who.roles.length ? " · " + who.roles.join("/") : ""))) + '</dd>'
+     + '<dt>权限</dt><dd class="mono" style="font-size:11px">'
+     + esc((who.permissions || []).join(", ") || "（无）") + '</dd></div></div>';
+
+  // --- asset & retrofit basis (R10 synthetic demo context) ---
+  const acPanel = (S.caseResult && S.caseResult.asset_context) || (S.search && S.search.asset_context) || null;
+  if (acPanel && acPanel.applicable) {
+    h += '<div class="card" id="assetCard"><h4>资产与改装依据 <span class="tag">SYNTHETIC</span></h4><div class="kv">'
+       + '<dt>资产编号</dt><dd class="mono">' + esc(acPanel.asset_id || "未指定") + '</dd>'
+       + '<dt>生效选件</dt><dd class="mono">' + esc(acPanel.effective_option_code || acPanel.code || "—") + '</dd>'
+       + '<dt>适用料号</dt><dd class="mono">' + esc(acPanel.effective_part_number || "—") + '</dd>'
+       + '<dt>依据来源</dt><dd>' + esc(acPanel.basis_summary || acPanel.message || "—") + '</dd>';
+    if (acPanel.fact_digest) {
+      h += '<dt>事实指纹</dt><dd class="mono">' + esc(String(acPanel.fact_digest).slice(0, 16)) + '…</dd>';
+    }
+    h += '</div></div>';
+  }
+
+  // --- evidence of the selected occurrence ---
+  if (!c) {
+    h += '<div class="card"><div class="empty">尚未选择 BOM 行</div></div>';
+  } else {
+    h += '<div class="card"><h4>选中证据（身份三要素）</h4><div class="kv">'
+       + '<dt>料号</dt><dd class="mono">' + esc(c.part_number) + '</dd>'
+       + '<dt>位号</dt><dd class="mono">' + esc(c.bom_position) + '</dd>'
+       + '<dt>BOM 用量</dt><dd>' + fmt(c.quantity) + '</dd>'
+       + '<dt>装配记录</dt><dd class="mono">' + esc(c.occurrence_id) + '</dd>'
+       + '<dt>原厂证据</dt><dd class="mono">' + esc(c.evidence_id) + '</dd>'
+       + '<dt>版次页码</dt><dd class="mono">' + esc(String(c.document_id||"") + " / 第 " + String(c.pdf_page||"") + " 页") + '</dd>'
+       + '</div></div>';
+  }
+
+  // --- case result / draft ---
+  const R = S.caseResult;
+  if (R) {
+    const status = R.status || "?";
+    const cls = status === "REQUEST_DRAFTED" ? "ok"
+              : (status === "NEEDS_EVIDENCE" ? "warn" : (status === "HUMAN_REVIEW" ? "bad" : ""));
+    $("reqPill").textContent = STATUS_ZH[status] || status;
+    $("reqPill").className = "pill " + cls;
+    const stepLabels = (R.trace||[]).map((s) => STEP_ZH[s] || s);
+    h += '<div class="card"><h4>维修单</h4><div class="kv">'
+       + '<dt>单号</dt><dd class="mono">' + esc(R.case_id) + '</dd>'
+       + '<dt>修订版次</dt><dd>第 ' + esc(R.revision) + ' 版（rev ' + esc(R.revision) + '）</dd>'
+       + '<dt>核验结果</dt><dd>' + esc(R.check === "passed" ? "✓ 通过" : (R.check || "—")) + '</dd>'
+       + '<dt>执行链路</dt><dd>' + esc(stepLabels.join(" → ")) + '</dd>'
+       + '</div>';
+    if ((R.reasons||[]).length) {
+      h += '<h4 style="margin-top:8px">拦截 / 待补证说明</h4><ul class="reasons">';
+      R.reasons.forEach((r) => {
+        h += '<li>' + esc(reasonText(r)) + '</li>';
+      });
+      h += '</ul>';
+    }
+    if (status === "NEEDS_EVIDENCE" && R.case_id && R.case_id !== "—") {
+      h += '<div class="actions" style="margin-top:6px"><button id="btnResumeCase">补证后继续本单</button></div>';
+    }
+    const req = R.request;
+    if (req && req.request_id) {
+      S.requestId = req.request_id;
+      h += '<h4 style="margin-top:8px">待审核需求单</h4><div class="kv">'
+         + '<dt>需求单号</dt><dd class="mono">' + esc(req.request_id) + '</dd></div>';
+      const rb = R.readback || {};
+      const lines = rb.lines || [];
+      if (lines.length) {
+        const l = lines[0];
+        h += '<div class="kv" style="margin-top:6px">'
+           + '<dt>BOM 标准用量</dt><dd>' + fmt(l.bom_quantity) + '（' + esc(SOURCE_ZH[l.bom_quantity_source] || l.bom_quantity_source || "") + '）</dd>'
+           + '<dt>本次申请</dt><dd><strong>' + fmt(l.request_quantity) + '</strong> ' + esc(l.unit)
+           + '（' + esc(SOURCE_ZH[l.request_quantity_source] || l.request_quantity_source || "") + '）</dd>'
+           + '<dt>单位来源</dt><dd>' + esc(SOURCE_ZH[l.unit_source] || l.unit_source || "") + '</dd>'
+           + '<dt>证据摘要</dt><dd class="mono">' + esc(String(l.evidence_digest||"").slice(0,16)) + '…</dd>'
+           + '</div>';
+        h += '<div style="margin-top:6px;font-size:11px;color:#6b7484">防错隔离：BOM 标准用量来自手册原表，本次申请数量来自工程师确认，两列独立存储。</div>';
+      }
+    }
+    h += '</div>';
+  } else {
+    $("reqPill").textContent = "无草稿";
+    $("reqPill").className = "pill";
+  }
+
+  // --- actions ---
+  h += '<div class="card"><h4>流程动作</h4>';
+  h += '<div class="formrow"><label>本次数量</label>'
+     + '<input id="qty" type="number" min="1" step="1" value="1"></div>';
+  h += '<div class="actions">'
+     + '<button id="btnDraft" class="primary">生成待审核单</button>'
+     + '<button id="btnApprove">工程师审批</button>'
+     + '<button id="btnSubmit">提交工单</button>'
+     + '</div>'
+     + '<div style="margin-top:8px;font-size:11px;color:#6b7484">'
+     + '确认人必须是当前操作主体本身（服务端强制）；审批与提报需要工程师身份。</div></div>';
+
+  // --- delivery / audit ---
+  h += '<div class="card"><h4>工单与审计</h4>'
+     + '<div class="actions"><button id="btnReconcile">对账</button>'
+     + '<button id="btnAudit">审计回放</button></div>'
+     + '<div id="deliveryBox" style="margin-top:8px"></div></div>';
+
+  // --- delivered work orders: the audit ENTRY POINT (bug #3) --------------
+  // After working another case there was no way back to an earlier work order.
+  // The list is built from the STORE, and each button replays by the actual
+  // work-order id, not by whatever case happens to be on screen.
+  h += '<div class="card"><h4>已交付工单（按工单回放）</h4>'
+     + '<div id="woList" style="font-size:12px;color:#6b7484">加载中…</div></div>';
+
+  box.innerHTML = h;
+  // Expose the panel's rendered state for acceptance tooling. Reading
+  // #right.innerText during a repaint can catch the node the browser is about
+  // to replace; this mirrors what the panel actually decided to show.
+  window.__panel = {
+    status: S.caseResult ? (S.caseResult.status || null) : null,
+    case_id: S.caseResult ? (S.caseResult.case_id || null) : null,
+    revision: S.caseResult ? (S.caseResult.revision || null) : null,
+    request_id: S.requestId || null,
+    selected: S.selected ? S.selected.occurrence_id : null,
+    reasons: ((S.caseResult && S.caseResult.reasons) || []).map(r => (r && r.code) || r)
+  };
+
+  // wire
+  $("btnDraft").onclick = () => draftCase();
+  $("btnApprove").onclick = () => approveReq();
+  $("btnSubmit").onclick = () => submitReq();
+  $("btnReconcile").onclick = () => doReconcile();
+  $("btnAudit").onclick = () => doAudit();
+  if ($("btnResumeCase")) $("btnResumeCase").onclick = () => resumeBlockedCase();
+  renderDelivery();
+  renderWorkOrders();
+}
+
+// Load the delivered work orders and render one replay entry per order.
+async function renderWorkOrders() {
+  const box = $("woList");
+  if (!box) return;
+  try {
+    const d = await get("/api/overview", { principal: "auditor:demo" });
+    const orders = (d.result && d.result.work_orders) || [];
+    if (!orders.length) {
+      box.innerHTML = '<span style="color:#6b7484">还没有已交付工单</span>';
+      return;
+    }
+    box.innerHTML = orders.map((o) =>
+      '<div class="woitem" data-wo="' + esc(o.work_order_id) + '"'
+      + ' style="cursor:pointer;padding:4px 6px;border:1px solid #2f3542;'
+      + 'border-radius:4px;margin-bottom:4px">'
+      + '<span class="mono" style="color:#9cc7ff">' + esc(o.work_order_id) + '</span>'
+      + '<span style="color:#6b7484"> · ' + esc(o.part_number || "") + '</span>'
+      + '<div style="font-size:11px;color:#6b7484">单据 '
+      + esc(String(o.request_id || "").slice(0, 20)) + ' · 回执 '
+      + esc(String(o.receipt_id || "—").slice(0, 16)) + '</div></div>').join("");
+    box.querySelectorAll(".woitem").forEach((el) => {
+      el.onclick = () => replayWorkOrder(el.dataset.wo);
+    });
+  } catch (e) {
+    box.innerHTML = '<span style="color:#f85149">工单列表读取失败：' + esc(e.message) + '</span>';
+  }
+}
+
+// Enter the audit from the WORK ORDER itself.
+async function replayWorkOrder(workOrderId) {
+  if (!workOrderId) return;
+  try {
+    const d = await get("/api/workorder",
+                        { work_order_id: workOrderId, principal: "auditor:demo" });
+    const r = d.result;
+    S.trace = r.trace;
+    S.auditWorkOrder = r.work_order;
+    S.auditReceipt = r.receipt;
+    S.auditCaseId = r.case_id;
+    S.auditRequestId = r.request_id;
+    S.tab = "trace";
+    $("tabTrace").classList.add("on"); $("tabBom").classList.remove("on");
+    renderMiddle();
+    sb("按工单回放 " + workOrderId + "：Case " + r.case_id + "、单据 " + r.request_id
+       + (r.receipt ? "、回执 " + r.receipt.receipt_id : "") + "（只读）");
+    toast("已按工单 " + workOrderId + " 回放", "ok");
+  } catch (e) {
+    toast("回放失败：" + e.message, "bad");
+  }
+}
+
+function renderDelivery() {
+  const box = $("deliveryBox");
+  if (!box) return;
+  const D = S.delivery;
+  if (!D) { box.innerHTML = '<span style="color:#6b7484;font-size:11px">尚未提报</span>'; return; }
+  if (D.submitted) {
+    const w = D.result || {};
+    box.innerHTML = '<div class="kv">'
+      + '<dt>工单</dt><dd class="mono">' + esc(w.work_order_id) + '</dd>'
+      + '<dt>回执</dt><dd class="mono">' + esc(w.receipt_id) + '</dd>'
+      + '</div>';
+  } else {
+    box.innerHTML = '<ul class="reasons"><li class="warn">未投递：'
+      + esc((D.gate && D.gate.code) || D.code || "blocked") + '</li></ul>';
+  }
+}
+
+// ------------------------------------------------------------------ actions
+async function resumeBlockedCase() {
+  if (!S.caseResult || !S.caseResult.case_id || !S.thread) {
+    toast("当前没有可继续的待补证维修单", "bad");
+    return;
+  }
+  const text = ($("q") && $("q").value.trim()) || S.query || "";
+  S.query = text;
+  S.version = $("ver").value;
+  S.configuration = $("cfg").value;
+  S.assetId = ($("asset") && $("asset").value) || S.assetId || "";
+  const token = ++SEARCH_TOKEN;
+  S.searching = true;
+  sb("正在按当前资产与版次复核维修单 " + S.caseResult.case_id + " …");
+  try {
+    const searchParams = {
+      text, version: S.version, configuration: S.configuration, principal: S.principal
+    };
+    if (S.assetId) searchParams.asset_id = S.assetId;
+    const d = await get("/api/search", searchParams);
+    if (token !== SEARCH_TOKEN) return;
+    S.search = d.result;
+    S.searching = false;
+    renderLeft();
+    const cands = (S.search && S.search.candidates) || [];
+    if (cands.length === 1) {
+      await selectRow(cands[0]);
+      sb("已就绪，可点「生成待审核单」继续原 Case " + S.caseResult.case_id);
+      toast("已获取最新装机依据，可继续原维修单", "ok");
+    } else {
+      renderMiddle(); renderRight();
+      sb("复核状态：" + (S.search.status || "—"));
+    }
+  } catch (e) {
+    if (token === SEARCH_TOKEN) S.searching = false;
+    toast("继续本单失败：" + e.message, "bad");
+  }
+}
+
+async function draftCase() {
+  if (!S.selected) { toast("请先选中一个 BOM 行", "bad"); return; }
+  // Guard against a selection that survived from another edition/query: the
+  // candidate must still be in the CURRENT search result. Submitting the old
+  // edition's occurrence is what produced citation_version_conflict.
+  const cands = (S.search || {}).candidates || [];
+  const current = cands.some((x) => x.occurrence_id === S.selected.occurrence_id);
+  // Even if the row is present in the current list, the SELECTED object itself
+  // may still be the one painted for another edition (stale node). Rebind from
+  // the current list so occurrence_id/evidence_id are this edition's.
+  if (current) {
+    // Same entry point, no re-fetch: this is the SAME occurrence, rebound to the
+    // current edition's own record. The token still advances.
+    await selectRow(cands.find((x) => x.occurrence_id === S.selected.occurrence_id),
+                    { refetch: false });
+  }
+  if (!current) {
+    S.selected = null;
+    renderLeft(); renderRight();
+    toast("当前选中项不属于本次检索结果，请重新选择", "bad");
+    sb("已失效的选中项已被清除，请重新选择候选");
+    return;
+  }
+  const c = S.selected;
+  const qty = Number($("qty").value || 1);
+  // A supplement keeps its ORIGINAL description. Deriving the thread from the
+  // query text alone made "add the position" start a brand-new case, which is
+  // exactly the F01 regression the CLI had to fix (cli._inherited_text).
+  const thread = S.thread || newTaskThread(effectiveAssetId());
+  // Persist it: a later "supply the position" MUST target this same thread,
+  // otherwise it derives a new thread name and opens a brand-new case instead
+  // of continuing the blocked one. That is the F01 regression, in the UI layer.
+  S.thread = thread;
+  sb("正在生成待审核单…");
+  // This draft belongs to the CURRENT search/edition/thread/selection. A reply
+  // that lands after the user moved on must not be adopted as the current case.
+  const ctx = caseContext();
+  const selToken = SELECT_TOKEN;
+  const caseToken = ++CASE_TOKEN;
+  try {
+    const d = await post("/api/case", {
+      principal_id: ctx.principal,
+      thread,
+      text: ctx.query,
+      version: ctx.version,
+      configuration: ctx.configuration,
+      asset_id: ctx.assetId || null,
+      position: String(c.bom_position),
+      quantity: qty,
+      // Submit the evidence identity the user is LOOKING AT. The server checks it
+      // belongs to this version and to this revision's engineering check; a
+      // cross-edition citation is refused instead of silently re-resolved.
+      occurrence_id: c.occurrence_id || null,
+      evidence_id: c.evidence_id || null,
+      // The version the CANDIDATE came from, not merely the dropdown value: if
+      // the two ever disagree the server must see the candidate's own edition so
+      // it can refuse the mismatch instead of silently re-resolving it.
+      document_version_id: c.document_version_id
+        || (S.search && S.search.document_version_id) || null,
+      // The confirmer is the acting principal: the server refuses a technician
+      // naming an engineer, and refuses an unknown id outright.
+      confirmed_by: ctx.principal
+    });
+    if (caseToken !== CASE_TOKEN || selToken !== SELECT_TOKEN || !caseContextCurrent(ctx)) return;
+    S.caseResult = d.result;
+    if (d.result && d.result.thread) S.thread = d.result.thread;
+    // Persist the case id so a refresh can continue THIS case rather than
+    // resetting to the demo example (bug #2).
+    if (d.result && d.result.case_id) rememberCase(d.result.case_id);
+    renderRight();
+    const st = d.result.status;
+    sb("维修单状态：" + st);
+    toast(st === "REQUEST_DRAFTED" ? "已生成待审核单" : ("未生成草稿：" + st),
+          st === "REQUEST_DRAFTED" ? "ok" : "bad");
+  } catch (e) {
+    if (caseToken !== CASE_TOKEN || selToken !== SELECT_TOKEN || !caseContextCurrent(ctx)) return;
+    S.caseResult = { status: "REFUSED", reasons: [{ code: (e.payload && e.payload.code) || "error",
+                     detail: e.payload && e.payload.detail }], case_id: "—", revision: "—" };
+    renderRight();
+    sb("动作被拒绝");
+    toast("被拒绝：" + e.message, "bad");
+  }
+}
+
+async function approveReq() {
+  if (!S.requestId) { toast("还没有可审批的需求单", "bad"); return; }
+  try {
+    const d = await post("/api/approve", { principal_id: S.principal, request_id: S.requestId });
+    toast("审批：" + (d.result.decision || "?"), "ok");
+    sb("审批完成，绑定版次 " + (d.result.document_version_id || "—"));
+  } catch (e) {
+    toast("审批被拒绝：" + e.message, "bad");
+    sb("审批被拒绝");
+  }
+}
+
+async function submitReq() {
+  if (!S.requestId) { toast("还没有可提报的需求单", "bad"); return; }
+  try {
+    const d = await post("/api/submit", { principal_id: S.principal, request_id: S.requestId });
+    S.delivery = d.result;
+    renderDelivery();
+    if (d.result.submitted) {
+      // Remember the delivered document: it is the durable audit anchor, unlike
+      // "whatever case is on screen now".
+      S.lastWorkOrder = {
+        work_order_id: d.result.result.work_order_id,
+        receipt_id: d.result.result.receipt_id,
+        request_id: S.requestId,
+        case_id: (S.caseResult && S.caseResult.case_id) || null
+      };
+      toast("已生成工单与回执", "ok");
+      sb("投递成功：" + d.result.result.work_order_id);
+    } else {
+      toast("提报被阻断：" + ((d.result.gate && d.result.gate.code) || d.result.code || "?"), "bad");
+      sb("提报被阻断");
+    }
+  } catch (e) { toast("提报被拒绝：" + e.message, "bad"); }
+}
+
+async function doReconcile() {
+  try {
+    const d = await get("/api/reconcile", { principal: S.principal });
+    const r = d.result;
+    sb("对账：" + (r.consistent ? "一致" : "不一致")
+       + " · 工单 " + r.work_orders + " / 回执 " + r.receipts + " / 复核任务 " + r.review_tasks);
+    toast("对账 " + (r.consistent ? "一致" : "不一致") + "（工单 " + r.work_orders + "、回执 " + r.receipts + "）",
+          r.consistent ? "ok" : "bad");
+  } catch (e) { toast("对账失败：" + e.message, "bad"); }
+}
+
+async function doAudit() {
+  // Prefer the DELIVERED WORK ORDER as the entry point (bug #3): after other
+  // work the page's "current case" is no longer the one that produced a work
+  // order, and replaying by case id silently showed a different case.
+  // In-memory anchors die on refresh, so fall back to the STORE's delivered
+  // work orders. The audit entry point is the business document, not whatever
+  // case happens to be on screen after other work.
+  let wo = S.lastWorkOrder || null;
+  if (!wo || !wo.work_order_id) {
+    try {
+      const d = await get("/api/overview", { principal: S.principal });
+      const first = (d.result && d.result.work_orders || [])[0];
+      if (first) wo = first;
+    } catch (e) { /* fall through to case replay */ }
+  }
+  if (wo && wo.work_order_id) {
+    await replayWorkOrder(wo.work_order_id);
+    return;
+  }
+  const caseId = (S.caseResult && S.caseResult.case_id) || null;
+  if (!caseId || caseId === "—") { toast("还没有可回放的维修单", "bad"); return; }
+  try {
+    const d = await get("/api/trace", {
+      case_id: caseId, request_id: S.requestId || "", principal: "auditor:demo"
+    });
+    S.trace = d.result;
+    S.tab = "trace";
+    $("tabTrace").classList.add("on"); $("tabBom").classList.remove("on");
+    renderMiddle();
+    const obs = (d.result.observations || []).length;
+    const reqs = (d.result.requests || []).length;
+    sb("审计回放：观察 " + obs + " 条、需求单 " + reqs + " 张（只读回放，不改库）");
+    toast("审计已回放（只读模式，未修改任何数据）", "ok");
+  } catch (e) {
+    toast("审计回放失败：" + e.message, "bad");
+  }
+}
+
+// ------------------------------------------------------------------ boot
+$("btnSearch").onclick = doSearch;
+// PR-DRAWING-WORKBENCH: explicit, read-only leader preview for the current row.
+const leaderBtn = $("btnLeaderPreview");
+if (leaderBtn) leaderBtn.onclick = () => { previewLeader(); };
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
+// Switching edition or configuration invalidates EVERYTHING derived from the
+// old ones. R09 rework bug #1: the UI kept an issue-B selection while the user
+// switched to 2003, so the screen showed one edition and the submit assumed
+// another. Clear the selection and the evidence, and force a re-search.
+function invalidateForVersionChange() {
+  // A pending search/selection/CASE-open for the previous edition must be unable
+  // to land after this reset: move every token, not just the state.
+  SELECT_TOKEN++;
+  SEARCH_TOKEN++;
+  CASE_TOKEN++;
+  S.selected = null;
+  S.drawing = null;
+  S.bom = null;
+  // An overlay for the previous edition must not survive the switch.
+  clearLeaderPreview();
+  S.search = null;
+  S.caseResult = null;
+  S.requestId = null;
+  S.delivery = null;
+  S.thread = null;
+  S.baseCaseId = null;
+  clearRememberedCase();
+  REAL_PAGE = { key: null, promise: null };
+  SHOW_BOM_PAGE = false;
+  renderLeft(); renderMiddle(); renderRight();
+}
+
+$("ver").onchange = async () => {
+  // The change event can fire more than once for one user action (script +
+  // native). A second run must not re-derive "previous" from an already-cleared
+  // state, or the re-selection silently targets nothing.
+  const target = $("ver").value;
+  // Dropping a second change loses the user's LAST intent (the acceptance
+  // reproduced exactly that: switch while the first request is in flight and the
+  // later version is silently ignored). Remember it and re-run for it instead.
+  if (S.verSwitching) { S.verPending = target; return; }
+  S.verSwitching = true;
+  // Keep the ORIGINAL selection across the whole switch, not the cleared one.
+  const previous = S.selected;
+  S.version = target;
+  try {
+    invalidateForVersionChange();
+  // Nulling the selection is the SECURITY requirement (a citation from the old
+  // edition must never be submitted). Dropping the user to an empty screen is
+  // not: re-run the same query against the new edition so they can pick the
+  // equivalent row deliberately. The selection stays null until they do.
+  if (S.query) {
+    sb("已切换版次到 " + S.version + "，正在按新版本重新查件…");
+    await doSearch();
+    // Re-select ONLY an equivalent row that actually exists in the NEW result
+    // (same part number + same position). The selection is never carried over
+    // blindly: it is re-derived from the new edition's own candidate list, so
+    // the occurrence_id/evidence_id submitted are always the new edition's.
+    if (previous && (S.search || {}).candidates) {
+      const match = S.search.candidates.find((x) =>
+        x.part_number === previous.part_number &&
+        String(x.bom_position) === String(previous.bom_position));
+      if (match) {
+        await selectCandidate(S.search.candidates.indexOf(match));
+        sb("版次 " + S.version + "：已按新版本重新选中同位号候选");
+        toast("已切换到版次 " + S.version + " 并重新确定证据", "ok");
+        return;
+      }
+    }
+    sb("版次 " + S.version + "：" + ((S.search || {}).candidates || []).length
+       + " 个候选，请重新确认");
+  } else {
+    sb("已切换版次：" + S.version + "，请重新查件");
+  }
+  toast("已切换版次，请重新确认候选", "");
+  } finally {
+    S.verSwitching = false;
+    const pending = S.verPending;
+    S.verPending = null;
+    if (pending && pending !== S.version) {
+      // Apply the queued (latest) choice: last intent wins.
+      $("ver").value = pending;
+      $("ver").dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+};
+
+if ($("asset")) {
+  $("asset").onchange = async () => {
+    S.assetId = $("asset").value;
+    invalidateForVersionChange();
+    if (S.query) {
+      sb("已切换资产到 " + (S.assetId || "不限资产") + "，正在重新查件…");
+      await doSearch();
+      sb("资产 " + (S.assetId || "通用") + "：请核对当前装机选件与候选");
+    } else {
+      sb("已选择资产：" + (S.assetId || "不限资产"));
+    }
+  };
+}
+
+$("cfg").onchange = async () => {
+  S.configuration = $("cfg").value;
+  invalidateForVersionChange();
+  if (S.query) {
+    sb("已切换配置到 " + S.configuration + "，正在重新查件…");
+    await doSearch();
+    sb("配置 " + S.configuration + "：请重新确认候选（旧选中已失效）");
+  } else {
+    sb("已切换配置：" + S.configuration + "，请重新查件");
+  }
+  toast("已切换配置，请重新确认候选", "");
+};
+
+$("role").onchange = async () => {
+  const principal = $("role").value;
+  const access = ++DRAWING_ACCESS;
+  S.principal = principal;
+  $("inventoryRiskLink").href = "/inventory-risk.html?" + new URLSearchParams({principal});
+  $("workOrderImpactLink").href = "/work-order-impact.html?" + new URLSearchParams({principal});
+  const selected = S.selected;
+  REAL_PAGE = { key: null, promise: null };
+  S.drawing = null;
+  renderDrawing();
+  await Promise.all([loadIdentity(), selected && loadDrawing(selected)]);
+  if (access !== DRAWING_ACCESS) return;
+  renderDrawing();
+  // The identity card lives in the right column, so repaint it: otherwise the
+  // header says auditor:demo while the panel still shows the previous role.
+  renderRight();
+  sb("已切换身份：" + S.principal + "（权限由服务端判定）");
+};
+$("tabBom").onclick = () => { S.tab = "bom"; $("tabBom").classList.add("on"); $("tabTrace").classList.remove("on"); renderMiddle(); };
+$("tabTrace").onclick = () => { S.tab = "trace"; $("tabTrace").classList.add("on"); $("tabBom").classList.remove("on"); renderMiddle(); };
+
+// ------------------------------------------------------------------ persistence
+// R09 rework bug #2: refreshing dropped the case identity (it lived only in
+// memory), so the page fell back to the demo example and the three position
+// buttons vanished. The case id is now carried in the URL fragment, which is the
+// minimal durable handle the browser already has. On reload we ask the SERVICE
+// for that case's state instead of guessing from the query text.
+function rememberCase(caseId) {
+  if (!caseId) return;
+  const want = "case=" + encodeURIComponent(caseId);
+  // replaceState updates the entry WITHOUT a history record -- which also means
+  // a reload is the only thing that has to honour it. Assigning location.hash
+  // writes the same value but is the form browsers persist most reliably on
+  // reload, so use it and fall back to replaceState if the assignment throws.
+  try {
+    if (location.hash.replace(/^#/, "") !== want) location.hash = want;
+  } catch (e) {
+    try { history.replaceState(null, "", "#" + want); } catch (e2) {}
+  }
+}
+
+function rememberedCase() {
+  const m = /(?:^|[#&])case=([^&]+)/.exec(location.hash || "");
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+async function restoreCase(caseId) {
+  sb("正在恢复维修单 " + caseId + " …");
+  SELECT_TOKEN++;
+  SEARCH_TOKEN++;
+  CASE_TOKEN++;
+  const restoreToken = CASE_TOKEN;
+  try {
+    const d = await get("/api/case-state", { case_id: caseId, principal: "auditor:demo" });
+    if (restoreToken !== CASE_TOKEN) return false;
+    const c = d.result;
+    S.caseResult = { case_id: c.case_id, status: c.status, revision: c.case_revision,
+                     reasons: c.reasons || [], thread: c.thread_id,
+                     asset_id: c.asset_id || null,
+                     asset_context: c.asset_context || null,
+                     bound_configuration: c.bound_configuration || null,
+                     requested_configuration: c.requested_configuration || null,
+                     bound_version: c.bound_version || null,
+                     requested_version: c.requested_version || null };
+    S.baseCaseId = c.case_id;
+    S.thread = c.thread_id || null;
+    S.assetId = c.asset_id || S.assetId || "";
+    S.version = c.bound_version || c.requested_version || S.version;
+    S.configuration = c.bound_configuration || c.requested_configuration || S.configuration;
+    // The SELECTS are the user's window into this state: leaving them on the
+    // defaults showed "issue-B" while the page actually worked on a 2003 case.
+    // Mirror internal state onto the controls, and keep results tagged with the
+    // same version so later requests use it too.
+    try {
+      if (S.version) $("ver").value = S.version;
+      if (S.configuration) {
+        const opt = [...$("cfg").options].some((o) => o.value === S.configuration);
+        if (opt) $("cfg").value = S.configuration;
+      }
+      if ($("asset")) {
+        $("asset").value = S.assetId || "";
+      }
+    } catch (e) { /* controls absent in a headless context */ }
+    if (c.latest_observation && c.latest_observation.text_raw) {
+      $("q").value = c.latest_observation.text_raw;
+      S.query = c.latest_observation.text_raw;
+    }
+    if (c.requests && c.requests.length) {
+      S.requestId = c.requests[c.requests.length - 1].request_id;
+    }
+    // A blocked case must come back with the positions that could unblock it.
+    if (c.blocked && (c.position_options || []).length) {
+      S.search = { status: "clarify", decision: "clarify",
+                   verdict_reason: (c.reasons[0] && (c.reasons[0].code || c.reasons[0])) || "",
+                   clarification: { ask: "该料号有多个物理位号，请选择" },
+                   position_options: c.position_options,
+                   candidates: c.candidates || [] };
+    }
+    renderLeft(); renderMiddle(); renderRight();
+    sb("已恢复维修单 " + caseId + "（" + c.status + "）");
+    return true;
+  } catch (e) {
+    sb("恢复失败：" + e.message);
+    toast("无法恢复该维修单：" + e.message, "bad");
+    return false;
+  }
+}
+
+(async function boot() {
+  await Promise.all([loadIdentity(), loadAssets()]);
+  const pending = rememberedCase();
+  if (pending) {
+    const ok = await restoreCase(pending);
+    if (ok) return;
+  }
+  $("q").value = "进料机构更换垫圈 495765-0000 位号 100";
+  renderLeft(); renderMiddle(); renderRight();
+})();
+</script>
+</body>
+</html>
