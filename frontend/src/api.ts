@@ -140,25 +140,37 @@ export async function api<T>(
   }
   return ("result" in body ? body.result : body) as T;
 }
-export function useResource<T>(path: string | null, query: Query) {
+export function useResource<T>(path: string | null, query: Query, keepDataOnRefresh = false) {
   const key = path ? JSON.stringify([path, query]) : "";
-  const [state, setState] = useState<{ key: string; data?: T; error?: Error }>({ key: "" });
+  const [state, setState] = useState<{ key: string; attempt: number; pending: boolean; data?: T; error?: Error }>(
+    { key: "", attempt: -1, pending: false },
+  );
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   useEffect(() => {
-    if (!key) return;
+    if (!key) {
+      setState({ key: "", attempt, pending: false });
+      return;
+    }
     const [target, params] = JSON.parse(key) as [string, Query];
     const controller = new AbortController();
-    setState({ key });
+    setState(previous => ({ key, attempt, pending: true,
+      data: keepDataOnRefresh && previous.key === key ? previous.data : undefined }));
     api<T>(target, params, controller.signal).then(
-      data => { if (!controller.signal.aborted) setState({ key, data }); },
-      error => { if (!controller.signal.aborted) setState({ key, error }); },
+      data => { if (!controller.signal.aborted) setState({ key, attempt, pending: false, data }); },
+      error => { if (!controller.signal.aborted) setState({ key, attempt, pending: false, error }); },
     );
     return () => controller.abort();
-  }, [key, attempt]);
+  }, [key, attempt, keepDataOnRefresh]);
+
+  const current = key && state.key === key ? state : undefined;
+  const pending = Boolean(key && (!current || current.attempt !== attempt || current.pending));
+  const data = current && (!pending || keepDataOnRefresh) ? current.data : undefined;
   return {
-    ...(state.key === key && key ? state : {}),
-    loading: Boolean(key && (state.key !== key || (!state.data && !state.error))),
+    data,
+    error: pending ? undefined : current?.error,
+    loading: pending && data === undefined,
+    refreshing: pending && data !== undefined,
     retry,
   };
 }

@@ -26,28 +26,37 @@ const names: Record<string, string> = { "eng:demo": "工程师", "tech:demo": "�
 const date = (value: string) => new Date(value).toLocaleString("zh-CN");
 const caseUrl = (id: string) => "/audit/" + encodeURIComponent(id);
 
+function AuditSearchForm({ reference, onSearch }: { reference: string; onSearch: (value: string) => void }) {
+  const [draft, setDraft] = useState(reference);
+  function search(event: FormEvent) {
+    event.preventDefault();
+    const value = draft.trim();
+    setDraft(value);
+    onSearch(value);
+  }
+  return <form className="analytics-form" onSubmit={search}>
+    <label htmlFor="audit-reference">业务编号<Input id="audit-reference" maxLength={80} allowClear
+      placeholder="输入完整维修单、需求或工单编号" value={draft} onChange={event => setDraft(event.target.value)} /></label>
+    <Button type="primary" htmlType="submit">查询审计</Button>
+  </form>;
+}
+
 export function AuditCatalogue() {
   const principal = usePrincipal();
   const [params, setParams] = useSearchParams();
   const reference = params.get("reference") || "";
-  const [draft, setDraft] = useState(reference);
   const page = Number(params.get("page") || "1");
   const rows = useResource<{ items: CaseRow[]; total: number; page: number; page_size: number }>("product/audit", {
     principal, reference, page,
   });
-  function search(event: FormEvent) {
-    event.preventDefault();
-    if (reference === draft.trim() && page === 1) rows.retry();
-    else setParams(draft.trim() ? { reference: draft.trim() } : {});
+  function search(value: string) {
+    if (reference === value && page === 1) rows.retry();
+    else setParams(value ? { reference: value } : {});
   }
   return <div className="page business-page">
     <Title name="审计中心" description="按维修单、需求或工单编号回查操作和证据。" />
     <section className="surface business-panel">
-      <form className="analytics-form" onSubmit={search}>
-        <label htmlFor="audit-reference">业务编号<Input id="audit-reference" maxLength={80} allowClear
-          placeholder="输入完整维修单、需求或工单编号" value={draft} onChange={event => setDraft(event.target.value)} /></label>
-        <Button type="primary" htmlType="submit">查询审计</Button>
-      </form>
+      <AuditSearchForm key={reference} reference={reference} onSearch={search} />
       <LoadState {...rows} />
       {rows.data && <Table<CaseRow> size="small" rowKey="case_id" dataSource={rows.data.items} scroll={{ x: 600 }}
         locale={{ emptyText: reference ? "没有匹配的业务编号" : "暂无维修审计记录" }}

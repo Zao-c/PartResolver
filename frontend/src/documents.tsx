@@ -37,9 +37,9 @@ export function DocumentCenter() {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const profile = useResource<{ current: { permissions: string[] } }>("identity", { principal });
-  const docs = useResource<{ items: ImportedVersion[]; total: number }>("product/documents", { principal, q: query, offset: (page - 1) * 25 });
+  const docs = useResource<{ items: ImportedVersion[]; total: number }>("product/documents", { principal, q: query, offset: (page - 1) * 25 }, true);
   const catalogue = useResource<Overview>("product/overview", { principal, version: "issue-B" });
-  usePolling(Boolean(docs.data?.items.some(active)), docs.retry);
+  usePolling(!docs.refreshing && Boolean(docs.data?.items.some(active)), docs.retry);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (uploading || !file || !title.trim() || !edition.trim()) return;
@@ -128,9 +128,9 @@ function ImportedDetail({ document, version, onBom = false }: { document: string
   const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
   const path = documentPath({ document_id: document, version_id: version });
-  const detail = useResource<DocumentDetail>(path, { principal });
+  const detail = useResource<DocumentDetail>(path, { principal }, true);
   const item = detail.data;
-  usePolling(active(item), detail.retry);
+  usePolling(!detail.refreshing && active(item), detail.retry);
   const allRows = item?.result?.rows || [];
   const needle = filter.trim().toLowerCase();
   const visibleRows = allRows.filter(row => rowMatches(row, needle));
@@ -175,7 +175,7 @@ function ImportedDetail({ document, version, onBom = false }: { document: string
             if (next) navigate(onBom ? bomUrl(next) : documentUrl(next));
           }} />
         <StateTag item={item} />
-        {item.status === "failed" && <Button onClick={retry} loading={retrying}>重新解析</Button>}
+        {item.status === "failed" && <Button onClick={retry} loading={retrying} disabled={detail.refreshing}>重新解析</Button>}
         {!onBom && <Link to={bomUrl(item)}>在 BOM 管理中打开</Link>}
       </section>
       {(error || item.error_code) && <Alert type="warning" showIcon title={error || parseErrors[item.error_code!] || "解析失败"} />}
