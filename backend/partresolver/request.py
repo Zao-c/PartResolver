@@ -1,23 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Draft part requests: the R04 deliverable.
-
-Rules the acceptance depends on
-------------------------------
-1. A draft is only created from a VERIFIED candidate. "Zero draft on conflict"
-   must be structural, not a convention: create_draft() refuses unless the case
-   is in a state that permits it.
-2. A draft is READ BACK by id and must return the same content. The read path is
-   the proof that the write happened.
-3. The quantity the engineer confirmed is stored separately from the BOM
-   quantity, each with its own source.
-4. Audit rows are written for every transition, so one query can join user text,
-   candidate, rule verdict, actor, quantity, request id and audit.
-"""
+"""Create verified part requests and preserve their lifecycle and audit trail."""
 from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 import uuid
 from datetime import datetime, timezone
 
@@ -151,10 +137,10 @@ def normalise_unit(unit):
 
 def quantity_rule(unit=None):
     """Which rule applies to this unit: "indivisible", "divisible" or None."""
-    resolved = normalise_unit(unit) if normalise_unit(unit) is not None else DEFAULT_UNIT
-    if resolved in {normalise_unit(u) for u in INDIVISIBLE_UNITS}:
+    resolved = normalise_unit(unit) or DEFAULT_UNIT
+    if resolved in INDIVISIBLE_UNITS:
         return "indivisible"
-    if resolved in {normalise_unit(u) for u in DIVISIBLE_UNITS}:
+    if resolved in DIVISIBLE_UNITS:
         return "divisible"
     return None
 
@@ -259,14 +245,7 @@ def _digest(payload) -> str:
 
 
 class _WriteTransaction:
-    """A sqlite3 implicit transaction cannot be relied on here.
-
-    A bare SELECT leaves in_transaction False (Python sqlite3 only opens a
-    transaction on INSERT/UPDATE/DELETE, and executescript commits), so a
-    "check then write" pair was really two autocommit operations. This context
-    manager takes the write lock FIRST, then lets the caller read and write
-    inside one real transaction.
-    """
+    """Own a write transaction when the caller has not opened one."""
 
     def __init__(self, conn):
         self.conn = conn
@@ -274,24 +253,12 @@ class _WriteTransaction:
 
     def __enter__(self):
         if not self.conn.in_transaction:
-            try:
-                self.conn.execute("PRAGMA busy_timeout = 10000")
-            except Exception:
-                pass
-            # IMMEDIATE: the check and the insert must be one atomic unit, so we
-            # take the write lock FIRST. A concurrent appender then waits for us
-            # instead of interleaving -- that ordering is what the acceptance
-            # asks for ("another transaction may only proceed in a defined
-            # order"). SQLite holds a read lock for the whole deferred tx anyway,
-            # so a deferred variant does not actually let writers proceed.
+            self.conn.execute("PRAGMA busy_timeout = 10000")
             self.conn.execute("BEGIN IMMEDIATE")
             self.started = True
         return self.conn
 
     def __exit__(self, exc_type, exc, tb):
-        # ALWAYS close the transaction we opened. Returning early (for example
-        # the idempotent "already exists" path) used to leave the write lock
-        # held, which surfaced as "database is locked" in later tests.
         if self.started:
             if exc_type is not None:
                 self.conn.rollback()
@@ -426,15 +393,9 @@ def _assert_supersedes_target(conn, case_id, supersedes):
 
 def _assert_undelivered(conn, request_id):
     """Refuse once a work order or receipt exists for this request."""
-    delivered = False
-    try:
-        delivered = bool(conn.execute(
-            "SELECT 1 FROM dispatch_receipt WHERE request_id=? LIMIT 1",
-            (request_id,)).fetchone())
-    except Exception:
-        # The dispatch tables are not part of every store; their absence means
-        # nothing was delivered through them.
-        delivered = False
+    delivered = sqlutil.table_exists(conn, "dispatch_receipt") and conn.execute(
+        "SELECT 1 FROM dispatch_receipt WHERE request_id=? LIMIT 1",
+        (request_id,)).fetchone()
     if delivered:
         raise DraftRefused(
             "request_already_delivered",
@@ -450,8 +411,7 @@ def _close_request(conn, request_id, status, actor, reason, code_prefix,
     onto the existing header and appends an audit record. Deleting the request
     would destroy both the evidence snapshot and the fact that it ever existed.
     """
-    ensure(conn)   # guarantees the decision columns exist before writing them
-    audit.ensure(conn)
+    ensure(conn)
     from . import reservation
     reservation.ensure(conn)
     reason = _require_reason(reason, code_prefix + "_reason_required")
@@ -476,13 +436,7 @@ def _close_request(conn, request_id, status, actor, reason, code_prefix,
                               "previous_status": row["status"],
                               "decided_at": decided_at},
                      commit=False)
-        # PRD-05: a closed request must give its stock back. Both terminal
-        # paths (withdraw and reject) funnel through here, so the release
-        # cannot be forgotten on one of them. release_reservation() is
-        # idempotent and a no-op for a request that never reserved anything.
-        from . import reservation
-        # The released row is not needed here, but calling it for the side
-        # effect is the point: release is what returns the stock to the pool.
+        # Release stock in the same transaction as the decision.
         reservation.release_reservation(conn, request_id, commit=False)
         conn.commit()
     return {"request_id": request_id, "status": status,
@@ -546,27 +500,8 @@ def create_draft(conn, case_row, revision_row, line, actor_principal,
     # ensure() runs executescript, which COMMITS. It must happen before the
     # explicit BEGIN below, never inside it.
     ensure(conn)
-    return _create_draft_in_transaction(conn, case_row, revision_row, line,
-                                        actor_principal, confirmed_by,
-                                        operation_id, inventory)
-
-
-def _create_draft_in_transaction(conn, case_row, revision_row, line,
-                                 actor_principal, confirmed_by, operation_id,
-                                 inventory):
-    """Decide, then lock-and-recheck, then write.
-
-    The read phase runs WITHOUT holding the write lock so a new revision can
-    still be appended (otherwise the append deadlocks against us). The write
-    phase takes the lock and re-reads: if the revision moved in between, the
-    write is refused. Holding the lock across the whole decision blocked other
-    writers, which is not the same thing as being correct.
-    """
-    preview = _load_current_facts(conn, case_row["case_id"],
-                                  (revision_row or {}).get("revision"))
-    return _create_draft_locked(conn, case_row, revision_row, line,
-                                actor_principal, confirmed_by,
-                                operation_id, inventory, preview)
+    return _prepare_draft(conn, case_row, revision_row, line,
+                          actor_principal, confirmed_by, operation_id, inventory)
 
 
 def verify_bom_citation(line, *, require_fields=False):
@@ -625,21 +560,17 @@ def verify_bom_citation(line, *, require_fields=False):
             occurrence_id=line["occurrence_id"], mismatched=mismatched)
 
 
-def _create_draft_locked(conn, case_row, revision_row, line, actor_principal,
-                         confirmed_by, operation_id, inventory, preview=None):
+def _prepare_draft(conn, case_row, revision_row, line, actor_principal,
+                   confirmed_by, operation_id, inventory):
     case_id = case_row["case_id"]
     revision = (revision_row or {}).get("revision")
-    # ALWAYS re-read under the lock. Honouring the pre-lock `preview` meant the
-    # status/verdict/digest/occurrence set could all have changed between the read
-    # and the write, while this function still validated the OLD ones.
+    # Check the revision before reading the frozen BOM outside the write lock.
     facts = _load_current_facts(conn, case_id, revision)
     status = facts["status"]
     check = facts["check"]
     verdict = check.get("verdict")
 
     if status in BLOCKED_STATUSES:
-        # This now always runs UNDER the lock (facts are re-read there), so the
-        # reason says so: the block was observed at write time.
         raise DraftRefused(
             "case_blocked_at_write",
             "the revision is blocked at write time; no draft may be created",
@@ -670,65 +601,14 @@ def _create_draft_locked(conn, case_row, revision_row, line, actor_principal,
 
     verify_bom_citation(line)
 
-    # The occurrence must be the one THIS revision approved. A caller could
-    # otherwise hand a genuine F01 record to a P01 revision: every field matches
-    # a real row, but not the row the check looked at.
-    approved_occurrences = (check or {}).get("occurrence_ids")
-    if not approved_occurrences:
-        # Acceptance ruling 2: a check that recorded no occurrence may still be
-        # READ back, but it may not mint a NEW draft. Accepting it on
-        # "row exists + digest matches" would let a genuinely different spare
-        # part be written under this revision, which is the defect under test.
-        raise DraftRefused(
-            "reverification_required",
-            "this revision recorded no approved occurrence; re-verify before drafting",
-            revision=(revision_row or {}).get("revision"))
-    if line["occurrence_id"] not in approved_occurrences:
-        raise DraftRefused(
-            "occurrence_not_in_this_revision",
-            "this occurrence was not part of the check on this revision",
-            occurrence_id=line["occurrence_id"],
-            approved=list(approved_occurrences))
-
-    # The digest must be the one recorded for THIS revision. A caller could
-    # otherwise splice a real F01 citation onto a P01 digest.
-    claimed_digest = line.get("evidence_digest")
-    # The digest must come from the check that is PERSISTED for this revision.
-    # _write_draft_locked receives the DB-loaded check; revision_row is only the
-    # caller's hint and must never decide what evidence is acceptable.
-    recorded = (check or {}).get("evidence_digest")
-    # A draft without a digest cannot be traced back to the check that approved
-    # it, so "omitted" is refused just like "wrong".
-    if not claimed_digest:
-        raise DraftRefused(
-            "evidence_digest_required",
-            "the line must carry the evidence digest of the approving check",
-            occurrence_id=line.get("occurrence_id"))
-    if not recorded:
-        raise DraftRefused(
-            "revision_has_no_digest",
-            "the approving revision recorded no evidence digest",
-            revision=(revision_row or {}).get("revision"))
-    if claimed_digest != recorded:
-        raise DraftRefused(
-            "evidence_digest_mismatch",
-            "the digest does not belong to this revision's check",
-            claimed=claimed_digest[:16], recorded=recorded[:16])
-
     # R04-B: the citation must name its document and version. These were empty
     # because the candidate projection dropped them.
-    for required in ("document_id", "document_version_id",
-                     "document_version_id", "pdf_page", "pdf_sha256"):
+    for required in ("document_id", "document_version_id", "pdf_page", "pdf_sha256"):
         if not line.get(required):
             raise DraftRefused("evidence_identity_incomplete",
                                "the line is missing %s" % required,
                                part_number=line.get("part_number"))
 
-
-    # A re-submission names the request it replaces. The reference must resolve
-    # INSIDE this case: a dangling or cross-case link would make the trail claim
-    # something untrue, so it is refused rather than stored.
-    _assert_supersedes_target(conn, case_id, line.get("supersedes_request_id"))
 
     # ONE rule, shared by every entry point (PRD-03). The old check only asked
     # "finite and positive", so 0.5 件 became a draft, an approval and a receipt.
@@ -741,22 +621,11 @@ def _create_draft_locked(conn, case_row, revision_row, line, actor_principal,
         raise DraftRefused("confirmation_required",
                            "a draft needs a named confirmer")
 
-    # Currentness and the approved occurrence set were read from the database by
-    # _load_current_facts() ABOVE, inside this same write transaction.
-
-    # Ensure the reservation ledger exists BEFORE opening BEGIN IMMEDIATE so
-    # reserve_stock(..., commit=False) never triggers executescript() inside
-    # the draft transaction.
+    # Schema setup commits; do it before taking the write lock.
     from . import reservation
     reservation.ensure(conn)
 
-    # LOCK, RE-CHECK, WRITE. The preview above ran without the lock; this block
-    # re-reads under BEGIN IMMEDIATE, so a revision committed in between is seen
-    # and the write is refused rather than silently landing on a stale case.
     with _WriteTransaction(conn):
-        # Re-read EVERYTHING under the lock. Re-checking only the revision number
-        # was not enough: the same revision could flip to NEEDS_EVIDENCE while we
-        # waited for the lock, and the stale preview would still say "passed".
         facts = _load_current_facts(conn, case_id, revision)
         locked_status = facts["status"]
         locked_check = facts["check"]
@@ -771,6 +640,9 @@ def _create_draft_locked(conn, case_row, revision_row, line, actor_principal,
                 "not_verified_at_write",
                 "the revision no longer carries a passed check",
                 status=locked_status, verdict=locked_verdict)
+
+        _assert_revision_evidence(locked_check, line, revision)
+        _assert_supersedes_target(conn, case_id, line.get("supersedes_request_id"))
 
         # The confirmation must EXIST as a persisted fact for this revision.
         # A name supplied in the request is a claim, not a confirmation; reading
@@ -828,11 +700,45 @@ def _create_draft_locked(conn, case_row, revision_row, line, actor_principal,
                 confirmed=confirmed_unit, requested=draft_unit)
         return _write_draft_locked(conn, case_row, revision, line, actor_principal,
                                    confirmed_by, operation_id, inventory,
-                                   locked_check, q)
+                                   q)
+
+
+def _assert_revision_evidence(check, line, revision):
+    """Bind the requested occurrence and digest to the locked revision."""
+    approved_occurrences = check.get("occurrence_ids")
+    if not approved_occurrences:
+        raise DraftRefused(
+            "reverification_required",
+            "this revision recorded no approved occurrence; re-verify before drafting",
+            revision=revision)
+    if line["occurrence_id"] not in approved_occurrences:
+        raise DraftRefused(
+            "occurrence_not_in_this_revision",
+            "this occurrence was not part of the check on this revision",
+            occurrence_id=line["occurrence_id"],
+            approved=list(approved_occurrences))
+
+    claimed_digest = line.get("evidence_digest")
+    recorded = (check or {}).get("evidence_digest")
+    if not claimed_digest:
+        raise DraftRefused(
+            "evidence_digest_required",
+            "the line must carry the evidence digest of the approving check",
+            occurrence_id=line.get("occurrence_id"))
+    if not recorded:
+        raise DraftRefused(
+            "revision_has_no_digest",
+            "the approving revision recorded no evidence digest",
+            revision=revision)
+    if claimed_digest != recorded:
+        raise DraftRefused(
+            "evidence_digest_mismatch",
+            "the digest does not belong to this revision's check",
+            claimed=claimed_digest[:16], recorded=recorded[:16])
 
 
 def _write_draft_locked(conn, case_row, revision, line, actor_principal,
-                        confirmed_by, operation_id, inventory, check, q):
+                        confirmed_by, operation_id, inventory, q):
     request_id = "REQ:" + uuid.uuid4().hex[:16]
     # The payload identifies the BUSINESS OPERATION, not the revision it happened
     # on. Including the revision made a retry on a later revision look like a
@@ -872,31 +778,9 @@ def _write_draft_locked(conn, case_row, revision, line, actor_principal,
             return {"request_id": row["request_id"], "created": False,
                     "existing": True, "same_operation": True}
 
-    try:
-        return _write_draft(conn, case_row, {"revision": revision}, line,
-                            actor_principal, confirmed_by, operation_id,
-                            inventory, request_id, digest, q)
-    except sqlite3.IntegrityError as exc:
-        conn.rollback()
-        if operation_id and "operation_id" in str(exc):
-            # Lost the race for this key: report the existing request instead of
-            # a second draft. This is the concurrent case, not a logic error.
-            row = conn.execute(
-                "SELECT request_id, case_id, payload_digest FROM part_request"
-                " WHERE operation_id=?", (operation_id,)).fetchone()
-            if row is not None:
-                if row["case_id"] != case_row["case_id"] or row["payload_digest"] != digest:
-                    raise DraftRefused(
-                        "operation_id_conflict",
-                        "this operation key is already used by another case or payload",
-                        existing_request=row["request_id"],
-                        existing_case=row["case_id"])
-                return {"request_id": row["request_id"], "created": False,
-                        "existing": True, "same_operation": True}
-        raise
-    except Exception:
-        conn.rollback()
-        raise
+    return _write_draft(conn, case_row, {"revision": revision}, line,
+                        actor_principal, confirmed_by, operation_id,
+                        inventory, request_id, digest, q)
 
 
 def _write_draft(conn, case_row, revision_row, line, actor_principal, confirmed_by,
@@ -959,26 +843,10 @@ def _write_draft(conn, case_row, revision_row, line, actor_principal, confirmed_
 
 
 def _safe_get_case(conn, case_id):
-    """get_case that returns None instead of raising on a foreign database."""
     from . import case as case_mod
-    try:
+    if sqlutil.table_exists(conn, "maintenance_case"):
         return case_mod.get_case(conn, case_id)
-    except Exception:
-        return None
-
-
-def _ensure_rows(conn):
-    """Row access needs a factory; set it if the caller did not.
-
-    Read paths no longer run DDL, but they still return dicts, so the factory
-    must be correct. This is the one setup a read path is allowed to perform.
-    """
-    try:
-        if conn.row_factory is not sqlite3.Row:
-            conn.row_factory = sqlite3.Row
-    except AttributeError:
-        pass
-    return conn
+    return None
 
 
 def _has_requests_table(conn):
@@ -995,7 +863,7 @@ def _has_requests_table(conn):
 
 def read_back(conn, request_id):
     """Read a draft by id. The returned content is the proof it was written."""
-    _ensure_rows(conn)
+    sqlutil.require_row_factory(conn)
     if not _has_requests_table(conn):
         return {"found": False, "request_id": request_id,
                 "reason": "this database holds no draft table"}
@@ -1024,7 +892,7 @@ def read_back(conn, request_id):
 
 
 def requests_for_case(conn, case_id):
-    _ensure_rows(conn)
+    sqlutil.require_row_factory(conn)
     if not _has_requests_table(conn):
         return []
     rows = conn.execute("SELECT * FROM part_request WHERE case_id=?"

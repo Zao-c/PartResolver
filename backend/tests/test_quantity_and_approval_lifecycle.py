@@ -339,3 +339,51 @@ def test_api_refuses_an_unknown_action(tmp_path):
         "principal_id": "eng:demo", "action": "cancel", "reason": "x",
     })
     assert status == 400 and payload["code"] == "invalid_request_action"
+
+
+
+@pytest.mark.parametrize("changed_check, expected_code", [
+    ({"verdict": "passed", "occurrence_ids": ["OCC-1"], "evidence_digest": "new-digest"},
+     "evidence_digest_mismatch"),
+    ({"verdict": "passed", "occurrence_ids": ["OCC-2"], "evidence_digest": "old-digest"},
+     "occurrence_not_in_this_revision"),
+    (None, None),
+])
+def test_draft_uses_the_revision_facts_at_write_time(tmp_path, monkeypatch, changed_check, expected_code):
+    conn, store = _open(tmp_path)
+    with closing(conn):
+        cid = case.create_case(conn, owner_principal="tech:demo")
+        revision = case.add_observation(conn, cid, "tech:demo", "Replace washer")["revision"]
+        case.update_revision(conn, cid, revision, status="REVIEW_PENDING", check={
+            "verdict": "passed", "occurrence_ids": ["OCC-1"], "evidence_digest": "old-digest",
+        })
+        request.record_confirmation(conn, cid, revision, "eng:demo", "OCC-1", 1, "件")
+
+        # Substitute the external frozen BOM lookup, with a concurrent revision update
+        # during that read. The business store and the write transaction are real.
+        def verify(line):
+            if changed_check is not None:
+                with closing(case.open_store(store)) as other:
+                    case.update_revision(other, cid, revision, check=changed_check)
+
+        monkeypatch.setattr(request, "verify_bom_citation", verify)
+        line = {
+            "part_number": "SYN-1001", "occurrence_id": "OCC-1", "evidence_id": "EV-1",
+            "document_id": "DOC-1", "document_version_id": "VER-1", "pdf_page": 1,
+            "pdf_sha256": "sha", "evidence_digest": "old-digest",
+            "request_quantity": 1, "unit": "件",
+        }
+        args = (conn, case.get_case(conn, cid), {"revision": revision}, line, "tech:demo", "eng:demo")
+        if expected_code:
+            with pytest.raises(request.DraftRefused) as caught:
+                request.create_draft(*args, inventory={"on_hand": 2})
+            assert caught.value.code == expected_code
+            assert request.requests_for_case(conn, cid) == []
+            assert conn.execute("SELECT COUNT(*) FROM part_request_line").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM inventory_reservation").fetchone()[0] == 0
+        else:
+            created = request.create_draft(*args, inventory={"on_hand": 2})
+            report = request.read_back(conn, created["request_id"])
+            assert report["request"]["status"] == "DRAFT"
+            assert report["lines"][0]["evidence_digest"] == "old-digest"
+            assert conn.execute("SELECT COUNT(*) FROM inventory_reservation").fetchone()[0] == 1
