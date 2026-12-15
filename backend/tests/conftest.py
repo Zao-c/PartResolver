@@ -15,9 +15,12 @@ loudly (non-zero exit) instead of skipping. A silently skipped licensed test is
 indistinguishable from a passing one, and that is exactly how the W3 regressions
 drifted out of the default CI gate in the first place.
 """
+import sqlite3
+from contextlib import closing
+
 import pytest
 
-from partresolver import config
+from partresolver import config, sources
 
 
 def missing_corpus():
@@ -50,3 +53,34 @@ def pytest_collection_finish(session):
         % (", ".join(absent), len(selected), selected[0].nodeid),
         returncode=1,
     )
+
+
+@pytest.fixture
+def audit_catalogue(tmp_path, monkeypatch):
+    path = tmp_path / "catalogue.sqlite"
+    monkeypatch.setattr(sources.ActiveRegistry, "_override", {"entries": [{
+        "source_id": "SYN:TEST-CATALOGUE",
+        "path": str(path),
+        "permissions": {"read_local": "authorized"},
+    }]})
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE source_document_version (
+                document_version_id, document_id, issue, lifecycle_state, superseded_by,
+                source_filename, page_count, source_bytes
+            );
+            INSERT INTO source_document_version VALUES
+                ('version-2', 'catalogue', 'B', 'active', NULL, 'catalogue.pdf', 1, 1000);
+            CREATE TABLE bom_occurrence_v (
+                occurrence_id, part_number, part_number_raw, description, assembly_number,
+                bom_pos, quantity, unit, pdf_page, printed_page, document_version_id, configuration_id
+            );
+            INSERT INTO bom_occurrence_v VALUES
+                ('line-1', '1234567890', '1234567890', 'Washer', 'A100',
+                 '10', 2, 'pc', 1, '1', 'version-2', 'base');
+            CREATE TABLE bom_evidence_v (
+                occurrence_id, document_version_id, evidence_id, pdf_sha256,
+                text_raw, evidence_kind, printed_page, row_ordinal
+            );
+        """)
+    return path

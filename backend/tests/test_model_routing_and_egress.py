@@ -274,75 +274,28 @@ def _chatbi_counter(monkeypatch, calls):
     monkeypatch.setattr(chatbi.model_routing, "api_key", lambda: "unit-test-only")
 
 
-def _three_channel_calls(tmp_path, monkeypatch):
-    """Run one call per channel and return how many transports each used."""
-    routing_calls = []
-    monkeypatch.setattr(model_routing, "urlopen",
-                        lambda request, timeout: (routing_calls.append(request),
-                                                  _body(_choice(json.dumps({"action": "lookup_part"}))))[1])
-    chatbi_calls = []
-    _chatbi_counter(monkeypatch, chatbi_calls)
-    vision_calls = _vision_counter(monkeypatch)
-    snapshot = create_demo_snapshot(tmp_path / "demo.sqlite")
-    model_routing._call(model_routing.MODELS[routing.FLAGSHIP], "parts", {"lookup_part"})
-    chatbi.ChatBI(snapshot, model_enabled=True,
-                  source_status="pending").query("按装配统计装机总量 Top 2", role="technician")
-    vision_fallback.OpenRouterVLMEngine().analyze(b"png-bytes", 1, None,
-                                                 source_status="pending")
-    return routing_calls, chatbi_calls, vision_calls
-
-
-def test_offline_switch_blocks_every_channel(tmp_path, monkeypatch):
-    """PR_OFFLINE_ONLY=1 admits nothing, whatever the source status says."""
+@pytest.mark.parametrize("offline, provider", [("1", "deepseek"), ("0", "local")])
+def test_offline_modes_block_transport_and_keep_local_query(tmp_path, monkeypatch, offline, provider):
     _ledger_path(tmp_path, monkeypatch)
-    monkeypatch.setenv("PR_MODEL_PROVIDER", "deepseek")
+    monkeypatch.setenv("PR_MODEL_PROVIDER", provider)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "unit-test-only")
-    monkeypatch.setenv("PR_OFFLINE_ONLY", "1")
-    routing_calls = []
+    monkeypatch.setenv("PR_OFFLINE_ONLY", offline)
+    routing_calls, chatbi_calls = [], []
     monkeypatch.setattr(model_routing, "urlopen",
                         lambda request, timeout: (routing_calls.append(request),
                                                   _body(_choice("{}")))[1])
-    chatbi_calls = []
     _chatbi_counter(monkeypatch, chatbi_calls)
     vision_calls = _vision_counter(monkeypatch)
     snapshot = create_demo_snapshot(tmp_path / "demo.sqlite")
-    with observability.request("GET", "/api/search") as ledger:
-        assert model_routing._call(model_routing.MODELS[routing.FLAGSHIP],
-                                   "parts", {"lookup_part"}) is None
-        result = chatbi.ChatBI(snapshot, model_enabled=True).query(
-            "按装配统计装机总量 Top 2", role="technician")
-        attempt = vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None)
-        ledger.status = 200
-    assert routing_calls == []
-    assert chatbi_calls == []
-    assert vision_calls == []
-    assert result["status"] == "ok", "the local plan still answers"
+    assert model_routing._call(model_routing.MODELS[routing.FLAGSHIP],
+                               "parts", {"lookup_part"}) is None
+    result = chatbi.ChatBI(snapshot, model_enabled=True, source_status="authorized").query(
+        "按装配统计装机总量 Top 2", role="technician")
+    attempt = vision_fallback.OpenRouterVLMEngine().analyze(
+        b"png", 1, None, source_status="authorized")
+    assert result["status"] == "ok" and result["rows"]
     assert attempt.outcome == "offline_mode"
-
-
-def test_local_provider_blocks_every_channel(tmp_path, monkeypatch):
-    _ledger_path(tmp_path, monkeypatch)
-    monkeypatch.setenv("PR_MODEL_PROVIDER", "local")
-    monkeypatch.delenv("PR_OFFLINE_ONLY", raising=False)
-    routing_calls = []
-    monkeypatch.setattr(model_routing, "urlopen",
-                        lambda request, timeout: (routing_calls.append(request),
-                                                  _body(_choice("{}")))[1])
-    chatbi_calls = []
-    _chatbi_counter(monkeypatch, chatbi_calls)
-    vision_calls = _vision_counter(monkeypatch)
-    assert model_routing.check_egress_allowed("routing") == (False, "offline_mode")
-    model_routing._call(model_routing.MODELS[routing.FLAGSHIP], "parts", {"lookup_part"})
-    try:
-        snapshot = create_demo_snapshot(tmp_path / "demo.sqlite")
-        chatbi.ChatBI(snapshot, model_enabled=True).query(
-            "按装配统计装机总量 Top 2", role="technician")
-    except Exception:  # the provider is off; the channel must not transport
-        pass
-    vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None)
-    assert routing_calls == []
-    assert chatbi_calls == []
-    assert vision_calls == []
+    assert routing_calls == chatbi_calls == vision_calls == []
 
 
 def test_pending_source_status_blocks_every_channel(tmp_path, monkeypatch):
@@ -357,7 +310,7 @@ def test_pending_source_status_blocks_every_channel(tmp_path, monkeypatch):
                                                   _body(_choice(json.dumps(
                                                       {"action": "lookup_part"}))))[1])
     _chatbi_counter(monkeypatch, chatbi_calls)
-    _vision_counter(monkeypatch)
+    vision_calls = _vision_counter(monkeypatch)
     snapshot = create_demo_snapshot(tmp_path / "demo.sqlite")
     assert model_routing.check_egress_allowed("vision", "pending") == (
         False, "source_not_approved")
@@ -365,12 +318,12 @@ def test_pending_source_status_blocks_every_channel(tmp_path, monkeypatch):
         False, "source_not_approved")
     assert model_routing.check_egress_allowed("routing", "unknown") == (
         False, "source_not_approved")
-    chatbi.ChatBI(snapshot, model_enabled=True,
-                  source_status="pending").query("按装配统计装机总量 Top 2",
-                                                 role="technician")
+    result = chatbi.ChatBI(snapshot, model_enabled=True, source_status="pending").query(
+        "按装配统计装机总量 Top 2", role="technician")
     attempt = vision_fallback.OpenRouterVLMEngine().analyze(
         b"png", 1, None, source_status="pending")
-    assert chatbi_calls == []
+    assert result["status"] == "ok" and result["rows"]
+    assert chatbi_calls == vision_calls == []
     assert attempt.outcome == "source_not_approved"
     assert model_routing._call(model_routing.MODELS[routing.FLAGSHIP],
                                "parts", {"lookup_part"}) == "lookup_part"
@@ -391,10 +344,16 @@ def test_approved_source_still_reaches_every_transport(tmp_path, monkeypatch):
                                                   _body(_choice(json.dumps({"action": "lookup_part"}))))[1])
     assert model_routing._call(model_routing.MODELS[routing.FLAGSHIP],
                                "parts", {"lookup_part"}) == "lookup_part"
+    chatbi_calls = []
+    _chatbi_counter(monkeypatch, chatbi_calls)
+    snapshot = create_demo_snapshot(tmp_path / "demo.sqlite")
+    result = chatbi.ChatBI(snapshot, model_enabled=True, source_status="authorized").query(
+        "按装配统计装机总量 Top 2", role="technician")
     vision_calls = _vision_counter(monkeypatch)
-    attempt = vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None)
-    assert len(routing_calls) == 1
-    assert len(vision_calls) == 1
+    attempt = vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None, source_status="authorized")
+    assert len(routing_calls) == len(vision_calls) == 1
+    assert chatbi_calls
+    assert result["status"] == "ok" and result["rows"]
     assert attempt.outcome == "ok"
 
 

@@ -172,14 +172,14 @@ class ActiveRegistry:
         cls._override = None
 
 
-def source_id_for_path(path) -> str:
+def source_id_for_path(path, registry=None) -> str:
     """Map a concrete file to the registry entry that governs it.
 
     Unknown paths are NOT silently allowed: they map to None and require_path
     raises. That is the whole point of deny-by-default.
     """
     p = Path(path).resolve()
-    registry = ActiveRegistry.get()
+    registry = ActiveRegistry.get() if registry is None else registry
     for item in registry.get("entries") or []:
         raw = item.get("path")
         if not raw:
@@ -197,7 +197,7 @@ def require_path(path, permission: str = "read_local", purpose: str = "read") ->
     produces zero I/O. Tests assert that by counting readonly_uri() calls.
     """
     registry = ActiveRegistry.get()
-    source_id = source_id_for_path(path)
+    source_id = source_id_for_path(path, registry)
     if source_id is None:
         raise SourceNotAuthorized(
             "unregistered source path: %s (purpose=%s)" % (Path(path), purpose)

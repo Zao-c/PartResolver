@@ -91,7 +91,10 @@ def test_the_committed_total_never_exceeds_the_snapshot(tmp_path):
     conn, store = _open(tmp_path)
     conn.close()
 
-    _race(store, {"REQ-1": 2.0, "REQ-2": 2.0, "REQ-3": 1.0})
+    outcomes, errors = _race(store, {"REQ-1": 2.0, "REQ-2": 2.0, "REQ-3": 1.0})
+    assert not errors
+    assert len(outcomes) == 3
+    assert any(outcome[0] == "reserved" for outcome in outcomes.values())
 
     check = case.open_store(store)
     total = reservation.reserved_total(check, "495765-0000")

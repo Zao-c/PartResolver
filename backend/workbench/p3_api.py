@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from partresolver import sources
 from partresolver.sources import SourceNotAuthorized
 from runtime import observability
 
@@ -42,7 +43,9 @@ def answer(path, body, chatbi_role):
             with TemporaryDirectory(prefix="partresolver-p3-") as directory:
                 with observability.stage("retrieval_ms"):
                     snapshot = create_demo_snapshot(Path(directory) / "demo.sqlite")
-                result = ChatBI(snapshot).query(question, role=chatbi_role, dry_run=dry_run)
+                seed = sources.entry(sources.ActiveRegistry.get(), "SYN:CHATBI:P3@1")
+                status = (seed.get("permissions") or {}).get("model_processing")
+                result = ChatBI(snapshot, source_status=status).query(question, role=chatbi_role, dry_run=dry_run)
         else:
             from partresolver.grounded_rag import ask
 

@@ -108,7 +108,7 @@ def test_model_sql_preserves_business_plan_and_accounts_usage(tmp_path, monkeypa
     monkeypatch.setattr(chatbi.model_routing, "api_key", lambda: "unit-test-only")
     monkeypatch.setattr(chatbi, "urlopen", reply)
     with observability.request("POST", "/api/chatbi/query") as ledger:
-        result = chatbi.ChatBI(snapshot, model_enabled=True).query(question, role="technician")
+        result = chatbi.ChatBI(snapshot, model_enabled=True, source_status="authorized").query(question, role="technician")
         assert result["rows"] == baseline["rows"]
         assert ledger.record["fallback_used"] is drift
         assert ledger.record["model_calls"][0]["outcome"] == ("invalid_plan" if drift else "accepted")
@@ -218,3 +218,24 @@ def test_p3_http_only_accepts_a_question(tmp_path, monkeypatch, path, payload):
     with workbench(tmp_path / "workbench.sqlite") as address:
         status, _, body = post(address, path, payload)
     assert status == 400 and body["code"] == "invalid_question"
+
+
+def test_chatbi_missing_source_approval_keeps_query_local(tmp_path, monkeypatch):
+    monkeypatch.setenv("PR_MODEL_PROVIDER", "deepseek")
+    monkeypatch.delenv("PR_OFFLINE_ONLY", raising=False)
+    monkeypatch.setenv("PR_TELEMETRY_PATH", str(tmp_path / "ledger.jsonl"))
+    snapshot = create_demo_snapshot(tmp_path / "demo.sqlite")
+    question = "按装配统计装机总量 Top 2"
+    baseline = chatbi.ChatBI(snapshot, model_enabled=False).query(question, role="technician")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Unapproved ChatBI source reached model transport")
+
+    monkeypatch.setattr(chatbi, "urlopen", forbidden)
+    monkeypatch.setattr(chatbi.model_routing, "api_key", forbidden)
+    with observability.request("POST", "/api/chatbi/query") as ledger:
+        result = chatbi.ChatBI(snapshot, model_enabled=True).query(question, role="technician")
+        assert result["status"] == "ok"
+        assert result["rows"] == baseline["rows"]
+        assert ledger.record["fallback_used"] is True
+        assert ledger.record["model_calls"][0]["outcome"] == "source_not_approved"

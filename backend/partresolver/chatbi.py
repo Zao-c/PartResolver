@@ -20,7 +20,7 @@ _REPAIRABLE = {"UNAUTHORIZED_JOIN", "UNAUTHORIZED_COLUMN"}
 
 
 class ChatBI:
-    def __init__(self, database, *, model_enabled=None, source_status="approved"):
+    def __init__(self, database, *, model_enabled=None, source_status=None):
         self.database = Path(database)
         # The analytical read has one outbound channel; the caller states the
         # authorization status of the data behind the question.

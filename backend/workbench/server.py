@@ -331,6 +331,13 @@ class Handler(BaseHTTPRequestHandler):
             principal, parts["file"].get_filename(), title, edition, parts["file"].get_payload(decode=True))
         return self._send(200 if item["duplicate"] else 202, {"ok": True, "result": item})
 
+    def _audit_local_access(self):
+        if (self.server.server_address[0] not in p3_api.LOOPBACK_HOSTS
+                or self.client_address[0] not in p3_api.LOOPBACK_HOSTS
+                or not p3_api.local_host_header(self.headers.get("Host", ""))
+                or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+            raise adapters.WorkbenchRefused("local_only", "跨文档审查仅接受本机请求", status=403)
+
     def _audit_upload(self):
         """Excel cross-document audit: JSON path OR multipart upload.
 
@@ -343,10 +350,7 @@ class Handler(BaseHTTPRequestHandler):
         Only loopback and same-origin callers are accepted, because the body
         may name a workbook path inside the repository.
         """
-        if self.server.server_address[0] not in ("127.0.0.1", "::1"):
-            raise adapters.WorkbenchRefused("local_only", "跨文档审查仅在本机演示中开放")
-        if self.headers.get("Sec-Fetch-Site") == "cross-site":
-            raise adapters.WorkbenchRefused("same_origin_required", "请从本站发起审查")
+        self._audit_local_access()
         ctype = (self.headers.get("Content-Type") or "").strip()
         raw = b""
         length = self.headers.get("Content-Length") or ""
@@ -359,11 +363,11 @@ class Handler(BaseHTTPRequestHandler):
             raise adapters.WorkbenchRefused("upload_size", "审查请求超出大小上限")
         raw = self.rfile.read(size)
         if ctype.lower().startswith("multipart/form-data;"):
-            filename, content = audit_api.parse_multipart_workbook(raw, ctype)
+            filename, content, scope = audit_api.parse_multipart_workbook(raw, ctype, include_scope=True)
             # _audit_upload already carries the transport shape, so the envelope
             # returned by audit_api goes straight back to the browser unchanged.
             envelope = audit_api.handle_excel_bom_audit(
-                self.server.state.store_path, {}, upload_bytes=content)
+                self.server.state.store_path, {"scope": scope}, upload_bytes=content)
             envelope["result"]["workbook"]["name"] = filename
         else:
             try:
@@ -535,12 +539,20 @@ class Handler(BaseHTTPRequestHandler):
                 or path.startswith("/api/product/parse-jobs/")):
             return self._document_get(path, query)
 
+        if path == "/api/audit/demo-document":
+            self._audit_local_access()
+            return self._send(200, audit_api.handle_demo_pdf(store, query.get("version")), "application/pdf")
+
+        if path == "/api/audit/scopes":
+            self._audit_local_access()
+            return self._send(200, audit_api.handle_audit_scopes(store))
+
         if path == "/api/health":
             # Liveness only: is this process up and answering. Stays 200 even
             # when the W3 material is missing, because a missing directory is
             # not a dead process.
             return self._send(200, {
-                "ok": True, "store": str(store),
+                "ok": True, "store": "business_store",
                 "store_exists": store.is_file(),
                 "python": sys.version.split()[0],
             })
@@ -552,7 +564,13 @@ class Handler(BaseHTTPRequestHandler):
             mode = runtime_mode()
             checks = readiness_checks(mode, store)
             reasons = [c["detail"] for c in checks if not c["ok"]]
-            payload = {"ok": not reasons, "mode": mode, "checks": checks}
+            payload = {"ok": not reasons, "mode": mode, "checks": checks,
+                       "capabilities": {"catalogue_file_available": (
+                           pr_config.W3_VERSIONS_DB.is_file()
+                           and os.access(str(pr_config.W3_VERSIONS_DB), os.R_OK)),
+                           "audit_catalogue_file_available": (
+                               Path(audit_api.configured_catalogue()).is_file()
+                               and os.access(str(audit_api.configured_catalogue()), os.R_OK))}}
             if reasons:
                 payload["reasons"] = reasons
                 return self._send(503, payload)

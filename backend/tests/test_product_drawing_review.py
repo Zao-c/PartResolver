@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from partresolver import config, evidence, relations
-from workbench import adapters
+from workbench import adapter_retrieval, adapters
 
 
 CONFIGURATION = "630451-0200"
@@ -57,7 +57,7 @@ def test_batch_page_sample_uses_one_verified_pdf_snapshot():
 ])
 @pytest.mark.authorized_data
 def test_batch_out_of_scope_is_refused_before_pdf_gate(assemblies, configuration, code):
-    with patch.object(adapters, "_page_render_gate") as gate:
+    with patch.object(adapter_retrieval, "_page_render_gate") as gate:
         with pytest.raises(adapters.WorkbenchRefused) as failure:
             adapters.product_drawing_check(assemblies, "issue-B", configuration, "tech:demo")
     assert failure.value.code == code
@@ -66,7 +66,7 @@ def test_batch_out_of_scope_is_refused_before_pdf_gate(assemblies, configuration
 
 @pytest.mark.authorized_data
 def test_batch_denied_by_public_pdf_gate():
-    with patch.object(adapters, "_page_render_gate", side_effect=PermissionError), \
+    with patch.object(adapter_retrieval, "_page_render_gate", side_effect=PermissionError), \
             patch.object(evidence, "locate_drawing_pages") as locate:
         with pytest.raises(adapters.WorkbenchRefused) as failure:
             adapters.product_drawing_check("1349775-0101", "issue-B", CONFIGURATION, "tech:demo")

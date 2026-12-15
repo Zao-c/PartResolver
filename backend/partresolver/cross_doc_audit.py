@@ -1,464 +1,41 @@
-# -*- coding: utf-8 -*-
-"""Cross-document audit: a procurement workbook checked against the BOM evidence library.
-
-Why this module exists
-----------------------
-A buyer sends an .xlsx line list ("please quote / please install these parts").
-Every line makes three separate claims: this part exists, it is the current
-issue, and this many pieces are needed. Nothing checked those claims against
-the frozen BOM, so a wrong part number or an outdated issue reached the order
-in the same shape as a correct one.
-
-This module answers all three claims from ONE read of the evidence library and
-returns, for every claim that does not hold, a TWO-SIDED citation:
-
-    excel: which sheet, which row, which raw values the human actually typed
-    pdf:   which catalogue file, which page, which BOM row the library holds
-
-Design rules (the whole point)
-------------------------------
-1. Data drives the rules. There is no string literal naming a document, an
-   issue, a part or an expected page anywhere below. "Current issue" is read
-   from source_document_version.lifecycle_state / superseded_by; the part
-   dictionary is the distinct part_number set of bom_occurrence_v; the typo
-   tolerance is a configurable similarity, not a special case.
-2. Nothing is auto-corrected. Every finding carries needs_human_review=True.
-   The audit is a reviewer's worklist, not a writer.
-3. Thresholds are injected. policy is a plain mapping merged over
-   DEFAULT_POLICY, so an evaluation run can tighten or loosen a rule without
-   touching this file.
-4. Read-only. The database is opened through config.guarded_uri()
-   (mode=ro&immutable=1); this module never opens a write handle.
-"""
+"""Review procurement workbooks against a read-only, scoped BOM catalogue."""
 from __future__ import annotations
 
 import io
-import re
-import sqlite3
+import math
 import time
-import unicodedata
-from bisect import insort
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import config
-
-# --------------------------------------------------------------- issue codes
-PART_NOT_FOUND = "PART_NOT_FOUND"
-PART_TYPO = "PART_TYPO"
-ISSUE_OUTDATED = "ISSUE_OUTDATED"
-QTY_EXCEEDS_BOM = "QTY_EXCEEDS_BOM"
-SPEC_MISMATCH = "SPEC_MISMATCH"
-
-ISSUE_CODES = (PART_NOT_FOUND, PART_TYPO, ISSUE_OUTDATED, QTY_EXCEEDS_BOM, SPEC_MISMATCH)
-
-# ------------------------------------------------------------------- policy
-DEFAULT_POLICY = {
-    # PART_TYPO: minimum length-normalized OSA similarity and search limits.
-    "typo_min_similarity": 0.86,
-    "typo_top_k": 5,
-    "typo_max_length_difference": 2,
-    # A typo citation may only point at a candidate that sits in the SAME
-    # assembly the workbook line names. Pointing at a similar part in an
-    # unrelated assembly is how a reviewer gets misled, so cross-assembly
-    # citation is refused and the finding becomes an honest "no counterpart".
-    "typo_requires_same_assembly": True,
-    # SPEC_MISMATCH: token Dice similarity between the written description and
-    # the catalogue description.
-    "description_min_similarity": 0.55,
-    # SPEC_MISMATCH: two descriptions that share dimensions and most words can
-    # still name mutually exclusive part categories ("O型圈" vs "垫片"). When
-    # both sides resolve to exactly ONE category and the categories differ, the
-    # line is a mismatch regardless of similarity. Set False to fall back to
-    # the pure similarity+measurement rule.
-    "category_conflict_is_mismatch": True,
-    # QTY_EXCEEDS_BOM: requested > bom_quantity * factor + slack.
-    "qty_tolerance_factor": 1.0,
-    "qty_absolute_slack": 0.0,
-    # Which lifecycle_state counts as the authoritative issue. Read from data;
-    # this tuple only says which label means "in force".
-    "current_lifecycle_states": ("active",),
-    # ISSUE_OUTDATED: a part that physically changed between issues (quantity or
-    # description) is riskier than a plain issue rollover, so it escalates.
-    "issue_outdated_escalates_on_change": True,
-    "issue_outdated_escalated_severity": "high",
-    # Workbook reading.
-    "header_scan_rows": 12,
-    "max_rows": 5000,
-    "max_upload_bytes": 20 * 1024 * 1024,
-    # A part number must contain a digit; otherwise the row is a header or a
-    # footer ("合计", "TOTAL") and is skipped rather than reported missing.
-    "require_digit_in_part_number": True,
-    # Dirty data: part_number_raw carries an A/B prefix on 348 real rows. The
-    # prefix set is DERIVED from the data, never listed here.
-    "strip_raw_prefixes": True,
-    # Trace text kept for the reviewer.
-    "trace_text_chars": 240,
-    "severity": {
-        PART_NOT_FOUND: "high",
-        PART_TYPO: "high",
-        ISSUE_OUTDATED: "medium",
-        QTY_EXCEEDS_BOM: "medium",
-        SPEC_MISMATCH: "medium",
-    },
-}
-
-
-def resolve_policy(policy=None):
-    """Merge an injected policy over DEFAULT_POLICY and validate it.
-
-    Returns a NEW dict; the caller's mapping is never mutated. Validation is
-    strict on purpose: a typo in a threshold would silently disable a rule and
-    turn a real defect into a clean report.
-    """
-    merged = dict(DEFAULT_POLICY)
-    merged["severity"] = dict(DEFAULT_POLICY["severity"])
-    for key, value in dict(policy or {}).items():
-        if key not in merged:
-            raise ValueError("unknown audit policy key: %r" % (key,))
-        if key == "severity":
-            unknown = set(value) - set(ISSUE_CODES)
-            if unknown:
-                raise ValueError("unknown severity code(s): %r" % sorted(unknown))
-            merged["severity"].update(value)
-            continue
-        merged[key] = value
-    for key in ("typo_min_similarity", "description_min_similarity"):
-        value = merged[key]
-        if not isinstance(value, (int, float)) or not 0.0 < float(value) <= 1.0:
-            raise ValueError("%s must be in (0, 1], got %r" % (key, value))
-    # A tri-state flag would let a typo silently disable the rule, so only a
-    # real bool is accepted here.
-    if not isinstance(merged["category_conflict_is_mismatch"], bool):
-        raise ValueError("category_conflict_is_mismatch must be a bool, got %r"
-                         % (merged["category_conflict_is_mismatch"],))
-    if int(merged["typo_top_k"]) < 1:
-        raise ValueError("typo_top_k must be >= 1")
-    length_difference = merged["typo_max_length_difference"]
-    if type(length_difference) is not int or length_difference < 0:
-        raise ValueError("typo_max_length_difference must be a nonnegative integer")
-    if float(merged["qty_tolerance_factor"]) < 1.0:
-        raise ValueError("qty_tolerance_factor must be >= 1.0")
-    if int(merged["max_rows"]) < 1:
-        raise ValueError("max_rows must be >= 1")
-    return merged
-
-
-class AuditInputError(ValueError):
-    """The workbook cannot be audited at all (unreadable, no part column)."""
-
-    def __init__(self, code, message):
-        super().__init__(message)
-        self.code = code
-
-
-# ------------------------------------------------------- text normalisation
-def _nfkc(text):
-    return unicodedata.normalize("NFKC", str(text))
-
-
-def _alnum_tokens(text):
-    """Upper-case alphanumeric tokens. NFKC folds full-width digits/letters.
-
-    Written as a character loop rather than a regex so that the equivalence is
-    obvious and the module stays free of escape sequences.
-    """
-    out, buf = [], []
-    for ch in _nfkc(text or "").upper():
-        if ch.isalnum():
-            buf.append(ch)
-        elif buf:
-            out.append("".join(buf))
-            buf = []
-    if buf:
-        out.append("".join(buf))
-    return out
-
-
-def normalize_header(value):
-    """Column header -> lookup key (spaces, punctuation, case, width folded)."""
-    if value is None:
-        return ""
-    return "".join(_alnum_tokens(value))
-
-
-def normalize_part(value):
-    """Part number -> comparison key.
-
-    Folds width/case and drops the A/B raw prefix that bom_occurrence_v shows in
-    part_number_raw. The hyphen is KEPT: '1515495-0100' and '15154950100' are
-    different keys, and the dictionary only ever holds the hyphenated form.
-    """
-    if value is None:
-        return ""
-    text = _nfkc(value).upper().strip()
-    text = "".join(ch for ch in text if not ch.isspace())
-    return text
-
-
-def _strip_prefix(value, prefixes):
-    """Drop a leading letter run that the data itself showed as a raw prefix."""
-    if not value or not prefixes:
-        return value
-    index = 0
-    while index < len(value) and value[index].isalpha():
-        index += 1
-    if 0 < index < len(value) and value[:index] in prefixes:
-        return value[index:]
-    return value
-
-
-def normalize_description(value):
-    return " ".join(_alnum_tokens(value))
-
-
-def edit_distance(left, right):
-    """Optimal string alignment distance with unit-cost adjacent transpositions."""
-    if left == right:
-        return 0
-    if not left:
-        return len(right)
-    if not right:
-        return len(left)
-    two_back, previous = None, list(range(len(right) + 1))
-    for i in range(1, len(left) + 1):
-        current = [i] + [0] * len(right)
-        char = left[i - 1]
-        for j in range(1, len(right) + 1):
-            cost = 0 if char == right[j - 1] else 1
-            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
-            if i > 1 and j > 1 and char == right[j - 2] and left[i - 2] == right[j - 1]:
-                current[j] = min(current[j], two_back[j - 2] + 1)
-        two_back, previous = previous, current
-    return previous[len(right)]
-
-
-def similarity(left, right):
-    """1.0 for identical strings, 0.0 for nothing in common, length-normalised."""
-    if not left and not right:
-        return 1.0
-    if not left or not right:
-        return 0.0
-    longest = max(len(left), len(right))
-    return 1.0 - (float(edit_distance(left, right)) / float(longest))
-
-
-def token_similarity(left, right):
-    """Dice coefficient over the token SETS of two descriptions."""
-    a, b = set(_alnum_tokens(left)), set(_alnum_tokens(right))
-    if not a and not b:
-        return 1.0
-    if not a or not b:
-        return 0.0
-    return 2.0 * float(len(a & b)) / float(len(a) + len(b))
-
-
-_MEASURE_TOKEN = None
-
-
-def measure_tokens(text):
-    """Dimension-like tokens: 15X32X9, M10X21, 3,2, 15. Digits joined by X.
-
-    A description whose measurements differ is a DIFFERENT specification even
-    when every word matches, so this is checked separately from word overlap.
-    """
-    global _MEASURE_TOKEN
-    if _MEASURE_TOKEN is None:
-        _MEASURE_TOKEN = re.compile("[0-9]+(?:[.,][0-9]+)?(?:X[0-9]+(?:[.,][0-9]+)?)*")
-    return set(_MEASURE_TOKEN.findall(_nfkc(text or "").upper()))
-
-
-# ------------------------------------------------------- part category terms
-# WHY THIS TABLE EXISTS
-# Word overlap alone cannot separate "same part, different wording" from
-# "different article in the same family". A purchase line reading
-# "O型圈 15X32X9" and a catalogue line reading "垫片 15X32X9" share every
-# dimension token and most characters, so token_similarity crosses the cutoff
-# and the mismatch is silently accepted. The parts are not interchangeable,
-# though: an O-ring is a moulded rubber ring, a gasket is a cut flat sheet.
-# Neither wording nor dimensions can see that; only the noun can.
-#
-# HOW TERMS ARE GROUPED (synonyms share a category, distinct articles do not)
-# A term joins a category only when the two words name the SAME commodity, so
-# swapping them changes wording but not the part being bought. 'O型圈' /
-# 'O形圈' / '密封圈' / 'O-RING' are one category for exactly that reason: they
-# are one rubber ring written in three ways. '垫片' / 'GASKET' form a second
-# category because a flat cut gasket is a different article from a moulded
-# O-ring — which is why the motivating defect above splits the "seal family"
-# into these two categories instead of collapsing them into one. '螺母' / 'NUT'
-# likewise stays out of 'fastener': a nut is not a substitute for a bolt, and
-# merging them would hide a real mismatch instead of catching it. '垫圈' means
-# washer (GB/T 848), NOT gasket, so it belongs with 'washer' and no text is
-# ever claimed by two categories for that pair.
-#
-# MUTUAL EXCLUSION RULE (deliberately conservative)
-# A conflict is reported ONLY when each side resolves to exactly ONE category
-# and the two categories differ. If either side mentions two categories
-# ('SCREW WITH WASHER', '螺栓+垫片组件') the description is ambiguous, and the
-# rule refuses to fire and falls back to the original similarity decision. That
-# is what keeps a legitimate combined description from being reported.
-#
-# MATCHING RULES
-# Chinese entries are stems matched anywhere inside the NFKC-folded,
-# upper-cased, whitespace-stripped text — Chinese offers no word delimiters, so
-# requiring boundaries would never match. Latin entries are compared against
-# WHOLE alphanumeric tokens, and against runs of at most three ADJACENT tokens
-# joined together. Exact comparison is what stops 'PIN' from firing inside
-# 'SPINDLE'; the adjacent-run join is what still lets 'O-RING', 'SPRING
-# WASHER' and 'BALL BEARING' match their hyphenated and spaced spellings, since
-# 'O-RING', 'O RING' and 'ORING' all fold to the same key 'ORING'.
-# Full-width input is folded by _nfkc first, so 'Ｏ型圈' equals 'O型圈'.
-PART_CATEGORY_TERMS = {
-    "oring": {
-        "note": "moulded rubber sealing ring — the O-section seal",
-        "cjk": ("O型圈", "O形圈", "密封圈", "O型环", "油封", "橡胶圈", "密封环"),
-        "latin": ("O-RING", "ORING", "OILSEAL", "OIL-SEAL", "LIPSEAL", "V-RING"),
-    },
-    "gasket": {
-        "note": "flat cut static seal (sheet gasket), not an O-ring",
-        "cjk": ("垫片", "密封垫", "石棉垫", "纸垫", "四氟垫", "缠绕垫"),
-        "latin": ("GASKET", "FLAT-GASKET", "SHEET-GASKET"),
-    },
-    "washer": {
-        "note": "load-spreading ring under a fastener head; 垫圈=washer here",
-        "cjk": ("垫圈", "平垫", "弹垫"),
-        "latin": ("WASHER", "SPRING-WASHER", "PLAIN-WASHER"),
-    },
-    "fastener": {
-        "note": "male threaded fastener that pulls parts together",
-        "cjk": ("螺栓", "螺钉", "螺丝", "螺柱", "紧固件", "内六角"),
-        "latin": ("BOLT", "SCREW", "SKRUV", "STUD", "CAPSCREW", "SETSCREW"),
-    },
-    "nut": {
-        "note": "female threaded fastener; not interchangeable with a bolt",
-        "cjk": ("螺母", "螺帽"),
-        "latin": ("NUT", "HEX-NUT", "LOCK-NUT"),
-    },
-    "bearing": {
-        "note": "rolling/sliding support element: bearing, bushing, sleeve",
-        "cjk": ("轴承", "滚珠", "滚子", "衬套", "轴套", "垫套", "铜套"),
-        "latin": ("BEARING", "BALL-BEARING", "ROLLER-BEARING", "BUSHING", "BUSH", "SLEEVE"),
-    },
-    "spring": {
-        "note": "elastic energy-storing element",
-        "cjk": ("弹簧",),
-        "latin": ("SPRING", "COIL-SPRING"),
-    },
-    "valve": {
-        "note": "flow control device, incl. solenoid / shut-off / directional",
-        "cjk": ("阀", "阀门", "电磁阀", "单向阀", "换向阀", "节流阀", "截止阀"),
-        "latin": ("VALVE", "SOLENOID-VALVE", "SHUT-OFF-VALVE"),
-    },
-    "fitting": {
-        "note": "tube/pipe joint hardware: elbow, tee, coupling, reducer, flange",
-        "cjk": ("接头", "弯头", "三通", "管接头", "异径", "法兰", "快插", "堵头"),
-        "latin": ("COUPLING", "ELBOW", "TEE", "REDUCER", "FITTING", "ADAPTER",
-                  "CONNECTOR", "NIPPLE", "UNION", "FLANGE"),
-    },
-    "hose": {
-        "note": "conduit carrying media: tube, hose, tubing",
-        "cjk": ("软管", "胶管", "气管", "油管", "管道", "硬管"),
-        "latin": ("TUBE", "HOSE", "TUBING", "HOSING"),
-    },
-    "electrical": {
-        "note": "electrical/electronic items: switch, sensor, cable, plug, relay",
-        "cjk": ("开关", "传感器", "电缆", "电线", "插头", "插座", "继电器",
-                "保险丝", "端子", "光电"),
-        "latin": ("SWITCH", "SENSOR", "CABLE", "PLUG", "SOCKET", "RELAY",
-                  "FUSE", "TERMINAL"),
-    },
-}
-
-# Flattened lookup, built once: (folded term, script) -> category.
-_CATEGORY_OF_TERM = None
-
-
-def _fold_latin(term):
-    """Latin term -> comparison key: NFKC, upper case, letters/digits only.
-
-    'O-RING', 'O RING' and 'ORING' therefore share one key; that is a synonym,
-    not a conflict, so the index builder folds duplicates away per category.
-    """
-    return "".join(ch for ch in _nfkc(term).upper() if ch.isalnum())
-
-
-def _category_index():
-    """(folded term, script) -> category, built once from PART_CATEGORY_TERMS.
-
-    Duplicate keys inside ONE category (different spellings of the same term)
-    are folded away silently. A key claimed by two DIFFERENT categories is a
-    vocabulary bug: that term would make every description containing it
-    ambiguous and silently disable the rule, so it fails loudly at import.
-    """
-    global _CATEGORY_OF_TERM
-    if _CATEGORY_OF_TERM is None:
-        index = {}
-        for category, spec in PART_CATEGORY_TERMS.items():
-            for term in spec["cjk"]:
-                key = (_nfkc(term).upper().replace(" ", ""), "cjk")
-                previous = index.setdefault(key, category)
-                if previous != category:
-                    raise AssertionError(
-                        "part category term %r is claimed by both %r and %r"
-                        % (term, previous, category))
-            for term in spec["latin"]:
-                key = (_fold_latin(term), "latin")
-                previous = index.setdefault(key, category)
-                if previous != category:
-                    raise AssertionError(
-                        "part category term %r is claimed by both %r and %r"
-                        % (term, previous, category))
-        _CATEGORY_OF_TERM = index
-    return _CATEGORY_OF_TERM
-
-
-def part_categories(text):
-    """Set of part categories a description explicitly names.
-
-    An empty set means "no explicit category word", and the caller must then
-    fall back to the original similarity rule instead of inventing a verdict.
-    Two or more entries mean "ambiguous" — also a fallback.
-    """
-    if not text:
-        return set()
-    folded = _nfkc(text).upper()
-    compact = "".join(ch for ch in folded if not ch.isspace())
-    tokens = _alnum_tokens(text)
-    # Adjacent-token runs of length 1..3, so hyphen/space spellings match while
-    # a term is still never matched inside a longer single word.
-    runs = set(tokens)
-    for size in (2, 3):
-        for start in range(0, len(tokens) - size + 1):
-            runs.add("".join(tokens[start:start + size]))
-    found = set()
-    for (term, script), category in _category_index().items():
-        if not term:
-            continue
-        if script == "cjk":
-            if term in compact:
-                found.add(category)
-        elif term in runs:
-            found.add(category)
-    return found
-
-
-def _category_conflict(written, catalogue):
-    """The mutually exclusive category pair, or None when undecidable.
-
-    Returns (written_category, catalogue_category) only for the unambiguous
-    case: each side names exactly one category and the two differ.
-    """
-    written_categories = part_categories(written)
-    catalogue_categories = part_categories(catalogue)
-    if len(written_categories) != 1 or len(catalogue_categories) != 1:
-        return None
-    left = next(iter(written_categories))
-    right = next(iter(catalogue_categories))
-    if left == right:
-        return None
-    return left, right
+from . import audit_scope
+from . import audit_workbook_input as workbook_input
+from . import config as config
+from .audit_evidence import EvidenceIndex as EvidenceIndex
+from .audit_policy import (
+    DEFAULT_POLICY as DEFAULT_POLICY,
+    ISSUE_CODES as ISSUE_CODES,
+    ISSUE_OUTDATED as ISSUE_OUTDATED,
+    PART_NOT_FOUND as PART_NOT_FOUND,
+    PART_TYPO as PART_TYPO,
+    QTY_EXCEEDS_BOM as QTY_EXCEEDS_BOM,
+    SPEC_MISMATCH as SPEC_MISMATCH,
+    resolve_policy as resolve_policy,
+)
+from .audit_text import (
+    PART_CATEGORY_TERMS as PART_CATEGORY_TERMS,
+    _category_conflict,
+    _nfkc,
+    edit_distance as edit_distance,
+    measure_tokens as measure_tokens,
+    normalize_description as normalize_description,
+    normalize_header as normalize_header,
+    normalize_part as normalize_part,
+    part_categories as part_categories,
+    similarity as similarity,
+    token_similarity as token_similarity,
+)
+from .audit_workbook_input import AuditInputError as AuditInputError
 
 
 # ------------------------------------------------------------ column mapping
@@ -585,202 +162,6 @@ def _json_safe(value):
     return str(value)
 
 
-# ------------------------------------------------------------ evidence index
-class EvidenceIndex:
-    """One read of the frozen BOM library, shaped for line-by-line lookup.
-
-    Nothing here is a rule; it is a projection of bom_occurrence_v plus the
-    version lifecycle rows. The audit rules live in cross_doc_audit itself.
-    """
-
-    def __init__(self, db_path, policy=None):
-        self.policy = policy or resolve_policy()
-        self.db_path = Path(db_path or config.W3_VERSIONS_DB)
-        self.versions = []
-        self.by_version = {}
-        self.current = None
-        self.issue_lookup = {}
-        self.by_part = {}
-        self.part_pool = []
-        self._length_buckets = {}
-        self.raw_prefixes = set()
-        self._conn = None
-        self.row_count = 0
-        self._load()
-
-    # -- loading ---------------------------------------------------------
-    def _connect(self):
-        handle = sqlite3.connect(config.guarded_uri(self.db_path), uri=True)
-        handle.row_factory = sqlite3.Row
-        return handle
-
-    def _load(self):
-        handle = self._connect()
-        try:
-            for row in handle.execute(
-                    "SELECT document_version_id, document_id, issue, lifecycle_state,"
-                    " superseded_by, source_filename, page_count, source_bytes"
-                    " FROM source_document_version ORDER BY document_version_id"):
-                entry = {key: row[key] for key in row.keys()}
-                self.versions.append(entry)
-                self.by_version[entry["document_version_id"]] = entry
-                if entry.get("issue"):
-                    self.issue_lookup[normalize_header(entry["issue"])] = entry
-                if entry["document_version_id"]:
-                    self.issue_lookup[normalize_header(entry["document_version_id"])] = entry
-            self.current = self._pick_current()
-            self._load_occurrences(handle)
-        finally:
-            handle.close()
-
-    def _pick_current(self):
-        """The in-force issue, decided from lifecycle_state / superseded_by only."""
-        states = tuple(self.policy.get("current_lifecycle_states") or ())
-        open_versions = [entry for entry in self.versions if not entry.get("superseded_by")]
-        for entry in open_versions:
-            if entry.get("lifecycle_state") in states:
-                return entry
-        if open_versions:
-            return open_versions[0]
-        return self.versions[-1] if self.versions else None
-
-    def _load_occurrences(self, handle):
-        query = (
-            "SELECT occurrence_id, part_number, part_number_raw, description,"
-            " assembly_number, bom_pos, quantity, unit, pdf_page, printed_page,"
-            " document_version_id, configuration_id"
-            " FROM bom_occurrence_v"
-            " ORDER BY document_version_id, assembly_number, bom_pos, occurrence_id")
-        for row in handle.execute(query):
-            entry = {key: row[key] for key in row.keys()}
-            entry["part_key"] = self.part_key(entry.get("part_number"))
-            raw = normalize_part(entry.get("part_number_raw"))
-            if raw and entry["part_key"] and raw != entry["part_key"]:
-                prefix = raw[:len(raw) - len(entry["part_key"])] if raw.endswith(entry["part_key"]) else ""
-                if prefix and prefix.isalpha():
-                    self.raw_prefixes.add(prefix)
-            self.by_part.setdefault(entry["part_key"], []).append(entry)
-            self.row_count += 1
-        self.part_pool = sorted(self.by_part)
-        for part in self.part_pool:
-            self._length_buckets.setdefault(len(part), []).append((part, Counter(part)))
-
-    # -- lookups ---------------------------------------------------------
-    def part_key(self, value):
-        key = normalize_part(value)
-        if self.policy.get("strip_raw_prefixes"):
-            key = _strip_prefix(key, self.raw_prefixes)
-        return key
-
-    def version_of_issue(self, declared):
-        """Return the registered version for a declared issue, if one matches."""
-        key = normalize_header(declared)
-        if not key:
-            return None
-        return self.issue_lookup.get(key)
-
-    def is_current(self, version):
-        if version is None or self.current is None:
-            return None
-        states = tuple(self.policy.get("current_lifecycle_states") or ())
-        if version.get("superseded_by"):
-            return False
-        return version.get("lifecycle_state") in states
-
-    def occurrences(self, part_key, version_id=None):
-        found = self.by_part.get(part_key) or []
-        if version_id is None:
-            return list(found)
-        return [entry for entry in found if entry["document_version_id"] == version_id]
-
-    def versions_of(self, part_key):
-        return {entry["document_version_id"] for entry in self.by_part.get(part_key) or []}
-
-    def nearest_parts(self, part_key, limit=None, cutoff=0.0):
-        """Return exact top matches within the configured length band."""
-        limit = int(limit or self.policy["typo_top_k"])
-        if not part_key:
-            return []
-        query_counts = Counter(part_key)
-        query_length = len(part_key)
-        band = self.policy["typo_max_length_difference"]
-        best = []
-        floor = cutoff
-        for length in range(max(0, query_length - band), query_length + band + 1):
-            longest = max(length, query_length)
-            for candidate, counts in self._length_buckets.get(length, ()):
-                # Swaps preserve character counts, and any other edit can
-                # account for at most one unmatched character on each side.
-                shared = sum(min(count, counts[char]) for char, count in query_counts.items())
-                upper_bound = 1.0 - (longest - shared) / longest
-                if upper_bound < floor:
-                    continue
-                score = similarity(part_key, candidate)
-                if score >= floor:
-                    insort(best, (-score, candidate))
-                    if limit > 0 and len(best) == limit + 1:
-                        best.pop()
-                    if len(best) == limit:
-                        floor = -best[-1][0]
-        return [(-score, candidate) for score, candidate in best[:limit]]
-
-    def pick_occurrence(self, part_key, assembly=None, position=None, version_id=None):
-        """The BOM row a citation should point at.
-
-        Preference order is explicit so two runs of the same workbook always
-        cite the same page: the preferred version, then exact assembly+position,
-        then assembly, and finally a row that is actually resolvable (page,
-        printed page and position present). A citation a reviewer cannot open
-        is worse than no citation, which is why completeness outranks page
-        order here.
-        """
-        pool = self.occurrences(part_key, version_id) or self.occurrences(part_key)
-        if not pool:
-            return None
-        prefer_current = self.current["document_version_id"] if self.current else None
-        if version_id is None and prefer_current is not None:
-            current_rows = [row for row in pool if row["document_version_id"] == prefer_current]
-            if current_rows:
-                pool = current_rows
-        assembly_key = normalize_part(assembly) if assembly else ""
-        position_key = normalize_part(position) if position else ""
-        if assembly_key:
-            same_assembly = [row for row in pool if normalize_part(row.get("assembly_number")) == assembly_key]
-            if same_assembly:
-                pool = same_assembly
-        if position_key:
-            same_position = [row for row in pool if normalize_part(row.get("bom_pos")) == position_key]
-            if same_position:
-                pool = same_position
-        return sorted(pool, key=self._citation_order)[0]
-
-    @staticmethod
-    def _citation_order(row):
-        """Sort key: fully resolvable citations first, then stable by page."""
-        complete = all(row.get(key) not in (None, "") for key in
-                       ("pdf_page", "printed_page", "bom_pos", "assembly_number"))
-        return (0 if complete else 1, row.get("pdf_page") or 0,
-                row.get("assembly_number") or "", row.get("bom_pos") or "",
-                row.get("occurrence_id") or "")
-
-    def evidence_of(self, occurrence):
-        if not occurrence:
-            return None
-        if self._conn is None:
-            self._conn = self._connect()
-        row = self._conn.execute(
-            "SELECT evidence_id, pdf_sha256, text_raw, evidence_kind, printed_page"
-            " FROM bom_evidence_v WHERE occurrence_id=? AND document_version_id=?"
-            " ORDER BY row_ordinal LIMIT 1",
-            (occurrence["occurrence_id"], occurrence["document_version_id"])).fetchone()
-        return {key: row[key] for key in row.keys()} if row else None
-
-    def close(self):
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
-
-
 # ---------------------------------------------------------------- findings
 # What the PDF side of a finding honestly is.
 TRACE_COMPLETE = "complete"          # a real catalogue row a reviewer can open
@@ -859,6 +240,8 @@ class AuditReport:
     diagnostics: Dict[str, Any]
     policy: Dict[str, Any]
     elapsed_ms: float = 0.0
+    coverage: Dict[str, Any] = field(default_factory=dict)
+    scope: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self):
         return {
@@ -866,6 +249,8 @@ class AuditReport:
             "summary": dict(self.summary, elapsed_ms=round(self.elapsed_ms, 3)),
             "issues": [issue.to_dict() for issue in self.issues],
             "diagnostics": self.diagnostics,
+            "coverage": self.coverage,
+            "scope": self.scope,
             "policy": self.policy,
         }
 
@@ -921,9 +306,13 @@ class _Auditor:
             "sheets_without_header": [],
             "unresolved_issue_values": [],
             "qty_not_numeric": [],
-            "current_version": None,
-            "current_issue": None,
+            "current_version": index.current["document_version_id"],
+            "current_issue": index.current["issue"],
+            "max_rows_hit": False,
+            "oversized_field_rows": [],
             "version_count": len(index.versions),
+            "historical_only_rows": [],
+            "unmatched_bom_locations": [],
         }
 
     # -- citation --------------------------------------------------------
@@ -996,6 +385,8 @@ class _Auditor:
         """
         current = self.index.current or {}
         return {
+            "document_id": self.index.scope["document_id"],
+            "configuration_id": self.index.scope["configuration_id"],
             "dictionary_size": len(self.index.part_pool),
             "versions_checked": [entry.get("issue") for entry in self.index.versions],
             "current_version_id": current.get("document_version_id"),
@@ -1038,8 +429,9 @@ class _Auditor:
         misleading evidence this rule must not emit, so it is refused and the
         caller falls back to an honest absent trace.
         """
+        assembly = row["values"].get("assembly") if self.policy["typo_requires_same_assembly"] else None
         occurrence = self.index.pick_occurrence(
-            candidate_part, row["values"].get("assembly"), row["values"].get("position"))
+            candidate_part, assembly, row["values"].get("position"), self.index.scope["document_version_id"])
         if occurrence is None:
             return None, "candidate_has_no_bom_row"
         written_assembly = self.index.part_key(row["values"].get("assembly"))
@@ -1180,7 +572,7 @@ class _Auditor:
         if requested is None:
             return None
         amount = _as_number(requested)
-        if amount is None:
+        if amount is None or not math.isfinite(amount) or amount < 0:
             self.diagnostics["qty_not_numeric"].append(
                 {"sheet": row["sheet"], "row": row["row"], "value": str(requested)})
             return None
@@ -1274,6 +666,9 @@ class _Auditor:
         if self.policy.get("require_digit_in_part_number") and not any(ch.isdigit() for ch in part_key):
             self.diagnostics["rows_skipped_no_digit"] += 1
             return found
+        if (self.index.occurrences(part_key) and not self.index.occurrences(
+                part_key, self.index.scope["document_version_id"])):
+            self.diagnostics["historical_only_rows"].append({"sheet": row["sheet"], "row": row["row"]})
         identity = self._check_part_identity(row, part_key)
         if identity is not None:
             found.append(identity)
@@ -1281,7 +676,16 @@ class _Auditor:
         if issue is not None:
             found.append(issue)
         if identity is not None:
-            return found  # a part that is not in the library cannot be spec- or quantity-checked
+            return found
+        values = row["values"]
+        current_version = self.index.scope["document_version_id"]
+        if (self.index.occurrences(part_key, current_version)
+                and self.index.pick_occurrence(part_key, values.get("assembly"), values.get("position"),
+                                               current_version) is None):
+            self.diagnostics["unmatched_bom_locations"].append({
+                "sheet": row["sheet"], "row": row["row"],
+                "assembly": values.get("assembly"), "position": values.get("position"),
+            })
         for rule in (self._check_description, self._check_quantity):
             issue = rule(row, part_key)
             if issue is not None:
@@ -1298,63 +702,65 @@ def _format_number(value):
 
 
 # ------------------------------------------------------------ workbook read
-def _open_workbook(source):
-    """Path, bytes or binary stream -> openpyxl workbook (read_only, values only)."""
+def _open_workbook(source, policy):
+    """Preflight OOXML before invoking the workbook parser."""
     from openpyxl import load_workbook
+    from openpyxl.utils.exceptions import InvalidFileException
+    from zipfile import BadZipFile
 
+    stats = workbook_input.inspect_workbook(source, policy["max_upload_bytes"])
     if isinstance(source, (bytes, bytearray)):
-        stream = io.BytesIO(bytes(source))
-        return load_workbook(filename=stream, read_only=True, data_only=True)
-    if hasattr(source, "read"):
-        return load_workbook(filename=source, read_only=True, data_only=True)
-    path = Path(source)
-    if not path.is_file():
-        raise AuditInputError("workbook_not_found", "料表文件不存在: %s" % path)
-    if path.suffix.lower() not in (".xlsx", ".xlsm"):
-        raise AuditInputError("workbook_format", "仅支持 .xlsx/.xlsm，收到 %r" % path.suffix)
-    return load_workbook(filename=str(path), read_only=True, data_only=True)
+        source = io.BytesIO(source)
+    elif not hasattr(source, "read"):
+        source = str(source)
+    try:
+        workbook = load_workbook(filename=source, read_only=True, data_only=True, keep_links=False)
+    except (BadZipFile, InvalidFileException, OSError, ValueError, KeyError, TypeError) as exc:
+        raise AuditInputError("workbook_format", "工作簿无法解析，请重新保存为标准 Excel 文件") from exc
+    if len(workbook.worksheets) != stats["sheets"]:
+        workbook.close()
+        raise AuditInputError("workbook_format", "工作表结构与 OOXML 目录不一致")
+    return workbook, stats
 
 
 def read_rows(workbook, policy):
-    """Read every sheet -> (data rows, sheet descriptors).
+    """Return a lazy row iterator and descriptors populated as sheets are read.
 
-    The header row is discovered, not assumed: any row inside the first
-    header_scan_rows that maps a part_number column plus at least one other
-    column is the header. A sheet with no such row yields no data rows and is
-    reported in the descriptors instead of failing the whole workbook.
+    A single pass discovers headers and emits records. The consumer owns the
+    row budget; blank physical rows and cells are independently archive-bounded.
     """
-    rows = []
     sheets = []
-    for sheet in workbook.worksheets:
-        mapping, header_row, header_values = {}, None, ()
-        for offset, values in enumerate(sheet.iter_rows(max_row=int(policy["header_scan_rows"]),
-                                                        values_only=True), start=1):
-            candidate = map_columns(values)
-            if "part_number" in candidate and len(candidate) >= 2:
-                mapping, header_row, header_values = candidate, offset, values
-                break
-        if header_row is None:
-            sheets.append({"sheet": sheet.title, "header_row": None, "columns": {}})
-            continue
-        columns = {}
-        for name, index in mapping.items():
-            columns[name] = _as_text(header_values[index]) if index < len(header_values) else ""
-        sheets.append({"sheet": sheet.title, "header_row": header_row, "columns": columns})
-        for offset, values in enumerate(sheet.iter_rows(min_row=header_row + 1, values_only=True),
-                                        start=header_row + 1):
-            record = {}
-            for name in FIELD_ORDER:
-                index = mapping.get(name)
-                if index is not None and index < len(values):
-                    record[name] = _json_safe(values[index])
-            if not any(value not in (None, "") for value in record.values()):
-                continue
-            rows.append({"sheet": sheet.title, "row": offset, "values": record,
-                         "headers": columns})
-    return rows, sheets
+
+    def records():
+        for sheet in workbook.worksheets:
+            # The archive preflight checks actual coordinates; a stale dimension
+            # metadata field must not silently hide real rows.
+            sheet.reset_dimensions()
+            mapping = {}
+            columns = {}
+            header_row = None
+            for offset, values in enumerate(sheet.iter_rows(
+                    max_col=workbook_input.MAX_COLUMNS, values_only=True), start=1):
+                if header_row is None:
+                    if offset > policy["header_scan_rows"]:
+                        break
+                    candidate = map_columns(values)
+                    if "part_number" in candidate and len(candidate) >= 2:
+                        mapping, header_row = candidate, offset
+                        columns = {name: _as_text(values[index]) for name, index in mapping.items()}
+                        sheets.append({"sheet": sheet.title, "header_row": header_row, "columns": columns})
+                    continue
+                if not any(value not in (None, "") for value in values):
+                    continue
+                record = {name: _json_safe(values[mapping[name]]) for name in FIELD_ORDER if name in mapping}
+                yield {"sheet": sheet.title, "row": offset, "values": record, "headers": columns}
+            if header_row is None:
+                sheets.append({"sheet": sheet.title, "header_row": None, "columns": {}})
+
+    return records(), sheets
 
 
-def audit_workbook(source, db_path=None, policy=None, index=None):
+def audit_workbook(source, db_path=None, policy=None, index=None, *, scope=None):
     """Audit one workbook against the frozen BOM library.
 
     source : a path, the raw .xlsx bytes, or a binary stream.
@@ -1362,43 +768,83 @@ def audit_workbook(source, db_path=None, policy=None, index=None):
     policy : mapping merged over DEFAULT_POLICY (thresholds, severities).
     index  : a prebuilt EvidenceIndex, so a batch of workbooks loads the
              library once instead of per file.
+    scope  : document_id, document_version_id, configuration_id; automatic
+             resolution is permitted only when exactly one valid scope remains.
     """
     started = time.perf_counter()
     resolved = resolve_policy(policy)
-    if index is None:
-        index = EvidenceIndex(db_path, resolved)
-        owns_index = True
-    else:
-        index.policy = resolved
-        owns_index = False
-    auditor = _Auditor(index, resolved)
-    auditor.diagnostics["current_version"] = (index.current or {}).get("document_version_id")
-    auditor.diagnostics["current_issue"] = (index.current or {}).get("issue")
-    workbook = _open_workbook(source)
+    workbook, input_stats = _open_workbook(source, resolved)
+    owns_index = index is None
     issues = []
     rows_scanned = 0
-    rows_audited = 0
     sheets = []
     try:
+        if index is None:
+            index = EvidenceIndex(db_path, resolved, scope=scope)
+        else:
+            requested = audit_scope.validate_scope(scope)
+            if any(index.scope[key] != value for key, value in requested.items()):
+                raise AuditInputError("scope_mismatch", "预加载证据索引与请求范围不一致")
+            if db_path is not None and Path(db_path).resolve() != index.db_path.resolve():
+                raise AuditInputError("scope_mismatch", "预加载证据索引与请求证据库不一致")
+            if any(index.policy[key] != resolved[key] for key in
+                   ("current_lifecycle_states", "strip_raw_prefixes")):
+                raise AuditInputError("scope_mismatch", "索引策略已变化，请重建证据索引")
+            index.policy = resolved
+        auditor = _Auditor(index, resolved)
+        auditor.diagnostics["formulas_without_cache"] = input_stats["formulas_without_cache"]
         data_rows, sheets = read_rows(workbook, resolved)
-        for row in data_rows:
-            rows_scanned += 1
-            if rows_scanned > int(resolved["max_rows"]):
-                auditor.diagnostics["max_rows_hit"] = True
-                break
-            found = auditor.audit_row(row)
-            if found:
-                issues.extend(found)
-            if row["values"].get("part_number"):
-                rows_audited += 1
+        try:
+            for row in data_rows:
+                if rows_scanned >= resolved["max_rows"]:
+                    auditor.diagnostics["max_rows_hit"] = True
+                    break
+                rows_scanned += 1
+                values = row["values"]
+                if any(len(str(v)) > workbook_input.MAX_FIELD_CHARS for v in values.values()
+                       if v is not None) or len(normalize_part(values.get("part_number"))) > workbook_input.MAX_PART_CHARS:
+                    auditor.diagnostics["oversized_field_rows"].append(
+                        {"sheet": row["sheet"], "row": row["row"]})
+                    continue
+                issues.extend(auditor.audit_row(row))
+        finally:
+            data_rows.close()
     finally:
-        if hasattr(workbook, "close"):
-            workbook.close()
-        if owns_index:
+        workbook.close()
+        if owns_index and index is not None:
             index.close()
     for entry in sheets:
         if entry["header_row"] is None:
             auditor.diagnostics["sheets_without_header"].append(entry["sheet"])
+    rows_audited = (rows_scanned - auditor.diagnostics["rows_without_part_number"]
+                    - auditor.diagnostics["rows_skipped_no_digit"]
+                    - len(auditor.diagnostics["oversized_field_rows"]))
+    reasons = []
+    if auditor.diagnostics["max_rows_hit"]:
+        reasons.append("row_limit_reached")
+    if auditor.diagnostics["sheets_without_header"]:
+        reasons.append("unmapped_sheets")
+    if rows_scanned != rows_audited:
+        reasons.append("skipped_rows")
+    if auditor.diagnostics["qty_not_numeric"]:
+        reasons.append("invalid_quantity")
+    if input_stats["formulas_without_cache"]:
+        reasons.append("uncached_formulas")
+    if auditor.diagnostics["historical_only_rows"]:
+        reasons.append("historical_only_parts")
+    if auditor.diagnostics["unmatched_bom_locations"]:
+        reasons.append("unmatched_bom_locations")
+    if rows_audited == 0:
+        reasons.append("no_auditable_rows")
+    status = "INVALID" if rows_audited == 0 else ("PARTIAL" if reasons else "COMPLETE")
+    coverage = {
+        "status": status, "reasons": reasons,
+        "review_ready": status == "COMPLETE",
+        "rows_scanned": rows_scanned, "rows_audited": rows_audited,
+        "skipped_rows": rows_scanned - rows_audited,
+        "row_limit": resolved["max_rows"],
+        "sheets_examined": len(sheets), "sheets_total": input_stats["sheets"],
+    }
     by_code = {code: 0 for code in ISSUE_CODES}
     by_severity = {}
     for issue in issues:
@@ -1438,6 +884,8 @@ def audit_workbook(source, db_path=None, policy=None, index=None):
         summary=summary,
         diagnostics=auditor.diagnostics,
         policy=dict(resolved, severity=dict(resolved["severity"])),
+        coverage=coverage,
+        scope=index.scope_metadata(),
     )
     report.elapsed_ms = _now_ms(started)
     return report

@@ -15,6 +15,8 @@
 
 - `analyze_document()` 与 `run_p2_vision_eval.py` 从 `backend/fixtures/source_registry.synthetic.json` 读取文档级 `permissions.model_processing`（缺失/损坏均返回 `"unknown"` 拒绝）；评测脚本额外要求显式传入 `--allow-remote-vision` 才允许远端调用。
 
+ChatBI 构造函数的来源状态缺省为 `None`，远端模型调用需要显式批准。公开演示从 `SYN:CHATBI:P3@1` 登记项读取 `model_processing` 权限；当前登记未批准该权限，故使用确定性本地计划。`/api/health` 与审表范围元数据使用逻辑标识，目录文件可用性单独列于 `/api/ready`，与来源授权检查分离。
+
 ## 2. 受控 ChatBI SQL 沙箱
 
 `backend/partresolver/chatbi.py` 对所有生成 SQL 执行五道确定性检查：
@@ -44,3 +46,17 @@
 
 - **已落实**：本公开仓库不含任何第三方原厂 PDF 手册、专有 BOM 索引或真实 API 密钥；蒸馏轨迹料号已匿名化至 `900xxxx-xxxx` 合成号段，视觉实测报告文档名已匿名化为 `OEM-DOC-001..005.pdf`。
 - **尚未闭环（演示定位边界）**：工作台当前采用前端 `Synthetic Demo Principal` 模拟角色切换，无公网登录、服务端 Session 与速率限制；对外网络部署前需在反向代理/网关层补齐真实认证与限流。
+
+
+## 7. 采购审表输入与完整性
+
+审表 API 使用服务端默认规则，浏览器 policy 覆盖返回 `policy_managed`；离线 CLI/评测保留严格校验的策略注入。工作簿先检查压缩包条目、20 MiB 文件上限、128 MiB 解压上限、32 MiB 单条目上限、32 个工作表、256 列、50,000 物理行和 500,000 单元格。规则执行最多 5,000 条业务记录，逐行消费并统计覆盖范围。缺少有效数据、遗漏表头、跳过行、无效数量及缺少缓存的公式通过 coverage 返回 COMPLETE / PARTIAL / INVALID；仅 COMPLETE 标记 review_ready。该字段表示输入覆盖完整性，业务异常仍须人工复核。进程级解析超时、内存隔离与企业策略审批属于后续治理。
+
+
+## 8. 采购审表范围隔离
+
+`GET /api/audit/scopes` 枚举已授权证据库中的有效目录、当前版次、设备配置组合。单一组合可自动确定；多个组合要求显式选择。JSON 与 multipart 审表请求均可携带 scope。证据索引通过参数化 SQL 限定文档及配置，指定版次的引用不得回退到历史版次。报告记录 source_id、document_id、document_version_id、configuration_id 与查阅的历史版次标识。历史独有料号进入部分审查提示。本接口仍是本地模拟业务范围，企业租户授权及不可变内容摘要另行实现。
+
+## 9. 原创合成审表资料
+
+显式 `PR_AUDIT_CATALOGUE=synthetic` 将审表固定到已登记的生成目录；请求级 db_path 覆盖被拒绝，浏览器仅通过对应样本或上传料表审查。PDF 预览限定生成器的六个版本标识，读取前检查 read_local/public_demo、synthetic 标签及数据库记录的 PDF SHA-256。原 W3 路径保持独立；该功能不改变旧备件检索及维修申请的数据来源。

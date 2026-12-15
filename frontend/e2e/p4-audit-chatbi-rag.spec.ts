@@ -61,11 +61,20 @@ test("runs ChatBI examples, enforces scope and shows execution-only preflight", 
   const aggregate = await query("装配用量聚合");
   expect(aggregate.rows).toEqual([{ assembly: "ASM-10", installed_total: 14 }, { assembly: "ASM-20", installed_total: 13 }]);
   await expect(page.getByRole("table", { name: "问数结果" })).toContainText("ASM-10");
+  const diagnostics = page.locator("details.p4-diagnostics");
+  await expect(diagnostics).not.toHaveAttribute("open", "");
+  await diagnostics.locator("summary").click();
+  await expect(page.getByRole("region", { name: "原始 SQL" })).toBeVisible();
   await expect(page.getByRole("region", { name: "原始 SQL" })).toContainText(aggregate.original_sql);
   await expect(page.getByText(aggregate.metric_definitions.installed_total, { exact: true })).toBeVisible();
   const joined = await query("BOM 关联库存");
   expect(joined.rewritten_sql).toContain("JOIN");
+  // React may preserve the expanded details across successful queries.
+  if (!(await diagnostics.evaluate((element: HTMLDetailsElement) => element.open))) {
+    await diagnostics.locator("summary").click();
+  }
   const rewritten = page.getByRole("region", { name: "AST 改写 SQL" });
+  await expect(rewritten).toContainText(joined.rewritten_sql);
   await expect(rewritten.locator("mark").filter({ hasText: /WHERE "site"/ })).toHaveCount(2);
   await expect(rewritten.locator("mark").filter({ hasText: /LIMIT/ })).toBeVisible();
   await capture(page, "p4-chatbi");
@@ -104,7 +113,8 @@ test("shows grounded PDF and spreadsheet quotes and clears evidence on refusal",
   await capture(page, "p4-rag");
   const refused = await ask("无依据拒答");
   expect(refused.status).toBe("insufficient_evidence");
-  await expect(page.getByText("依据不足", { exact: true })).toBeVisible();
+  const selectionResponse = page.getByLabel("选型响应", { exact: true });
+  await expect(selectionResponse.getByRole("alert").getByText("依据不足", { exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "原文引用" })).toHaveCount(0);
   await page.getByLabel("选型问题").fill("IP65 要求在第几页？");
   const free = await ask("提交追问");
