@@ -423,3 +423,63 @@ def test_checkpointed_draft_does_not_leak_into_later_turns(tmp_path):
         assert current["request"]["operation_id"] is None
         assert current["request"]["supersedes_request_id"] == first_id
         assert _request_rows(store) == 2
+
+
+@pytest.mark.parametrize("changed_field, changed_value, refusal", [
+    ("occurrence_id", "OCCV:other", "server_citation_diverged"),
+    ("evidence_id", "EVV:other", "server_citation_diverged"),
+    ("document_version_id", "DV:other", "server_version_diverged"),
+    (None, None, None),
+])
+def test_submitted_citation_is_bound_before_any_draft_commit(tmp_path, changed_field, changed_value, refusal):
+    from partresolver import bom, case, request
+    from runtime import graph
+
+    store = tmp_path / "business.sqlite"
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        occurrence = "OCCV:T05-issue-B-1"
+        row = bom.record_by_occurrence(occurrence, "issue-B")
+        submitted = {key: row[key] for key in ("occurrence_id", "evidence_id", "document_version_id")}
+        if changed_field:
+            submitted[changed_field] = changed_value
+        result = graph.build_graph(None, store).invoke({
+            "thread_id": "T05-ATOMIC", "principal_id": "eng:demo",
+            "requested_text": "料号 %s 位号 100" % WASHER,
+            "requested_configuration": CONFIGURATION, "requested_version": "issue-B",
+            "budget_left": 8, "selected_position": "100",
+            "confirmed_by": "eng:demo", "request_quantity": 1,
+            "occurrence_id": occurrence, "expected_citation": submitted,
+            "operation_id": "atomic-test",
+        })
+        with closing(case.open_store(store)) as db:
+            if refusal:
+                assert result["status"] == "NEEDS_EVIDENCE", result.get("reasons")
+                assert result["reasons"][0]["code"] == refusal
+                assert result.get("request") is None
+                for table in ("part_request", "part_request_line", "inventory_reservation"):
+                    assert db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0] == 0
+                assert db.execute("SELECT COUNT(*) FROM audit_event WHERE event_kind='request_drafted'").fetchone()[0] == 0
+            else:
+                assert result["status"] == "REQUEST_DRAFTED", result.get("reasons")
+                request_id = result["request"]["request_id"]
+                line = request.read_back(db, request_id)["lines"][0]
+                assert {key: line[key] for key in submitted} == submitted
+                assert db.execute("SELECT COUNT(*) FROM inventory_reservation WHERE request_id=?",
+                                  (request_id,)).fetchone()[0] == 1
+
+
+def test_evidence_only_submission_binds_the_resolved_occurrence(tmp_path):
+    from partresolver import bom
+
+    store = tmp_path / "business.sqlite"
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        row = bom.record_by_occurrence("OCCV:T05-issue-B-1", "issue-B")
+        result = adapters.run_request(
+            store, thread="T05-EVIDENCE-ONLY", principal_id="eng:demo", confirmed_by="eng:demo",
+            text="料号 %s 位号 100" % WASHER, configuration=CONFIGURATION, version="issue-B",
+            position="100", quantity=1, evidence_id=row["evidence_id"],
+            document_version_id=row["document_version_id"])
+        assert result["status"] == "REQUEST_DRAFTED", result.get("reasons")
+        line = result["readback"]["lines"][0]
+        assert line["occurrence_id"] == row["occurrence_id"]
+        assert line["evidence_id"] == row["evidence_id"]

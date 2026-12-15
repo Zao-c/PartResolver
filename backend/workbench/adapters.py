@@ -100,8 +100,6 @@ from .adapter_requests import (  # noqa: F401  (facade re-export)
     _resolve_run_version,
     _assert_citation_belongs,
     run_request,
-    _approved_occurrences,
-    _discard_draft,
     approve,
     submit,
     reconcile,

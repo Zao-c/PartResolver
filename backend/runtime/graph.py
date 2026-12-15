@@ -65,6 +65,7 @@ class CaseState(TypedDict, total=False):
     # R09 reacceptance5: the EXACT row the caller is confirming, when it read one
     # before asking for the confirmation.
     requested_occurrence_id: Optional[str]
+    expected_citation: Optional[Dict[str, str]]
     request_quantity: Optional[float]
     request_unit: Optional[str]
     supersedes_request_id: Optional[str]
@@ -1043,7 +1044,8 @@ def _draft(state, store):
             store, case_row, current, line,
             state.get("principal_id"),
             confirmed_by=confirmed.get("by"),
-            operation_id=state.get("operation_id"), inventory=stock)
+            operation_id=state.get("operation_id"), inventory=stock,
+            expected_citation=state.get("expected_citation"))
     except request_mod.DraftRefused as exc:
         out = {"status": "NEEDS_EVIDENCE", "budget_left": budget,
                "reasons": [{"code": exc.code, "detail": exc.detail}]}
@@ -1129,6 +1131,7 @@ class _ConfirmedGraph:
         # Absent for callers that do not name one; the confirm node then falls back
         # to position-based selection exactly as before.
         marked["requested_occurrence_id"] = payload.get("occurrence_id")
+        marked["expected_citation"] = payload.get("expected_citation")
         # CLI can supply a copy from the case. The checkpointer can also retain
         # the old text when this invocation omits it.
         marked["requested_text_inherited"] = (

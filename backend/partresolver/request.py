@@ -490,7 +490,7 @@ def read_confirmation(conn, case_id, revision):
 
 
 def create_draft(conn, case_row, revision_row, line, actor_principal,
-                 confirmed_by=None, operation_id=None, inventory=None):
+                 confirmed_by=None, operation_id=None, inventory=None, *, expected_citation=None):
     """Create ONE draft from a verified candidate, or refuse with a reason.
 
     Refusal is the default: an unverified case yields ZERO rows, which is the
@@ -501,7 +501,7 @@ def create_draft(conn, case_row, revision_row, line, actor_principal,
     # explicit BEGIN below, never inside it.
     ensure(conn)
     return _prepare_draft(conn, case_row, revision_row, line,
-                          actor_principal, confirmed_by, operation_id, inventory)
+                          actor_principal, confirmed_by, operation_id, inventory, expected_citation)
 
 
 def verify_bom_citation(line, *, require_fields=False):
@@ -561,7 +561,7 @@ def verify_bom_citation(line, *, require_fields=False):
 
 
 def _prepare_draft(conn, case_row, revision_row, line, actor_principal,
-                   confirmed_by, operation_id, inventory):
+                   confirmed_by, operation_id, inventory, expected_citation):
     case_id = case_row["case_id"]
     revision = (revision_row or {}).get("revision")
     # Check the revision before reading the frozen BOM outside the write lock.
@@ -641,6 +641,13 @@ def _prepare_draft(conn, case_row, revision_row, line, actor_principal,
                 "the revision no longer carries a passed check",
                 status=locked_status, verdict=locked_verdict)
 
+        if expected_citation is not None:
+            for field, code in (("occurrence_id", "server_citation_diverged"),
+                                ("evidence_id", "server_citation_diverged"),
+                                ("document_version_id", "server_version_diverged")):
+                if str(line[field]) != str(expected_citation[field]):
+                    raise DraftRefused(code, "the draft differs from the submitted citation",
+                                       field=field, submitted=expected_citation[field], actual=line[field])
         _assert_revision_evidence(locked_check, line, revision)
         _assert_supersedes_target(conn, case_id, line.get("supersedes_request_id"))
 
