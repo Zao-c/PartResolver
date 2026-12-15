@@ -17,3 +17,5 @@ Public browser CI selects synthetic ChatBI/RAG scenarios and a mocked audit UI l
 Audit integrity baseline: bounded OOXML preflight, lazy row iteration, strict offline policy validation and server-owned browser rules. Reports carry explicit COMPLETE/PARTIAL/INVALID coverage and review readiness. Next: catalogue scope selection, immutable policy snapshots, formula/cell-level remediation, process-isolated parsing and persistent review projects.
 
 Catalogue scope baseline: unique active document/version/configuration selection, parameterized evidence scope isolation, scope discovery and report provenance. Next: original synthetic catalogue release and immutable evidence snapshot identity.
+
+Public synthetic audit vertical slice: original generated manuals, scoped BOM catalogue, purchase truth set, actual HTTP and browser acceptance; inventory/work-order samples are generated for later domain integration.

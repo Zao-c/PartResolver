@@ -26,13 +26,16 @@ upload form is size-capped before a workbook parser ever sees the bytes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1]
 
-from partresolver import audit_scope, config, sources  # noqa: E402
+from partresolver import audit_scope, config, sources, synthetic_catalogue  # noqa: E402
 from partresolver import cross_doc_audit as audit  # noqa: E402
 from runtime import observability  # noqa: E402
 from .adapters import WorkbenchRefused  # noqa: E402
@@ -125,13 +128,87 @@ def _audit_scope(db_path):
     }
 
 
+def synthetic_mode():
+    return os.environ.get("PR_AUDIT_CATALOGUE", "").strip().lower() == "synthetic"
+
+
+def configured_catalogue():
+    return config.SYNTHETIC_AUDIT_DB if synthetic_mode() else config.W3_VERSIONS_DB
+
+
+def _synthetic_source(path):
+    entry = sources.require_path(path, "read_local", "synthetic_audit")
+    sources.require_path(path, "public_demo", "synthetic_audit")
+    if entry.get("synthetic") is not True:
+        raise sources.SourceNotAuthorized("expected a synthetic source")
+    return entry
+
+
+def _demo_workbook(scope, path):
+    if not synthetic_mode():
+        raise WorkbenchRefused("demo_mode_required", "请启用合成审表模式")
+    try:
+        options = audit_scope.list_scopes(path, audit.DEFAULT_POLICY["current_lifecycle_states"])["scopes"]
+        selected = audit_scope.select_scope(options, scope)
+    except audit.AuditInputError as exc:
+        raise WorkbenchRefused(exc.code, str(exc)) from exc
+    device = synthetic_catalogue.device_for(selected["document_id"])
+    if device is None:
+        raise WorkbenchRefused("scope_unavailable", "请选择合成目录")
+    workbook = config.SYNTHETIC_AUDIT_DIR / synthetic_catalogue.workbook_name(device[0])
+    _synthetic_source(workbook)
+    if not workbook.is_file():
+        raise WorkbenchRefused("demo_unavailable", "请先生成合成采购样本", status=503)
+    return workbook
+
+
+def handle_demo_pdf(store, version):
+    """Serve an original manual after registry and content-digest checks."""
+    _principal_of(store, None)
+    if not synthetic_mode():
+        raise WorkbenchRefused("demo_mode_required", "请启用合成审表模式", status=403)
+    names = {synthetic_catalogue.version_id(item[0], issue): synthetic_catalogue.pdf_name(item[0], issue)
+             for item in synthetic_catalogue.DEVICES for issue in synthetic_catalogue.ISSUES}
+    if version not in names:
+        raise WorkbenchRefused("document_unavailable", "请选择合成文档", status=404)
+    database = configured_catalogue()
+    path = config.SYNTHETIC_AUDIT_DIR / names[version]
+    try:
+        _synthetic_source(database)
+        _synthetic_source(path)
+        with closing(sqlite3.connect(config.readonly_uri(database), uri=True)) as handle:
+            row = handle.execute("SELECT source_sha256, source_filename FROM source_document_version"
+                                 " WHERE document_version_id=?", (version,)).fetchone()
+        if row is None or row[1] != names[version]:
+            raise WorkbenchRefused("document_unavailable", "文档登记待核对", status=404)
+        if path.stat().st_size > 20 * 1024 * 1024:
+            raise WorkbenchRefused("document_unavailable", "文档超出预览预算", status=409)
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != row[0]:
+            raise WorkbenchRefused("source_changed", "文档摘要校验失败", status=409)
+    except sources.SourceNotAuthorized as exc:
+        raise WorkbenchRefused("source_not_authorized", "当前合成资料未授权读取", status=403) from exc
+    except (OSError, sqlite3.Error) as exc:
+        raise WorkbenchRefused("demo_unavailable", "请检查合成资料配置", status=503) from exc
+    return content
+
+
 def handle_audit_scopes(store, body=None):
     """Discover only eligible scopes in the configured, authorized evidence DB."""
     _principal_of(store, body)
-    if not Path(config.W3_VERSIONS_DB).is_file():
+    database = configured_catalogue()
+    if not Path(database).is_file():
         raise WorkbenchRefused("catalogue_unavailable", "审表需要已登记的 BOM 证据库，请配置授权资料后重试", status=503)
     try:
-        result = audit_scope.list_scopes(config.W3_VERSIONS_DB, audit.DEFAULT_POLICY["current_lifecycle_states"])
+        if synthetic_mode():
+            _synthetic_source(database)
+        result = audit_scope.list_scopes(database, audit.DEFAULT_POLICY["current_lifecycle_states"])
+        if synthetic_mode():
+            result["synthetic"] = True
+            for entry in result["scopes"]:
+                device = synthetic_catalogue.device_for(entry["document_id"])
+                if device is not None:
+                    entry["demo_rows"] = device[3]
     except sources.SourceNotAuthorized:
         raise WorkbenchRefused("source_not_authorized", "当前证据库未授权读取", status=403)
     except (OSError, sqlite3.Error) as exc:
@@ -151,6 +228,17 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
     body = body or {}
     principal = _principal_of(store, body)
     policy = _policy_from_body(body)
+    if synthetic_mode() and body.get("db_path") not in (None, ""):
+        raise WorkbenchRefused("catalogue_managed", "合成模式使用固定证据库")
+    db_path = _resolve_db_path(body.get("db_path"))
+    effective_db = Path(db_path or configured_catalogue())
+    if not effective_db.is_file():
+        raise WorkbenchRefused("catalogue_unavailable", "请配置或生成审表证据库", status=503)
+    try:
+        if synthetic_mode():
+            _synthetic_source(effective_db)
+    except sources.SourceNotAuthorized as exc:
+        raise WorkbenchRefused("source_not_authorized", "当前证据库未授权读取", status=403) from exc
     with observability.request("POST", "/api/audit/excel-bom") as ledger:
         ledger.record["principal"] = principal
         ledger.record["audit_kind"] = "excel_bom"
@@ -165,15 +253,19 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
             source = bytes(upload_bytes)
             workbook_label = (body.get("filename") or "<uploaded>")
         else:
-            source = _resolve_workbook_path(body.get("path"))
+            if synthetic_mode() and body.get("demo") is not True:
+                raise WorkbenchRefused("upload_required", "请上传采购文件或使用合成演示样本")
+            try:
+                source = (_demo_workbook(body.get("scope"), effective_db) if body.get("demo") is True
+                          else _resolve_workbook_path(body.get("path")))
+            except sources.SourceNotAuthorized as exc:
+                raise WorkbenchRefused("source_not_authorized", "当前采购样本未授权读取", status=403) from exc
+            except (OSError, sqlite3.Error) as exc:
+                raise WorkbenchRefused("demo_unavailable", "请检查合成资料配置", status=503) from exc
             workbook_label = Path(source).name
-        db_path = _resolve_db_path(body.get("db_path"))
-        effective_db = Path(db_path or config.W3_VERSIONS_DB)
-        if not effective_db.is_file():
-            raise WorkbenchRefused("catalogue_unavailable", "审表需要已登记的 BOM 证据库，请配置授权资料后重试", status=503)
         try:
             with observability.stage("retrieval_ms"):
-                report = audit.audit_workbook(source, db_path=db_path, policy=policy, scope=body.get("scope"))
+                report = audit.audit_workbook(source, db_path=effective_db, policy=policy, scope=body.get("scope"))
         except sources.SourceNotAuthorized:
             raise WorkbenchRefused("source_not_authorized", "当前证据库未授权读取", status=403)
         except audit.AuditInputError as exc:
@@ -197,7 +289,8 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
         "diagnostics": payload["diagnostics"],
         "coverage": payload["coverage"],
         "policy": payload["policy"],
-        "scope": {**_audit_scope(db_path), **payload["scope"]},
+        "scope": {**_audit_scope(db_path), **payload["scope"],
+                  **({"catalogue": "synthetic", "synthetic": True} if synthetic_mode() else {})},
         "principal": principal,
         "request_id": request_id,
         "latency_ms": latency_ms,

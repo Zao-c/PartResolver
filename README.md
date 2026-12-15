@@ -78,7 +78,7 @@ python -c "from pathlib import Path; Path('.artifacts/runtime').mkdir(parents=Tr
 python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/business.sqlite --port 8765
 ```
 
-公开模式下，受控问数与选型、文档导入可使用仓内合成数据；备件检索与采购审表仍需要已登记的 W3 证据库。`/api/ready` 的 `capabilities.catalogue_file_available` 单独提示目录文件可用性（文件存在且可读，授权与内容核验仍在实际业务入口执行）。
+公开模式下，受控问数与选型、文档导入可使用仓内合成数据；采购审表另提供独立原创合成证据库，旧备件检索及维修申请仍需要已登记的 W3 证据库。`/api/ready` 的 `capabilities.catalogue_file_available` 单独提示目录文件可用性（文件存在且可读，授权与内容核验仍在实际业务入口执行）。
 
 顶栏的「本地演示 / Synthetic Demo Principal」与身份切换器只模拟角色权限，**不替代生产登录与鉴权**；服务默认只监听 `127.0.0.1`，绑定非回环地址须显式加 `--allow-non-loopback`。
 
@@ -120,3 +120,15 @@ PartResolver/
 - 本公开仓库**不包含任何第三方原厂 PDF 手册、专有 BOM 索引或真实 API 密钥**；仓内仅提供脱敏合成业务数据、匿名化蒸馏样本（`900xxxx-xxxx` 合成号段）与可复现公开评测集。
 - 涉及原厂授权图册的测试已通过 `@pytest.mark.authorized_data` 严格分层，在无私有语料环境下显式退出而不静默跳过。
 - 工作台默认使用本地 SQLite、模拟库存快照（叠加本地事务级预留）与模拟工单接收方，未对接外部 ERP 系统。
+
+
+### 原创合成采购审表（公开可运行）
+
+完成上述依赖安装及前端构建后：
+
+```bash
+python -m partresolver.synthetic_catalogue
+PR_AUDIT_CATALOGUE=synthetic python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/business.sqlite --port 8765
+```
+
+PowerShell 使用 `$env:PR_AUDIT_CATALOGUE = "synthetic"` 后执行启动命令。生成器在 `.artifacts/synthetic-audit-v1/` 新建完整资料包，已有目标目录将被保留。进入「跨文档审表」，选择 SYN-PUMP、SYN-VALVE 或 SYN-CONVEYOR，加载对应原创演示料表并打开 PDF 依据。三个目录各有 A/B 两版，共 30 页原创 BOM PDF，500 条当前 BOM、500 条历史 BOM、1,000 条采购记录与 100 条植入异常（`truth.json`）。另有 500 条库存、50 条计划工单样本，供后续领域接入。合成模式与授权 W3 模式显式分离，所有数据均为模拟，仅用于演示与测试。

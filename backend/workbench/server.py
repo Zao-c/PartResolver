@@ -539,6 +539,10 @@ class Handler(BaseHTTPRequestHandler):
                 or path.startswith("/api/product/parse-jobs/")):
             return self._document_get(path, query)
 
+        if path == "/api/audit/demo-document":
+            self._audit_local_access()
+            return self._send(200, audit_api.handle_demo_pdf(store, query.get("version")), "application/pdf")
+
         if path == "/api/audit/scopes":
             self._audit_local_access()
             return self._send(200, audit_api.handle_audit_scopes(store))
@@ -563,7 +567,10 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"ok": not reasons, "mode": mode, "checks": checks,
                        "capabilities": {"catalogue_file_available": (
                            pr_config.W3_VERSIONS_DB.is_file()
-                           and os.access(str(pr_config.W3_VERSIONS_DB), os.R_OK))}}
+                           and os.access(str(pr_config.W3_VERSIONS_DB), os.R_OK)),
+                           "audit_catalogue_file_available": (
+                               Path(audit_api.configured_catalogue()).is_file()
+                               and os.access(str(audit_api.configured_catalogue()), os.R_OK))}}
             if reasons:
                 payload["reasons"] = reasons
                 return self._send(503, payload)

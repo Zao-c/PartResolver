@@ -34,6 +34,8 @@ EVIDENCE_DIR = ROUND_DIR / "evidence"
 
 # --- business fixtures shipped with this application ----------------------
 FIXTURES = APP_DIR / "fixtures"
+SYNTHETIC_AUDIT_DIR = ROOT / ".artifacts" / "synthetic-audit-v1"
+SYNTHETIC_AUDIT_DB = SYNTHETIC_AUDIT_DIR / "catalogue.sqlite"
 
 
 def repo_root() -> Path:

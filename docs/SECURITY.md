@@ -56,3 +56,7 @@ ChatBI 构造函数的来源状态缺省为 `None`，远端模型调用需要显
 ## 8. 采购审表范围隔离
 
 `GET /api/audit/scopes` 枚举已授权证据库中的有效目录、当前版次、设备配置组合。单一组合可自动确定；多个组合要求显式选择。JSON 与 multipart 审表请求均可携带 scope。证据索引通过参数化 SQL 限定文档及配置，指定版次的引用不得回退到历史版次。报告记录 source_id、document_id、document_version_id、configuration_id 与查阅的历史版次标识。历史独有料号进入部分审查提示。本接口仍是本地模拟业务范围，企业租户授权及不可变内容摘要另行实现。
+
+## 9. 原创合成审表资料
+
+显式 `PR_AUDIT_CATALOGUE=synthetic` 将审表固定到已登记的生成目录；请求级 db_path 覆盖被拒绝，浏览器仅通过对应样本或上传料表审查。PDF 预览限定生成器的六个版本标识，读取前检查 read_local/public_demo、synthetic 标签及数据库记录的 PDF SHA-256。原 W3 路径保持独立；该功能不改变旧备件检索及维修申请的数据来源。

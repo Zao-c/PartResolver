@@ -21,21 +21,36 @@
       "kind": "synthetic_equipment_specification",
       "path": "backend/evaluation/fixtures/p3_equipment_selection/tech_spec_v1.pdf",
       "synthetic": true,
-      "permissions": {"read_local": "authorized", "index": "authorized", "public_demo": "authorized", "redistribution": "authorized"}
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized"
+      }
     },
     {
       "source_id": "SYN:EQUIPMENT:CATALOG@1",
       "kind": "synthetic_equipment_catalogue",
       "path": "backend/evaluation/fixtures/p3_equipment_selection/vendor_catalog_a.pdf",
       "synthetic": true,
-      "permissions": {"read_local": "authorized", "index": "authorized", "public_demo": "authorized", "redistribution": "authorized"}
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized"
+      }
     },
     {
       "source_id": "SYN:EQUIPMENT:SHEET@1",
       "kind": "synthetic_equipment_selection",
       "path": "backend/evaluation/fixtures/p3_equipment_selection/selection_sheet.xlsx",
       "synthetic": true,
-      "permissions": {"read_local": "authorized", "index": "authorized", "public_demo": "authorized", "redistribution": "authorized"}
+      "permissions": {
+        "read_local": "authorized",
+        "index": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized"
+      }
     },
     {
       "source_id": "DOC:TP-A1-SPC-85603-0106:issue-B",
@@ -222,6 +237,175 @@
         "redistribution": "authorized"
       },
       "notes": "Authored for R10 synthetic dual-asset option/retrofit demonstration. Maps synthetic A1 asset ids and retrofit histories onto real W3 BOM assemblies/positions; real industrial PDF rows remain under existing authorisation."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:CATALOGUE@1",
+      "kind": "synthetic_audit_catalogue",
+      "path": ".artifacts/synthetic-audit-v1/catalogue.sqlite",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:PUMP:A@1",
+      "kind": "synthetic_audit_pdf",
+      "path": ".artifacts/synthetic-audit-v1/SYN-PUMP-A.pdf",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:PUMP:B@1",
+      "kind": "synthetic_audit_pdf",
+      "path": ".artifacts/synthetic-audit-v1/SYN-PUMP-B.pdf",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:PUMP:PURCHASE@1",
+      "kind": "synthetic_audit_workbook",
+      "path": ".artifacts/synthetic-audit-v1/SYN-PUMP-purchase.xlsx",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:VALVE:A@1",
+      "kind": "synthetic_audit_pdf",
+      "path": ".artifacts/synthetic-audit-v1/SYN-VALVE-A.pdf",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:VALVE:B@1",
+      "kind": "synthetic_audit_pdf",
+      "path": ".artifacts/synthetic-audit-v1/SYN-VALVE-B.pdf",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:VALVE:PURCHASE@1",
+      "kind": "synthetic_audit_workbook",
+      "path": ".artifacts/synthetic-audit-v1/SYN-VALVE-purchase.xlsx",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:CONVEYOR:A@1",
+      "kind": "synthetic_audit_pdf",
+      "path": ".artifacts/synthetic-audit-v1/SYN-CONVEYOR-A.pdf",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:CONVEYOR:B@1",
+      "kind": "synthetic_audit_pdf",
+      "path": ".artifacts/synthetic-audit-v1/SYN-CONVEYOR-B.pdf",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:CONVEYOR:PURCHASE@1",
+      "kind": "synthetic_audit_workbook",
+      "path": ".artifacts/synthetic-audit-v1/SYN-CONVEYOR-purchase.xlsx",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:INVENTORY@1",
+      "kind": "synthetic_inventory",
+      "path": ".artifacts/synthetic-audit-v1/inventory.json",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:WORK-ORDERS@1",
+      "kind": "synthetic_work_orders",
+      "path": ".artifacts/synthetic-audit-v1/work_orders.json",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
+    },
+    {
+      "source_id": "SYN:INDUSTRIAL:TRUTH@1",
+      "kind": "synthetic_audit_truth",
+      "path": ".artifacts/synthetic-audit-v1/truth.json",
+      "synthetic": true,
+      "permissions": {
+        "read_local": "authorized",
+        "public_demo": "authorized",
+        "redistribution": "authorized",
+        "model_processing": "denied"
+      },
+      "notes": "Generated original fictional data; training only."
     }
   ]
 }

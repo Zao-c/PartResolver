@@ -20,7 +20,8 @@ interface Finding {
   trace_status: string;
   trace_reason?: string | null;
   excel: { sheet: string; row: number; raw_values: Record<string, unknown> };
-  pdf: { pdf_file?: string | null; pdf_page?: number | null; occurrence_id?: string | null } | null;
+  pdf: { pdf_file?: string | null; pdf_page?: number | null; occurrence_id?: string | null;
+    document_version_id?: string | null } | null;
 }
 
 interface CatalogueScope {
@@ -28,6 +29,7 @@ interface CatalogueScope {
   document_version_id: string;
   configuration_id: string;
   issue?: string;
+  demo_rows?: number;
 }
 
 function scopeKey(scope: CatalogueScope) {
@@ -39,7 +41,7 @@ function scopeLabel(scope: CatalogueScope) {
 }
 
 interface AuditReport {
-  scope?: CatalogueScope & { source_id: string; versions_checked: string[] };
+  scope?: CatalogueScope & { source_id: string; versions_checked: string[]; synthetic?: boolean };
   workbook: { name: string; sheets: { sheet: string }[] };
   summary: Record<(typeof metrics)[number][0] | "elapsed_ms", number>;
   issues: Finding[];
@@ -72,7 +74,7 @@ function CoverageNotice({ coverage }: { coverage?: AuditReport["coverage"] }) {
     </>} />;
 }
 
-function PdfEvidence({ finding }: { finding: Finding }) {
+function PdfEvidence({ finding, synthetic }: { finding: Finding; synthetic?: boolean }) {
   if (finding.trace_status === "no_counterpart") {
     return <div className="pdf-evidence pdf-missing"><strong>库内无对应</strong><code>no_counterpart</code>
       {finding.trace_reason && <small>{finding.trace_reason}</small>}</div>;
@@ -81,6 +83,9 @@ function PdfEvidence({ finding }: { finding: Finding }) {
     <div className="pdf-evidence-header">
       {finding.pdf?.pdf_file && <strong className="mono"><FilePdfOutlined /> {finding.pdf.pdf_file}</strong>}
       {finding.pdf?.pdf_page != null && <span className="page-stamp">PDF 第 {finding.pdf.pdf_page} 页</span>}
+      {synthetic && finding.pdf?.document_version_id && finding.pdf.pdf_page != null &&
+        <a href={`/api/audit/demo-document?version=${encodeURIComponent(finding.pdf.document_version_id)}#page=${finding.pdf.pdf_page}`}
+          target="_blank" rel="noopener noreferrer">打开合成 PDF 依据</a>}
     </div>
     {finding.pdf?.occurrence_id && <code>{finding.pdf.occurrence_id}</code>}
     {finding.trace_status !== "complete" && <small>引用不完整</small>}
@@ -89,7 +94,7 @@ function PdfEvidence({ finding }: { finding: Finding }) {
 
 export function CrossDocumentAudit() {
   const request = useDemoPost<AuditReport>("audit/excel-bom");
-  const scopes = useResource<{ source_id: string; scopes: CatalogueScope[] }>("audit/scopes", {});
+  const scopes = useResource<{ source_id: string; scopes: CatalogueScope[]; synthetic?: boolean }>("audit/scopes", {});
   const [selectedKey, setSelectedKey] = useState("");
   const options = scopes.data?.scopes ?? [];
   const selected = options.find(option => scopeKey(option) === selectedKey)
@@ -108,6 +113,7 @@ export function CrossDocumentAudit() {
     <Title name="跨文档审表" description="采购料表 / 冻结 BOM 证据库" />
     <section className="surface audit-intake">
       <div className="p4-form">
+        {scopes.data?.synthetic && <Alert type="info" title="原创合成工业资料 · 仅用于演示与测试" showIcon />}
         <label htmlFor="audit-scope">审查范围（目录 / 当前版次 / 配置）</label>
         <select id="audit-scope" value={selected ? scopeKey(selected) : ""} disabled={request.loading || scopes.loading}
           onChange={event => setSelectedKey(event.target.value)}>
@@ -134,8 +140,9 @@ export function CrossDocumentAudit() {
         <Button htmlType="submit" type="primary" disabled={!validFile || !canSubmit}>上传并审表</Button>
         <Button disabled={!canSubmit} onClick={() => {
           setExpanded(null);
-          void request.submit({ path: demoWorkbook, scope: selectedScope });
-        }}>加载演示料表（46 行 · 双 Sheet）</Button>
+          void request.submit(scopes.data?.synthetic ? { demo: true, scope: selectedScope }
+            : { path: demoWorkbook, scope: selectedScope });
+        }}>{scopes.data?.synthetic ? `加载演示料表（${selected?.demo_rows ?? 0} 行）` : "加载演示料表（46 行 · 双 Sheet）"}</Button>
       </form>
       {file && !validFile && <Alert type="warning" title="请选择 .xlsx 文件" />}
       {request.loading && <p role="status">正在核对料表与 BOM 证据…</p>}
@@ -170,7 +177,7 @@ export function CrossDocumentAudit() {
               <dl className="p4-raw" id={`excel-row-${index}`} hidden={expanded !== index}>{Object.entries(finding.excel.raw_values).map(([column, value]) =>
                 <div key={column}><dt>{column}</dt><dd className="mono">{value == null ? "—" : String(value)}</dd></div>)}</dl>
             </td>
-            <td><PdfEvidence finding={finding} /></td>
+            <td><PdfEvidence finding={finding} synthetic={report.scope?.synthetic} /></td>
             <td>{finding.needs_human_review && <Tag color="gold">待人工复核</Tag>}</td>
           </tr>)}</tbody>
         </table></div> : <p>{report.coverage?.status === "COMPLETE" ? "完整审查范围内未发现规则异常。" : "当前审查范围内暂无规则异常，请核对完整性提示。"}</p>}
