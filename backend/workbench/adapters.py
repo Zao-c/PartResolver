@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Stable workbench API over retrieval, request and audit/asset adapters.
 
-Direct re-exports preserve the existing server and test entry points.
+Keep direct re-exports. Wrappers change object identity and can silently
+break monkeypatch tests. Preserve the original run_request, search_candidates,
+WorkbenchRefused and REQUEST_ACTIONS objects.
 """
 from __future__ import annotations
 
