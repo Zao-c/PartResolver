@@ -7,10 +7,12 @@ input budgets, not a replacement for process-level memory/time isolation.
 from __future__ import annotations
 
 import io
-import re
 from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
+
+from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
+from openpyxl.utils.exceptions import CellCoordinatesException
 
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_EXPANDED_BYTES = 128 * 1024 * 1024
@@ -24,7 +26,6 @@ MAX_AUDIT_ROWS = 5_000
 MAX_FIELD_CHARS = 4096
 MAX_PART_CHARS = 128
 
-_CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,5})\Z")
 _NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
 
@@ -41,13 +42,12 @@ def _limit(message):
 
 
 def _check_coordinates(reference):
-    match = _CELL.fullmatch(reference)
-    if match is None:
-        raise AuditInputError("workbook_format", "工作簿包含无效单元格坐标")
-    column = 0
-    for letter in match.group(1):
-        column = column * 26 + ord(letter) - ord("A") + 1
-    if column > MAX_COLUMNS or int(match.group(2)) > MAX_PHYSICAL_ROW:
+    try:
+        column, row = coordinate_from_string(reference)
+        column = column_index_from_string(column)
+    except (CellCoordinatesException, ValueError) as exc:
+        raise AuditInputError("workbook_format", "工作簿包含无效单元格坐标") from exc
+    if column > MAX_COLUMNS or row > MAX_PHYSICAL_ROW:
         _limit("工作表行列范围超出解析预算")
 
 
@@ -128,7 +128,7 @@ def inspect_workbook(source, max_bytes=MAX_ARCHIVE_BYTES):
     except AuditInputError:
         raise
     except (BadZipFile, ElementTree.ParseError, OSError, RuntimeError, ValueError,
-            NotImplementedError, StopIteration, TypeError) as exc:
+            NotImplementedError, StopIteration) as exc:
         raise AuditInputError("workbook_format", "工作簿格式无效或内容损坏") from exc
     finally:
         if stream:

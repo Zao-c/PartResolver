@@ -1,8 +1,4 @@
-"""Resolve one document, active version and equipment configuration.
-
-Scope is a selection of records in an already authorized frozen database;
-it is not an identity or tenant authorization mechanism.
-"""
+"""Select an audit scope within an authorized frozen catalogue."""
 from __future__ import annotations
 
 import sqlite3

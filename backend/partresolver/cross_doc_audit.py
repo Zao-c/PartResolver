@@ -604,7 +604,7 @@ class EvidenceIndex:
 
     def __init__(self, db_path, policy=None, scope=None):
         self.policy = resolve_policy(policy)
-        self.requested_scope = audit_scope.validate_scope(scope)
+        self.requested_scope = scope
         self.scope = None
         self.source_id = None
         self._ambiguous_issues = set()
@@ -623,13 +623,13 @@ class EvidenceIndex:
 
     # -- loading ---------------------------------------------------------
     def _connect(self):
-        handle = sqlite3.connect(config.guarded_uri(self.db_path), uri=True)
+        source = sources.require_path(self.db_path, "read_local", "audit_scope")
+        self.source_id = source["source_id"]
+        handle = sqlite3.connect(config.readonly_uri(self.db_path), uri=True)
         handle.row_factory = sqlite3.Row
         return handle
 
     def _load(self):
-        source = sources.require_path(self.db_path, "read_local", "audit_scope")
-        self.source_id = source["source_id"]
         handle = self._connect()
         try:
             self.scope = audit_scope.select_scope(
@@ -783,9 +783,7 @@ class EvidenceIndex:
     def evidence_of(self, occurrence):
         if not occurrence:
             return None
-        if (occurrence.get("document_version_id") not in self.by_version
-                or occurrence.get("configuration_id") != self.scope["configuration_id"]
-                or occurrence not in self.occurrences(occurrence.get("part_key"), occurrence.get("document_version_id"))):
+        if occurrence not in self.occurrences(occurrence.get("part_key"), occurrence["document_version_id"]):
             return None
         if self._conn is None:
             self._conn = self._connect()
@@ -946,8 +944,10 @@ class _Auditor:
             "sheets_without_header": [],
             "unresolved_issue_values": [],
             "qty_not_numeric": [],
-            "current_version": None,
-            "current_issue": None,
+            "current_version": index.current["document_version_id"],
+            "current_issue": index.current["issue"],
+            "max_rows_hit": False,
+            "oversized_field_rows": [],
             "version_count": len(index.versions),
             "historical_only_rows": [],
         }
@@ -1405,7 +1405,6 @@ def audit_workbook(source, db_path=None, policy=None, index=None, *, scope=None)
     owns_index = index is None
     issues = []
     rows_scanned = 0
-    rows_audited = 0
     sheets = []
     try:
         if index is None:
@@ -1421,10 +1420,6 @@ def audit_workbook(source, db_path=None, policy=None, index=None, *, scope=None)
                 raise AuditInputError("scope_mismatch", "索引策略已变化，请重建证据索引")
             index.policy = resolved
         auditor = _Auditor(index, resolved)
-        auditor.diagnostics["current_version"] = (index.current or {}).get("document_version_id")
-        auditor.diagnostics["current_issue"] = (index.current or {}).get("issue")
-        auditor.diagnostics["max_rows_hit"] = False
-        auditor.diagnostics["oversized_field_rows"] = []
         auditor.diagnostics["formulas_without_cache"] = input_stats["formulas_without_cache"]
         data_rows, sheets = read_rows(workbook, resolved)
         try:
@@ -1439,13 +1434,7 @@ def audit_workbook(source, db_path=None, policy=None, index=None, *, scope=None)
                     auditor.diagnostics["oversized_field_rows"].append(
                         {"sheet": row["sheet"], "row": row["row"]})
                     continue
-                skipped_before = (auditor.diagnostics["rows_without_part_number"]
-                                  + auditor.diagnostics["rows_skipped_no_digit"])
                 issues.extend(auditor.audit_row(row))
-                skipped_after = (auditor.diagnostics["rows_without_part_number"]
-                                 + auditor.diagnostics["rows_skipped_no_digit"])
-                if skipped_before == skipped_after:
-                    rows_audited += 1
         finally:
             data_rows.close()
     finally:
@@ -1455,6 +1444,9 @@ def audit_workbook(source, db_path=None, policy=None, index=None, *, scope=None)
     for entry in sheets:
         if entry["header_row"] is None:
             auditor.diagnostics["sheets_without_header"].append(entry["sheet"])
+    rows_audited = (rows_scanned - auditor.diagnostics["rows_without_part_number"]
+                    - auditor.diagnostics["rows_skipped_no_digit"]
+                    - len(auditor.diagnostics["oversized_field_rows"]))
     reasons = []
     if auditor.diagnostics["max_rows_hit"]:
         reasons.append("row_limit_reached")

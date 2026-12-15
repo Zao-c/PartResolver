@@ -1,29 +1,5 @@
 # -*- coding: utf-8 -*-
-"""HTTP-facing entry point for POST /api/audit/excel-bom.
-
-Design rule (same as adapters.py, deliberately)
-----------------------------------------------
-This module adds NO business rule. Every decision about whether a part exists,
-which issue is current and what the BOM quantity is still lives in
-partresolver.cross_doc_audit, which read the frozen library. What this file adds
-is only the transport shape:
-
-    body  (JSON mapping or None) + upload bytes
-      -> {ok: True, result: {...}}  or  a WorkbenchRefused it raises
-
-It is a pure function on purpose. server.py is not touched by this module:
-the coordinator wires it in, and an acceptance probe can call it directly with
-a fake store. Nothing here opens a socket, writes a file, or approves anything.
-
-Two input forms, one code path
-------------------------------
-    {"path": "backend/evaluation/fixtures/p2_procurement_audit.xlsx"}
-    upload_bytes=<the .xlsx bytes>          (multipart handled by the caller)
-
-The path form is confined to the repository: a body may not name a file
-outside the checkout, and a symlink escape is refused after resolution. The
-upload form is size-capped before a workbook parser ever sees the bytes.
-"""
+"""Local HTTP transport for read-only procurement audits and demo PDFs."""
 from __future__ import annotations
 
 import hashlib
@@ -33,16 +9,12 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parents[1]
-
 from partresolver import audit_scope, config, sources, synthetic_catalogue  # noqa: E402
 from partresolver import cross_doc_audit as audit  # noqa: E402
 from runtime import observability  # noqa: E402
 from .adapters import WorkbenchRefused  # noqa: E402
 
 ALLOWED_SUFFIXES = (".xlsx", ".xlsm")
-# An audit only READS the frozen catalogue, so the caller needs the read
-# authority, not the technician's case-creation rights.
 DEFAULT_PRINCIPAL = "auditor:demo"
 REQUIRED_PERMISSION = "case:read"
 
@@ -52,11 +24,7 @@ def _repo_root():
 
 
 def _resolve_workbook_path(raw):
-    """Repository-confined path lookup for the 'path' input form.
-
-    The body is untrusted. A path is resolved first and checked after, so
-    '..' and symlinks cannot walk out of the checkout.
-    """
+    """Resolve a workbook within the checkout."""
     if not isinstance(raw, str) or not raw.strip():
         raise WorkbenchRefused("missing_workbook", "请提供 xlsx 文件路径或直接上传文件")
     candidate = Path(raw.strip())
@@ -77,12 +45,7 @@ def _resolve_workbook_path(raw):
 
 
 def _resolve_db_path(raw):
-    """A request may point at ANOTHER evidence library only inside the checkout.
-
-    The audit is only as trustworthy as the library it read, so a client cannot
-    retarget it at an arbitrary sqlite file (or at a path that is not a sqlite
-    file at all). Everything is still opened read-only by the audit module.
-    """
+    """Resolve an optional repository-local evidence database."""
     if raw in (None, ""):
         return None
     if not isinstance(raw, str):
@@ -113,7 +76,7 @@ def _policy_from_body(body):
 
 
 def _principal_of(store, body):
-    """Resolve the caller the way adapters does: the server decides, not the client."""
+    """Resolve the local demo principal and its read permission."""
     principal_id = (body or {}).get("principal") or DEFAULT_PRINCIPAL
     from . import adapters
     adapters.require_permission(principal_id, REQUIRED_PERMISSION)
@@ -138,20 +101,15 @@ def configured_catalogue():
 
 def _synthetic_source(path):
     entry = sources.require_path(path, "read_local", "synthetic_audit")
-    sources.require_path(path, "public_demo", "synthetic_audit")
-    if entry.get("synthetic") is not True:
+    if entry.get("synthetic") is not True or entry["permissions"].get("public_demo") != "authorized":
         raise sources.SourceNotAuthorized("expected a synthetic source")
-    return entry
 
 
 def _demo_workbook(scope, path):
     if not synthetic_mode():
         raise WorkbenchRefused("demo_mode_required", "请启用合成审表模式")
-    try:
-        options = audit_scope.list_scopes(path, audit.DEFAULT_POLICY["current_lifecycle_states"])["scopes"]
-        selected = audit_scope.select_scope(options, scope)
-    except audit.AuditInputError as exc:
-        raise WorkbenchRefused(exc.code, str(exc)) from exc
+    options = audit_scope.list_scopes(path, audit.DEFAULT_POLICY["current_lifecycle_states"])["scopes"]
+    selected = audit_scope.select_scope(options, scope)
     device = synthetic_catalogue.device_for(selected["document_id"])
     if device is None:
         raise WorkbenchRefused("scope_unavailable", "请选择合成目录")
@@ -217,78 +175,57 @@ def handle_audit_scopes(store, body=None):
 
 
 def handle_excel_bom_audit(store, body, upload_bytes=None):
-    """POST /api/audit/excel-bom -> {"ok": True, "result": {...}}.
-
-    store        : the workbench store path (may be absent in a probe).
-    body         : the parsed JSON body, or None.
-    upload_bytes : raw .xlsx bytes when the caller uploaded a file.
-    """
+    """Run an audit of an uploaded workbook or a registered demo."""
     if body is not None and not isinstance(body, dict):
         raise WorkbenchRefused("bad_json", "请求体必须是 JSON 对象")
     body = body or {}
     principal = _principal_of(store, body)
-    policy = _policy_from_body(body)
+    _policy_from_body(body)
     if synthetic_mode() and body.get("db_path") not in (None, ""):
         raise WorkbenchRefused("catalogue_managed", "合成模式使用固定证据库")
     db_path = _resolve_db_path(body.get("db_path"))
     effective_db = Path(db_path or configured_catalogue())
     if not effective_db.is_file():
         raise WorkbenchRefused("catalogue_unavailable", "请配置或生成审表证据库", status=503)
-    try:
-        if synthetic_mode():
-            _synthetic_source(effective_db)
-    except sources.SourceNotAuthorized as exc:
-        raise WorkbenchRefused("source_not_authorized", "当前证据库未授权读取", status=403) from exc
     with observability.request("POST", "/api/audit/excel-bom") as ledger:
         ledger.record["principal"] = principal
         ledger.record["audit_kind"] = "excel_bom"
-        if upload_bytes is not None:
-            limit = int(audit.DEFAULT_POLICY["max_upload_bytes"])
-            size = len(upload_bytes or b"")
-            if size == 0:
-                raise WorkbenchRefused("empty_upload", "上传内容为空")
-            if size > limit:
-                raise WorkbenchRefused("upload_size", "料表最大支持 %d MiB"
-                                       % (limit // (1024 * 1024)))
-            source = bytes(upload_bytes)
-            workbook_label = (body.get("filename") or "<uploaded>")
-        else:
-            if synthetic_mode() and body.get("demo") is not True:
-                raise WorkbenchRefused("upload_required", "请上传采购文件或使用合成演示样本")
-            try:
+        try:
+            if synthetic_mode():
+                _synthetic_source(effective_db)
+            if upload_bytes is not None:
+                size = len(upload_bytes)
+                if not size:
+                    raise WorkbenchRefused("empty_upload", "上传内容为空")
+                limit = audit.DEFAULT_POLICY["max_upload_bytes"]
+                if size > limit:
+                    raise WorkbenchRefused("upload_size", "料表最大支持 %d MiB" % (limit // (1024 * 1024)))
+                source = upload_bytes
+                workbook_label = body.get("filename") or "<uploaded>"
+            else:
+                if synthetic_mode() and body.get("demo") is not True:
+                    raise WorkbenchRefused("upload_required", "请上传采购文件或使用合成演示样本")
                 source = (_demo_workbook(body.get("scope"), effective_db) if body.get("demo") is True
                           else _resolve_workbook_path(body.get("path")))
-            except sources.SourceNotAuthorized as exc:
-                raise WorkbenchRefused("source_not_authorized", "当前采购样本未授权读取", status=403) from exc
-            except (OSError, sqlite3.Error) as exc:
-                raise WorkbenchRefused("demo_unavailable", "请检查合成资料配置", status=503) from exc
-            workbook_label = Path(source).name
-        try:
+                workbook_label = source.name
             with observability.stage("retrieval_ms"):
-                report = audit.audit_workbook(source, db_path=effective_db, policy=policy, scope=body.get("scope"))
-        except sources.SourceNotAuthorized:
-            raise WorkbenchRefused("source_not_authorized", "当前证据库未授权读取", status=403)
+                report = audit.audit_workbook(source, db_path=effective_db, scope=body.get("scope"))
+        except sources.SourceNotAuthorized as exc:
+            raise WorkbenchRefused("source_not_authorized", "当前审表资料未授权读取", status=403) from exc
         except audit.AuditInputError as exc:
-            raise WorkbenchRefused(exc.code, str(exc))
-        except (OSError, ValueError) as exc:
-            raise WorkbenchRefused("audit_failed", "料表审查失败，请核对文件与证据库配置") from exc
+            raise WorkbenchRefused(exc.code, str(exc)) from exc
+        except (OSError, sqlite3.Error) as exc:
+            raise WorkbenchRefused("audit_failed", "请核对文件与证据库配置") from exc
         payload = report.to_dict()
         payload["workbook"]["name"] = workbook_label
         ledger.record["rows_scanned"] = report.rows_scanned
         ledger.record["issue_count"] = len(report.issues)
         ledger.status = 200
-        # The ledger closes when this block exits, so the id has to be captured
-        # here; it is what lets an operator join this answer to its telemetry row.
         request_id = ledger.record["request_id"]
         latency_ms = round(ledger.elapsed_ms(), 3)
     result = {
-        "workbook": payload["workbook"],
-        "summary": payload["summary"],
-        "issues": payload["issues"],
+        **payload,
         "review_queue": report.to_review_queue(),
-        "diagnostics": payload["diagnostics"],
-        "coverage": payload["coverage"],
-        "policy": payload["policy"],
         "scope": {**_audit_scope(db_path), **payload["scope"],
                   **({"catalogue": "synthetic", "synthetic": True} if synthetic_mode() else {})},
         "principal": principal,
@@ -301,13 +238,7 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
 
 
 def parse_multipart_workbook(raw_body, content_type, *, include_scope=False):
-    """Minimal multipart reader for the upload form -> (filename, bytes).
-
-    Kept here instead of in server.py so the coordinator can wire the route
-    without touching the handler's parsing. Refuses anything it does not
-    understand rather than guessing: a mis-parsed workbook would audit the
-    wrong bytes and still look successful.
-    """
+    """Parse one workbook and its optional scope from a multipart request."""
     from email.parser import BytesParser
     from email import policy as mime_policy
 
@@ -338,7 +269,7 @@ def parse_multipart_workbook(raw_body, content_type, *, include_scope=False):
                 raise WorkbenchRefused("invalid_scope", "范围参数超出长度限制")
             try:
                 scope = audit_scope.validate_scope(json.loads(raw_scope.decode("utf-8")))
-            except (ValueError, UnicodeDecodeError) as exc:
+            except ValueError as exc:
                 raise WorkbenchRefused("invalid_scope", "请提供有效审查范围") from exc
     if not filename or content is None:
         raise WorkbenchRefused("invalid_multipart", "上传字段缺少 file")
