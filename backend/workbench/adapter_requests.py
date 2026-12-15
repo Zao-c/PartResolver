@@ -1,32 +1,5 @@
 # -*- coding: utf-8 -*-
-"""R09 workbench adapters, LAYER 3: request drafting, approval and the product queue.
-
-Why this module exists
-----------------------
-This is the WRITE half of the workbench: it runs the accepted case graph
-(``run_request``), predicts which occurrence a confirmation will pick, and drives
-approval / submission / reconciliation plus the product request queue with its
-withdraw and reject actions. It is the top of the split and may use both layers
-below it.
-
-Contents
---------
-  * ``run_request`` -- runs the case graph and returns the workbench envelope;
-  * ``_predict_confirmed_occurrence`` -- the pre-check that runs BEFORE the graph so
-    a resume cannot silently confirm a different row;
-  * ``approve`` / ``submit`` / ``reconcile`` -- the delivery lifecycle;
-  * ``REQUEST_ACTIONS`` / ``product_request_action`` / ``product_request_queue`` /
-    ``product_request`` / ``product_work_order`` / ``replay_product_request`` -- the
-    product request queue and its operator actions.
-
-Dependency direction (strictly one-way)
----------------------------------------
-    adapter_audit_assets  <-  adapter_retrieval  <-  adapter_requests  <-  adapters
-
-NOTE on monkeypatching: ``workbench.adapters.run_request`` is patched by the product
-workbench test, and ``server`` calls it through the facade attribute, so the facade
-must re-export this exact function object.
-"""
+"""Draft, approve and deliver maintenance requests through the workbench."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -68,39 +41,13 @@ def _resolve_run_version(*, version, document_version_id, inherited_version=None
 def _assert_citation_belongs(store_path, case_id, revision, *, version,
                             occurrence_id, evidence_id, document_version_id,
                             position=None, run_version=None):
-    """Refuse a draft whose citation does not belong to the case's own evidence.
-
-    R09 rework bug #1 (P0): the browser posted the 2003 evidence identity while
-    naming version=issue-B. The graph re-ran retrieval for issue-B, found the
-    same part at the same position, and wrote a draft -- so the engineer saw the
-    2003 line and the document saved an issue-B line. Nothing compared the two.
-
-    R09 reacceptance3 (P0, twice): the comparison itself was made against a
-    DEFAULT invented at the point of use, and an explicit occurrence that did
-    not resolve fell back to the evidence id -- so "occurrence from 2003,
-    evidence from issue-B" was accepted by silently keeping the half that
-    happened to name a row. There is no fallback now: every field the caller
-    supplied must resolve to the SAME row, and that row must be the one the
-    case approved.
-    """
+    """Resolve all supplied citation fields to one row in the requested edition."""
     if not (occurrence_id or evidence_id or document_version_id):
         return None
-    # The edition is resolved by the caller BEFORE this runs, and the value is
-    # passed in so nothing here can invent a second, different default.
-    claimed = evidence.resolve_version(
-        run_version if run_version is not None else version)
-    # An occurrence, when named, IS the citation: it is resolved in the claimed
-    # edition and nowhere else. The rule is explicit -- "the row I named, in the
-    # edition I named" -- not a wandering fallback.
-    # (Falling back to the evidence id when the occurrence failed to resolve is
-    # exactly what let contradicting fields through: the occurrence named
-    # edition A, the evidence named edition B, and the adapter quietly adopted
-    # whichever half still resolved.)
+    claimed = evidence.resolve_version(run_version if run_version is not None else version)
     if occurrence_id:
         record = bom.record_by_occurrence(occurrence_id, claimed)
     elif evidence_id:
-        # Evidence-only callers keep working: with no occurrence named there is
-        # nothing to fall back FROM, so this is the primary key, not a rescue.
         record = bom.record_by_evidence(evidence_id, claimed)
     else:
         record = None
@@ -142,55 +89,28 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
     re-implemented here.
     """
     require_permission(principal_id, "case:observe")
-    # PRD-03: the case entry point is the one the UI actually posts to, so an
-    # illegal amount must be refused HERE -- before the graph runs, before a
-    # confirmation is written, before a draft exists. Letting the graph decide
-    # would still leave the "zero writes" promise depending on which node
-    # happens to look first.
+    # Refuse invalid quantities before recording a case revision.
     if quantity is not None:
         try:
             quantity = request_mod.validate_quantity(quantity, None)
         except request_mod.DraftRefused as exc:
             raise WorkbenchRefused(exc.code, str(exc), **exc.detail) from exc
     if confirmed_by is not None:
-        # The confirmation's authority is checked by the graph/service, but we
-        # refuse early with an explicit reason instead of an obscure block.
         require_permission(confirmed_by, "check:approve")
-        # R09 reacceptance4 P0: "confirm the part by its evidence" is the
-        # project's core promise, so a confirmation that names no evidence is not
-        # a confirmation. The workbench used to accept {"position": "A023.1"}
-        # alone, let the graph pick a row, write the engineering confirmation and
-        # the draft, and only afterwards did the page learn WHICH row it had
-        # confirmed. Nothing in the record could show the engineer had seen it.
-        # The browser now reads the row first (/api/row) and submits it; a caller
-        # that names no row here is refused BEFORE any write.
-        # (The accepted CLI does not come through this adapter -- cli.cmd_request
-        # goes straight to the graph -- so its behaviour is untouched.)
+        # Confirmation requires a selected evidence row or an application intent.
         if not (occurrence_id or evidence_id or clarification_state.application_requested(text)):
             raise WorkbenchRefused(
                 "confirmation_requires_bound_evidence",
                 "工程确认必须先绑定所选 BOM 行与证据身份，拒绝出单",
                 position=position, thread=thread)
 
-    # Resolve the text the graph will ACTUALLY use BEFORE any evidence decision.
-    # R09 rework #3: residue of the previous design was that a resume predicted on
-    # the raw (empty) text and only later inherited the case's description, so the
-    # prediction and the real confirmation looked at different queries -- and the
-    # confirmation then picked a different row with nobody comparing it.
-    # There is now ONE text for prediction and execution.
+    # Prediction and execution share the inherited case context.
     context = case.thread_context(store_path, thread) or {}
     inherited = False
     if not text:
         text = context.get("text", "")
         inherited = bool(text)
 
-    # Resolve the edition ONCE, before ANY evidence decision or graph run.
-    # A resume that names no version inherits the case's own edition here, so
-    # the adapter, the graph payload and the post-write readback all consume the
-    # SAME value. (Previously each site said "document_version_id or version",
-    # invented the default 2003 on a resume, and disagreed with the graph, which
-    # inherited issue-B -- refusing the correct submission and accepting a
-    # contradictory one.)
     clarification_version_supplied = bool(version or document_version_id)
     if not (clarification_version_supplied or confirmed_by or occurrence_id or evidence_id or inherited):
         version = retrieve.version_from_text(text)
@@ -198,11 +118,6 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
         version=version, document_version_id=document_version_id,
         inherited_version=context.get("version"))
 
-    # R09 reacceptance5: the CONFIGURATION needed the same treatment. On a resume
-    # that omitted it, the adapter's prediction ran with configuration=None while
-    # the graph inherited the case's 630451-0200 -- two different contexts, and the
-    # prediction ("which row will be confirmed?") was answering a question nobody
-    # was about to ask. One value is resolved here and used by both.
     configuration = configuration or context.get("configuration")
     stored_asset = context.get("asset_id")
     if stored_asset and asset_id and str(stored_asset) != str(asset_id):
@@ -235,30 +150,10 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
         document_version_id=document_version_id, position=position,
         run_version=run_version_id)
 
-    # R09 rework #2 (P0): a citation can be REAL, in the right edition, and still
-    # be the wrong ROW. Position "100" exists in several assemblies of the same
-    # manual, so submitting another assembly's line passed every earlier check
-    # while the graph resolved request 495765-0000 and wrote ITS row -- the
-    # engineer saw one BOM line, the order recorded another.
-    # The submitted citation must therefore decide WHICH row is confirmed. We
-    # pin the selection to it: the graph may only confirm the occurrence the
-    # caller actually submitted, and the position is taken from that row.
     if citation is not None:
         resolved_row = citation
-        if str(resolved_row.get("bom_position")).strip() != str(
-                (position if position is not None else resolved_row.get("bom_position"))).strip():
-            raise WorkbenchRefused(
-                "citation_position_mismatch",
-                "提交的证据行与所选位号不一致，拒绝出单",
-                row_position=resolved_row.get("bom_position"), selected=position)
-        position = resolved_row.get("bom_position")
-        # A position alone does not identify a row: the same manual reuses
-        # position 100 across assemblies, so retrieval can legitimately resolve a
-        # DIFFERENT line for the same position. Predict what retrieval will
-        # confirm BEFORE the graph writes a confirmation, and refuse if it is not
-        # the submitted row.
-        # Predict with the EXACT text/position the graph will run with
-        # (inherited text included, position taken from the submitted row).
+        position = resolved_row["bom_position"]
+        # Check the selected row before the graph records a confirmation.
         verdict, value = _predict_confirmed_occurrence(
             text, version, configuration, position, principal_id, inherited,
             asset_id=asset_id, store_path=store_path,
@@ -270,9 +165,6 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
                     "提交的料号与资产当前有效装机选件不一致，拒绝出单",
                     position=position,
                     submitted_occurrence=resolved_row["occurrence_id"])
-            # Cannot prove WHICH row would be confirmed -> do not write a
-            # confirmation at all. Treating "unknown" as "allowed" is what let a
-            # resume confirm a different row.
             raise WorkbenchRefused(
                 "citation_row_unresolved",
                 "无法确定本次会确认哪一条 BOM 行，拒绝出单",
@@ -301,9 +193,6 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
         "request_quantity": quantity,
         "operation_id": operation_id,
         "position_supplied": position is not None,
-        # The occurrence the caller already read and selected. Handing it to the
-        # graph means the confirmation is about THAT row, not about whichever row
-        # retrieval happens to land on for the position.
         "occurrence_id": citation["occurrence_id"] if citation else occurrence_id,
         "expected_citation": {key: citation[key] for key in
                               ("occurrence_id", "evidence_id", "document_version_id")} if citation else None,
@@ -397,44 +286,23 @@ def reconcile(store_path, principal_id="eng:demo"):
 def _predict_confirmed_occurrence(text, version, configuration, position, principal_id,
                                   inherited=False, asset_id=None, store_path=None,
                                   assembly=None):
-    """Which occurrence WILL the confirm step pick for this request?
-
-    Mirrors the graph's own retrieval (same tool, same text transformations,
-    including "inherited text drops position claims") so there is ONE decision
-    chain rather than an adapter guess next to a real confirmation.
-
-    Returns ("ok", occurrence_id) only when the outcome is UNAMBIGUOUS.
-    Returns ("unpredictable", reason) otherwise -- and callers must treat that as
-    a refusal, not as permission. Skipping the check when prediction is
-    impossible is exactly how the resume path confirmed a different row.
-    """
+    """Predict the candidate without model calls or case writes."""
+    query_text, positions = retrieve.confirmation_query(text, position, inherited)
+    if len(positions) > 1:
+        return "unpredictable", "multiple_positions_requested"
     try:
-        query_text = text
-        if inherited:
-            query_text = retrieve.without_position_claims(query_text)
-        positions = retrieve.positions_from_text(query_text)
-        if position is not None and str(position).upper() not in positions:
-            # Same rule as node_gather: append the selected position.
-            query_text = ("%s Pos %s" % (query_text, position)).strip()
-        # ARC-02: the pre-check runs on the confirmation path, which holds the
-        # store lock. It must therefore never reach the routing model -- see
-        # _search_deterministic(). The graph executes the SAME normalisation, so
-        # this predicts the row the real draft will confirm.
         result = _search_deterministic(query_text, configuration, version,
                                        asset_id=asset_id, store_path=store_path,
                                        assembly=assembly, position=position)
     except WorkbenchRefused:
         return "unpredictable", "retrieval_refused"
-    except Exception:
-        return "unpredictable", "retrieval_error"
     candidates = result.get("candidates") or []
     if not candidates:
         if result.get("verdict_reason") == "asset_option_mismatch":
             return "unpredictable", "asset_option_mismatch"
         return "unpredictable", "no_candidates"
     if position is not None:
-        match = [c for c in candidates
-                 if str(c.get("bom_position")).strip() == str(position).strip()]
+        match = retrieve.candidates_at_position(candidates, position)
         if assembly and len(match) > 1:
             by_asm = [c for c in match
                       if str(c.get("assembly_number") or "").strip().upper() == str(assembly).strip().upper()]

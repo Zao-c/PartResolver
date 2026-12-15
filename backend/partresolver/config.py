@@ -52,8 +52,7 @@ def readonly_uri(path) -> str:
     p = Path(path).resolve()
     if not p.is_file():
         raise FileNotFoundError("database not found: %s" % p)
-    safe = p.as_posix().replace("?", "%3f").replace("#", "%23")
-    return "file:%s?mode=ro&immutable=1" % safe
+    return p.as_uri() + "?mode=ro&immutable=1"
 
 
 def env_flag(name: str, default: str = "0") -> str:

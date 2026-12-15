@@ -45,6 +45,9 @@ include = ["partresolver*", "runtime*", "workbench*", "evaluation*", "mcp_spare_
 # Tests, fixtures and compat shims are not part of the installed package.
 include-package-data = false
 
+[tool.setuptools.package-data]
+partresolver = ["chatbi_semantics.json"]
+
 [tool.ruff]
 target-version = "py39"
 line-length = 110

@@ -1,20 +1,5 @@
 # -*- coding: utf-8 -*-
-"""M22 + R02 rework: retrieval with consolidated constraints and a real trace.
-
-Rework fixes (see REWORK-CHECKLIST):
-
-  R02-A  Constraints (version / configuration / position) are resolved in ONE
-         place BEFORE any retrieval. Previously the assembly-BOM shortcut ran
-         before the configuration guard, so an unknown configuration still got
-         35 BOM rows; and a version named in the text was ignored.
-  R02-B  Separation and ambiguity are judged on the FULL candidate pool, then
-         the display window is applied. Judging after truncation made limit=1
-         answer a query that limit=5 correctly clarified.
-  R02-C  Candidates carry an EVV evidence id AND an occurrence id, kept apart.
-         Identity is (version, configuration, assembly, position, occurrence).
-  R02-D  Assembly enumeration triggers on role=="assembly", so pure-assembly
-         tokens work; it used to require the token to ALSO be a part number.
-"""
+"""Resolve version and configuration constraints before retrieving citable BOM rows."""
 from __future__ import annotations
 
 import re
@@ -28,21 +13,7 @@ _W6_READY = False
 
 
 def _ensure_w6():
-    """Put the vendored W6 retriever on sys.path, once.
-
-    These two entries are deliberately NOT removed by the packaging cleanup
-    (TASK-14 / TASK-15): they do not point at this application's own packages.
-
-      * ``config.W6_ROOT`` is ``backend/compat`` -- the vendored W6
-        sources (``w6.retriever``), which are plain directories rather than
-        installed packages;
-      * ``config.ROOT`` is the repository root, where the frozen experiment
-        modules live for the standalone evaluation scripts.
-
-    Both are external legacy assets, so they are loaded by path exactly as the
-    package layout demands; making them importable "for real" would mean
-    packaging code this round must not touch.
-    """
+    """Make the vendored retriever and frozen experiments importable."""
     global _W6_READY
     if _W6_READY:
         return
@@ -144,14 +115,9 @@ def configurations_from_text(text, known_configs):
     # A token is only "already a part" if it EXISTS as a part in this version.
     # zh only says "not a configuration", which also covers unknown-prefix config
     # numbers -- excluding those here is what made 888888-9999 answerable.
-    parts = set()
-    try:
-        got, _cfg, _dim, _q = _zh_extract(raw, sorted(known_configs))
-        for candidate in got:
-            if relations.resolve_identifier(candidate, None).get("part_rows"):
-                parts.add(str(candidate))
-    except Exception:
-        parts = set()
+    got, _cfg, _dim, _q = _zh_extract(raw, sorted(known_configs))
+    parts = {str(candidate) for candidate in got
+             if relations.resolve_identifier(candidate, None).get("part_rows")}
     for m in re.finditer(r"(?<![0-9-])([0-9]{6}-[0-9]{4})(?![0-9-])", raw):
         token = m.group(1)
         if token in parts:
@@ -239,6 +205,21 @@ def bare_positions_in(text, allowed):
 def without_position_claims(text):
     """Keep the description while dropping the BOM positions it claims."""
     return POSITION_CLAIM.sub(" ", text).strip()
+
+
+def confirmation_query(text, position, inherited=False):
+    """Apply a fresh selected position to the current request text."""
+    text = without_position_claims(text) if inherited else text
+    if position is not None and str(position).upper() not in positions_from_text(text):
+        text = ("%s Pos %s" % (text, position)).strip()
+    return text, positions_from_text(text)
+
+
+def candidates_at_position(candidates, position):
+    if position is None:
+        return candidates
+    return [row for row in candidates
+            if str(row.get("bom_position")).strip().upper() == str(position).strip().upper()]
 
 
 def without_positions(text, allowed):
@@ -428,11 +409,7 @@ def resolve_constraints(text, document_version=None, configuration=None):
 
     cls = classify_identifiers(text, version)
     arg_config = str(configuration).strip() if configuration else None
-    # ONE claim extractor. Earlier rounds added extra loops here that re-added
-    # part-shaped tokens as configurations, bypassing the exclusion inside
-    # configurations_from_text(): "495765-0000 for configuration 630451-0200"
-    # ended up claiming the PART as an unknown configuration.
-    known_now = relations.configurations(version)
+    known_now = cls["known_configurations_in_version"]
     claims = configurations_from_text(text, known_now)
     for c in cls["configurations"]:
         if c in known_now and c not in claims:
@@ -440,9 +417,8 @@ def resolve_constraints(text, document_version=None, configuration=None):
     if arg_config and arg_config not in claims:
         claims.append(arg_config)
 
-    checks = [relations.version_for_configuration(c, version) for c in claims]
-    known = [c["configuration_id"] for c in checks if c["known"]]
-    unknown = [c["configuration_id"] for c in checks if not c["known"]]
+    known = [claim for claim in claims if claim in known_now]
+    unknown = [claim for claim in claims if claim not in known_now]
 
     accepted = known
     if arg_config and arg_config in known:

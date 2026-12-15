@@ -2,6 +2,7 @@
 """Checkpointed maintenance workflow: intake, evidence, check, confirmation, draft."""
 from __future__ import annotations
 
+import sqlite3
 from contextlib import closing
 from typing import Any, Dict, List, Optional, TypedDict
 
@@ -94,16 +95,12 @@ def _tool_search(text, version, configuration, inherited=False):
         "verdict_reason": result.get("verdict_reason"),
         "document_version_id": result.get("document_version_id"),
         "candidates": [
-            {"part_number": c.get("part_number"),
-             "assembly_number": c.get("assembly_number"),
-             "bom_position": c.get("bom_position"),
-             "quantity": c.get("quantity"),
-             "occurrence_id": c.get("occurrence_id"),
-             "evidence_id": c.get("evidence_id"),
-             "pdf_page": c.get("pdf_page"),
-             "document_id": c.get("document_id"),
-             "pdf_sha256": c.get("pdf_sha256")}
-            for c in result.get("candidates") or []
+            {key: c[key] for key in (
+                "part_number", "assembly_number", "bom_position", "quantity",
+                "occurrence_id", "evidence_id", "pdf_page", "document_id",
+                "document_version_id", "pdf_sha256",
+            )}
+            for c in result["candidates"]
         ],
         "constraints": result.get("constraints") or {},
         "clarification": result.get("clarification"),
@@ -169,7 +166,7 @@ def call_tool(name, state, **arguments):
         calls.append({"tool": name, "arguments": arguments, "ok": True,
                       "payload_keys": sorted(payload.keys())[:12]})
         return payload, calls, True
-    except Exception as exc:
+    except (OSError, sqlite3.Error, ValueError) as exc:
         calls.append({"tool": name, "arguments": arguments, "ok": False,
                       "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])})
         return None, calls, False
@@ -473,24 +470,14 @@ def _gather(state, store):
                 revision=state.get("obs_revision") or state.get("applied_revision"),
             )
 
-    # A position supplied by the engineer is part of the REQUEST, so it must
-    # reach retrieval; otherwise R02 keeps seeing an ambiguous query.
-    query_text = raw_text
-    if state.get("requested_text_inherited"):
-        query_text = retrieve.without_position_claims(query_text)
-    positions = retrieve.positions_from_text(query_text)
+    selected = state.get("selected_position")
+    query_text, positions = retrieve.confirmation_query(
+        raw_text, selected, inherited=state.get("requested_text_inherited"))
     if len(positions) > 1:
         out = dict(cleared, status="NEEDS_EVIDENCE", budget_left=budget,
                    reasons=[{"code": "multiple_positions_requested", "positions": positions}])
         return _record(store, state, out, trace + [{"step": "gather",
                                                     "verdict": "position_conflict"}])
-    selected = state.get("selected_position")
-    if selected and str(selected).upper() not in positions:
-        query_text = ("%s Pos %s" % (query_text, selected)).strip()
-    # ARC-01: ONE normalisation for the execution path too. The workbench
-    # pre-check and this node used to derive their query text independently, so
-    # an explicit "装配 X 位号 Y" was answered before the draft and refused
-    # during it. Both now call retrieve.normalize_structured_query().
     structured = retrieve.normalize_structured_query(
         query_text, version=state.get("requested_version"),
         configuration=state.get("requested_configuration"),
@@ -640,19 +627,11 @@ def _check(state, store):
                 "pdf_sha256": payload.get("pdf_sha256"),
                 "quantity": payload.get("quantity"),
             }
-            mismatched = []
-            if bound["occurrence_id"] != ref.get("occurrence_id"):
-                mismatched.append("occurrence_id")
-            if bound["evidence_id"] != ref.get("evidence_id"):
-                mismatched.append("evidence_id")
+            mismatched = [key for key in
+                          ("occurrence_id", "evidence_id", "pdf_page", "document_id", "pdf_sha256")
+                          if bound[key] != ref.get(key)]
             if bound["document_version_id"] != version:
                 mismatched.append("document_version_id")
-            if bound["pdf_page"] != ref.get("pdf_page"):
-                mismatched.append("pdf_page")
-            if bound["document_id"] != ref.get("document_id"):
-                mismatched.append("document_id")
-            if bound["pdf_sha256"] != ref.get("pdf_sha256"):
-                mismatched.append("pdf_sha256")
             if records and payload.get("version_sha") != version_sha:
                 mismatched.append("version_sha")
             if mismatched:
@@ -869,10 +848,8 @@ def _confirm(state, store):
                                  "candidates": [r.get("occurrence_id") for r in refs]}])
             return _record(store, state, out,
                            trace + [{"step": "confirm", "verdict": "claimed_absent"}])
-        match = claimed
-    else:
-        match = [r for r in refs
-                 if selected is None or str(r.get("bom_position")) == str(selected)]
+        refs = claimed
+    match = retrieve.candidates_at_position(refs, selected)
     if not match:
         out = dict(store_state, status="NEEDS_EVIDENCE",
                    reasons=[{"code": "selected_position_not_found",

@@ -37,7 +37,6 @@ from .adapter_audit_assets import (  # noqa: F401  (facade re-export)
 from .adapter_retrieval import (  # noqa: F401  (facade re-export)
     search_candidates,
     _search_deterministic,
-    _with_version,
     _search_candidates,
     resolve_row,
     bom_rows,

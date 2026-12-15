@@ -128,26 +128,21 @@ def part_evidence(part_number, document_version=None, configuration=None, db_pat
             "WHERE document_version_id=?", (version,)
         ).fetchone()
         params = [version, part]
-        sql = ("SELECT o.occurrence_id, o.assembly_number, o.bom_pos, o.quantity, "
-               "o.unit, o.configuration_id, o.pdf_page, o.description "
-               "FROM bom_occurrence_v o WHERE o.document_version_id=? "
-               "AND o.part_number=?")
+        scope = " WHERE o.document_version_id=? AND o.part_number=?"
         if configuration:
-            sql += " AND o.configuration_id=?"
+            scope += " AND o.configuration_id=?"
             params.append(str(configuration).strip())
-        sql += " ORDER BY o.assembly_number, o.bom_pos"
-        occ = [dict(r) for r in conn.execute(sql, params).fetchall()]
-
-        ev = []
-        for row in occ:
-            for e in conn.execute(
-                "SELECT evidence_id, evidence_kind, pdf_page, printed_page, "
-                "pdf_sha256, text_raw FROM bom_evidence_v WHERE occurrence_id=?",
-                (row["occurrence_id"],),
-            ).fetchall():
-                item = dict(e)
-                item["occurrence_id"] = row["occurrence_id"]
-                ev.append(item)
+        order = " ORDER BY o.assembly_number, o.bom_pos"
+        occ = [dict(row) for row in conn.execute(
+            "SELECT o.occurrence_id, o.assembly_number, o.bom_pos, o.quantity, "
+            "o.unit, o.configuration_id, o.pdf_page, o.description "
+            "FROM bom_occurrence_v o" + scope + order, params)]
+        ev = [dict(row) for row in conn.execute(
+            "SELECT e.evidence_id, e.evidence_kind, e.pdf_page, e.printed_page, "
+            "e.pdf_sha256, e.text_raw, e.occurrence_id "
+            "FROM bom_occurrence_v o JOIN bom_evidence_v e "
+            "ON e.occurrence_id=o.occurrence_id "
+            "AND e.document_version_id=o.document_version_id" + scope + order, params)]
     finally:
         conn.close()
 

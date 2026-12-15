@@ -205,45 +205,45 @@ def _forbid_model(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("scenario", [
-    "exact_slot",       # explicit "装配 X 位号 Y"
-    "part_no",          # "料号 P 位号 Y"
-    "browse_then_slot",  # plain part lookup, then the selected position
-    "ambiguous_part",   # a part at several positions (still a pre-check)
+@pytest.mark.parametrize("text, position, expected", [
+    ("装配 %s 位号 100" % SLOT_ASSEMBLY, "100", "OCCV:T05-issue-B-1"),
+    ("料号 %s 位号 100" % WASHER, "100", "OCCV:T05-issue-B-1"),
+    ("查 %s" % SERVICE_LABEL, "A022.1", "OCCV:T05-issue-B-2"),
+    ("查 %s" % SERVICE_LABEL, None, None),
 ])
-def test_confirmation_prechecks_never_call_the_model(tmp_path, monkeypatch, scenario):
-    """AC-2: every confirmation pre-check performs ZERO model calls."""
+def test_confirmation_prechecks_never_call_the_model(tmp_path, monkeypatch, text, position, expected):
     calls = _forbid_model(monkeypatch)
     with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
-        if scenario == "exact_slot":
-            adapters._search_deterministic("装配 %s 位号 100" % SLOT_ASSEMBLY,
-                                           CONFIGURATION)
-        elif scenario == "part_no":
-            adapters._search_deterministic("料号 %s 位号 100" % WASHER, CONFIGURATION)
-        elif scenario == "browse_then_slot":
-            adapters._search_deterministic("查 %s" % SERVICE_LABEL, CONFIGURATION)
-            adapters._search_deterministic(
-                "%s 位号 A022.1" % SERVICE_LABEL, CONFIGURATION, position="A022.1")
+        verdict, value = adapters._predict_confirmed_occurrence(
+            text, "issue-B", CONFIGURATION, position, "eng:demo")
+        if expected:
+            assert (verdict, value) == ("ok", expected)
         else:
-            adapters._search_deterministic("查 %s" % SERVICE_LABEL, CONFIGURATION)
-
-        # The prediction helper is what run_request() uses to decide whether the
-        # submitted row is the row retrieval will confirm. It must be model-free.
-        verdict, value = adapters._predict_confirmed_occurrence(
-            "装配 %s 位号 100" % SLOT_ASSEMBLY, None, CONFIGURATION, "100", "tech:demo")
+            assert verdict == "unpredictable"
     assert calls == []
-    assert verdict == "ok" and value
 
 
-def test_confirmation_and_draft_are_consistent_for_the_slot(tmp_path):
-    """The pre-check's predicted occurrence is the occurrence the draft confirms."""
+def test_confirmation_and_draft_are_consistent_for_the_slot(tmp_path, monkeypatch):
+    from partresolver import bom
+
+    calls = _forbid_model(monkeypatch)
+    store = tmp_path / "business.sqlite"
     with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
-        verdict, value = adapters._predict_confirmed_occurrence(
-            "装配 %s 位号 100" % SLOT_ASSEMBLY, None, CONFIGURATION, "100", "tech:demo")
-        assert verdict == "ok"
-        candidates = adapters._search_deterministic(
-            "装配 %s 位号 100" % SLOT_ASSEMBLY, CONFIGURATION)["candidates"]
-        assert [c["occurrence_id"] for c in candidates] == [value]
+        row = bom.record_by_occurrence("OCCV:T05-issue-B-1", "issue-B")
+        result = adapters.run_request(
+            store, thread="T05-SLOT", principal_id="eng:demo", confirmed_by="eng:demo",
+            text="装配 %s 位号 100" % SLOT_ASSEMBLY, configuration=CONFIGURATION,
+            version="issue-B", position="100", quantity=1,
+            occurrence_id=row["occurrence_id"], evidence_id=row["evidence_id"],
+            document_version_id=row["document_version_id"])
+        assert result["status"] == "REQUEST_DRAFTED", result["reasons"]
+        line, = result["readback"]["lines"]
+        assert line["occurrence_id"] == row["occurrence_id"]
+        assert line["evidence_id"] == row["evidence_id"]
+        assert line["document_version_id"] == row["document_version_id"]
+        assert line["request_quantity"] == 1
+        assert _request_rows(store) == 1
+    assert calls == []
 
 
 def test_browse_entry_point_may_still_ask_the_model_but_is_not_a_precheck(tmp_path,
@@ -585,3 +585,182 @@ def test_pending_scope_is_inherited_until_engineer_resolves_it(tmp_path, capsys,
             assert row["bound_version"] == "issue-B"
             assert row["pending_version"] is None
         assert case.thread_context(store, thread)["version"] == "issue-B"
+
+
+def test_confirmation_query_distinguishes_fresh_and_inherited_positions():
+    text = "料号 359241-0228 位号 A023.1"
+    fresh, claims = retrieve.confirmation_query(text, "A022.1")
+    assert claims == ["A022.1", "A023.1"]
+    inherited, claims = retrieve.confirmation_query(text, "A022.1", inherited=True)
+    assert claims == ["A022.1"]
+    assert "A023.1" not in inherited
+    assert "359241-0228" in fresh and "359241-0228" in inherited
+
+
+def test_confirm_requires_claimed_occurrence_and_selected_position_to_agree(tmp_path):
+    from partresolver import case
+    from runtime import graph
+
+    store = tmp_path / "business.sqlite"
+    with closing(case.open_store(store)) as db:
+        cid = case.create_case(db, thread_id="T05-CONTRADICTORY")
+        revision = case.add_observation(db, cid, "eng:demo", "service label")["revision"]
+        state = {
+            "case_id": cid, "obs_revision": revision, "confirmation_revision": revision,
+            "principal_id": "eng:demo", "confirmed_by": "eng:demo",
+            "confirmation_fields": ["confirmed_by", "request_quantity", "selected_position"],
+            "request_quantity": 1, "budget_left": 5,
+            "selected_position": "A022.1", "requested_occurrence_id": "OCCV:other",
+            "candidate_refs": [
+                {"occurrence_id": "OCCV:chosen", "bom_position": "A022.1"},
+                {"occurrence_id": "OCCV:other", "bom_position": "A023.1"},
+            ],
+        }
+        result = graph.node_confirm(state, store)
+        assert result["status"] == "NEEDS_EVIDENCE"
+        assert result["reasons"][0]["code"] == "selected_position_not_found"
+        assert result["confirmed"] is None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='revision_confirmation'").fetchone():
+            assert db.execute("SELECT COUNT(*) FROM revision_confirmation").fetchone()[0] == 0
+
+
+def test_precheck_exposes_internal_programming_error(monkeypatch):
+    from workbench import adapter_requests
+
+    def broken(*args, **kwargs):
+        raise TypeError("internal retrieval implementation defect")
+
+    monkeypatch.setattr(adapter_requests, "_search_deterministic", broken)
+    with pytest.raises(TypeError, match="internal retrieval implementation defect"):
+        adapters._predict_confirmed_occurrence("料号 495765-0000", None, CONFIGURATION,
+                                               "100", "eng:demo")
+
+
+def test_configuration_claims_propagate_catalogue_failure(tmp_path, monkeypatch):
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        text = "料号 %s 配置 %s" % (WASHER, CONFIGURATION)
+        assert retrieve.configurations_from_text(text, [CONFIGURATION]) == [CONFIGURATION]
+
+        def broken(*args, **kwargs):
+            raise TypeError("identifier resolution defect")
+
+        monkeypatch.setattr(retrieve.relations, "resolve_identifier", broken)
+        with pytest.raises(TypeError, match="identifier resolution defect"):
+            retrieve.configurations_from_text(text, [CONFIGURATION])
+
+
+def test_workflow_tool_distinguishes_data_unavailability_from_programming_error(monkeypatch):
+    from runtime import graph
+
+    def unavailable(**kwargs):
+        raise sqlite3.OperationalError("catalogue unavailable")
+
+    monkeypatch.setitem(graph.TOOLS, "search_candidates", unavailable)
+    state = {"budget_left": 5}
+    result, calls, ok = graph.call_tool("search_candidates", state)
+    assert result is None and not ok
+    assert calls[0]["tool"] == "search_candidates"
+    assert not calls[0]["ok"]
+
+    def broken(**kwargs):
+        raise TypeError("retrieval implementation defect")
+
+    monkeypatch.setitem(graph.TOOLS, "search_candidates", broken)
+    with pytest.raises(TypeError, match="retrieval implementation defect"):
+        graph.call_tool("search_candidates", state)
+
+
+@pytest.mark.parametrize("issue", ["2003", "issue-B"])
+@pytest.mark.parametrize("query", ["part", "assembly"])
+def test_candidate_version_survives_tool_and_workbench_projection(tmp_path, issue, query):
+    from runtime import graph
+
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        text = ("料号 %s 位号 100" % WASHER if query == "part"
+                else "装配 %s BOM" % SLOT_ASSEMBLY)
+        raw = retrieve.search(text, issue, CONFIGURATION)
+        tool, _, ok = graph.call_tool("search_candidates", {"budget_left": 5},
+                                      text=text, version=issue, configuration=CONFIGURATION)
+        web = adapters._search_deterministic(text, CONFIGURATION, issue)
+        assert ok and raw["candidates"]
+        assert raw["document_version_id"] == tool["document_version_id"] == web["document_version_id"]
+        fields = ("document_version_id", "document_id", "occurrence_id", "evidence_id", "pdf_page", "pdf_sha256")
+        expected = [tuple(row[key] for key in fields) for row in raw["candidates"]]
+        assert [tuple(row[key] for key in fields) for row in tool["candidates"]] == expected
+        assert [tuple(row[key] for key in fields) for row in web["candidates"]] == expected
+        assert all(row["document_version_id"] == evidence.resolve_version(issue) for row in web["candidates"])
+
+
+@pytest.mark.parametrize("configuration", [None, CONFIGURATION])
+def test_part_evidence_reads_only_the_requested_edition_with_bounded_queries(
+        tmp_path, monkeypatch, configuration):
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY) as path:
+        version = evidence.resolve_version("issue-B")
+        older = evidence.resolve_version("2003")
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(
+                "UPDATE bom_evidence_v SET occurrence_id=? WHERE document_version_id=? AND evidence_id=?",
+                ("OCCV:T05-issue-B-2", older, "EVV:T05-2003-2"))
+            db.commit()
+        statements = []
+        connect = evidence._connect
+
+        def traced_connect(db_path=None):
+            conn = connect(db_path)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        monkeypatch.setattr(evidence, "_connect", traced_connect)
+        result = evidence.part_evidence(SERVICE_LABEL, version, configuration)
+        assert result["occurrence_count"] == result["evidence_count"] == 2
+        assert {row["evidence_id"] for row in result["evidence"]} == {
+            "EVV:T05-issue-B-2", "EVV:T05-issue-B-3",
+        }
+        assert result["sha_mismatches"] == []
+        assert len([sql for sql in statements if sql.lstrip().upper().startswith("SELECT")]) == 3
+
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("UPDATE bom_evidence_v SET pdf_sha256='wrong' WHERE evidence_id=?",
+                       ("EVV:T05-issue-B-3",))
+            db.commit()
+        assert evidence.part_evidence(SERVICE_LABEL, version, configuration)["sha_mismatches"] == [
+            "EVV:T05-issue-B-3",
+        ]
+
+
+def test_configuration_constraints_reuse_classified_version_scope(tmp_path, monkeypatch):
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        queries = []
+        configurations = retrieve.relations.configurations
+
+        def counted(version, *args, **kwargs):
+            queries.append(version)
+            return configurations(version, *args, **kwargs)
+
+        monkeypatch.setattr(retrieve.relations, "configurations", counted)
+        result = retrieve.resolve_constraints(
+            "料号 %s 配置 %s" % (WASHER, CONFIGURATION), "issue-B", "888888-9999")
+        assert result["known_configurations"] == [CONFIGURATION]
+        assert result["unknown_configurations"] == ["888888-9999"]
+        assert queries == [evidence.resolve_version("issue-B")]
+
+
+def test_conflicting_citation_position_is_refused_before_case_creation(tmp_path):
+    from partresolver import bom
+
+    store = tmp_path / "business.sqlite"
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        row = bom.record_by_occurrence("OCCV:T05-issue-B-1", "issue-B")
+        with pytest.raises(adapters.WorkbenchRefused) as refused:
+            adapters.run_request(
+                store, thread="T05-CITATION-POSITION", principal_id="eng:demo",
+                confirmed_by="eng:demo", text="料号 %s 位号 100" % WASHER,
+                configuration=CONFIGURATION, version="issue-B",
+                position="A022.1", quantity=1,
+                occurrence_id=row["occurrence_id"], evidence_id=row["evidence_id"],
+                document_version_id=row["document_version_id"])
+        assert refused.value.code == "citation_identity_mismatch"
+        assert refused.value.detail["problems"] == [
+            {"field": "bom_position", "expected": "A022.1", "found": "100"},
+        ]
+        assert not store.exists()

@@ -1,37 +1,9 @@
 # -*- coding: utf-8 -*-
-"""R09 workbench adapters, LAYER 2: candidate retrieval and drawing evidence.
-
-Why this module exists
-----------------------
-The retrieval half of ``workbench/adapters.py`` is what the browser calls to turn
-a typed query into citable rows: normalisation, the deterministic (model-free)
-lookup, the BOM projection, the drawing page, the leader overlay and the product
-catalogue. It depends only on the layer below it.
-
-Contents
---------
-  * ``search_candidates`` -- the browse entry point; it MAY consult the routing
-    model for an intent hint and never decides what may be confirmed;
-  * ``_search_deterministic`` -- the ONLY retrieval used by confirmation and draft
-    pre-checks. NO MODEL (ARC-02: it runs under the store lock);
-  * ``resolve_row`` / ``bom_rows`` / ``drawing_page`` / ``occurrence_evidence`` --
-    the row and evidence projections;
-  * ``evidence_version_pdf`` / ``render_page`` / ``leader_preview`` -- the gated
-    page-render path (``public_demo`` is authorised in partresolver.sources);
-  * ``product_catalogue`` / ``product_assembly_links`` / ``product_drawing_check`` /
-    ``product_bom`` -- the configured product lookups.
-
-Dependency direction (strictly one-way)
----------------------------------------
-    adapter_audit_assets  <-  adapter_retrieval  <-  adapter_requests  <-  adapters
-
-NOTE on monkeypatching: ``workbench.adapters.search_candidates`` is patched by the
-HTTP hygiene test, so the facade re-exports this function by identity. A patch on
-the facade therefore replaces the very object ``server`` calls.
-"""
+"""Retrieve citable BOM rows and render authorized drawing evidence."""
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 
@@ -75,19 +47,7 @@ def search_candidates(text, configuration=None, version=None, principal_id="tech
 
 def _search_deterministic(text, configuration=None, version=None, asset_id=None,
                           store_path=None, *, assembly=None, position=None):
-    """The ONLY retrieval used by confirmation and draft pre-checks. NO MODEL.
-
-    ARC-02 root cause: the confirmation pre-check called search_candidates(),
-    which asks model_routing.lookup_intent() -> plan() -> _call() -> urlopen.
-    The confirmation path runs while the store lock is held, so a *write*
-    decision could be preceded by a network round trip, and the answer could
-    depend on a remote model.
-
-    Structurally fixed here: this function performs zero model transport. It
-    applies the SAME normalisation the graph applies (retrieve.
-    normalize_structured_query) and calls the SAME retrieval tool, so the
-    pre-check and the real draft reach one conclusion from one query text.
-    """
+    """Normalize and retrieve candidates locally for confirmation pre-checks."""
     normalized = retrieve.normalize_structured_query(
         text, version=version, configuration=configuration,
         assembly=assembly, position=position,
@@ -107,23 +67,6 @@ def _search_deterministic(text, configuration=None, version=None, asset_id=None,
         "query_text": query_text,
     }
     return result
-
-
-def _with_version(candidates, resolved_version):
-    """Attach each candidate's own document_version_id.
-
-    The row identity the browser submits must be the row's edition. The graph's
-    projection keeps only a fixed key set, so the version per candidate is
-    re-attached here from the resolved answer. This is a transport fix, not a
-    business rule: the value comes from retrieval, not from the client.
-    """
-    out = []
-    for candidate in candidates:
-        item = dict(candidate)
-        if not item.get("document_version_id"):
-            item["document_version_id"] = item.get("version") or resolved_version
-        out.append(item)
-    return out
 
 
 @timed("retrieval_ms")
@@ -182,14 +125,16 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
         version = version or asset_ctx.get("document_version_id")
         configuration = configuration or asset_ctx.get("configuration_id")
 
-    result = rgraph.call_tool("search_candidates", {"budget_left": 4},
-                              text=query_text.strip(), version=version,
-                              configuration=configuration)
+    payload, calls, ok = rgraph.call_tool(
+        "search_candidates", {"budget_left": 4}, text=query_text.strip(),
+        version=version, configuration=configuration)
+    if not ok:
+        raise WorkbenchRefused("tool_error", "检索工具失败", tool="search_candidates")
     if asset_ctx and asset_ctx.get("status") == "ok":
         eff_assy = str(asset_ctx.get("effective_assembly_number") or "")
         eff_pos = str(asset_ctx.get("effective_bom_position") or "")
         eff_pn = str(asset_ctx.get("effective_part_number") or "")
-        raw_cands = (result[0] or {}).get("candidates") or []
+        raw_cands = payload["candidates"]
         mismatch = [
             c for c in raw_cands
             if str(c.get("assembly_number") or "") == eff_assy
@@ -201,9 +146,9 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
                 "status": "clarify",
                 "decision": "clarify",
                 "verdict_reason": "asset_option_mismatch",
-                "document_version_id": (result[0] or {}).get("document_version_id"),
+                "document_version_id": payload["document_version_id"],
                 "candidates": [],
-                "constraints": (result[0] or {}).get("constraints") or {},
+                "constraints": payload["constraints"],
                 "clarification": {
                     "ask": "所查料号 %s 与资产 %s 当前有效装机选件 %s（%s）不一致"
                     % (mismatch[0].get("part_number"), asset_ctx.get("asset_id"),
@@ -213,12 +158,9 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
                 "part_numbers": [],
                 "position_options": [],
                 "asset_context": asset_ctx,
-                "tool_calls": [{"tool": c["tool"], "ok": c["ok"]} for c in result[1]],
+                "tool_calls": [{"tool": c["tool"], "ok": c["ok"]} for c in calls],
             }
-    payload, calls, ok = result
-    if not ok:
-        raise WorkbenchRefused("tool_error", "检索工具失败", tool="search_candidates")
-    if explicit_slot and len(payload.get("candidates") or []) > 1:
+    if explicit_slot and len(payload["candidates"]) > 1:
         payload.update(status="clarify", decision="clarify", candidates=[],
                        verdict_reason="slot_not_unique",
                        clarification={"ask": "该装配位号对应多条 BOM 行，请核对版次与证据。",
@@ -228,11 +170,7 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
         "decision": payload.get("decision"),
         "verdict_reason": payload.get("verdict_reason"),
         "document_version_id": payload.get("document_version_id"),
-        # The graph's tool projection drops each candidate's own
-        # document_version_id, but the browser must submit the EDITION THE ROW
-        # CAME FROM. Enrich from the raw retrieval result, matched by occurrence.
-        "candidates": _with_version(payload.get("candidates") or [],
-                                    payload.get("document_version_id")),
+        "candidates": payload["candidates"],
         "constraints": payload.get("constraints") or {},
         "clarification": payload.get("clarification"),
         # A clarify response carries NO candidates on purpose -- a listing is
@@ -243,8 +181,8 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
         # Part numbers the clarification is about (the retrieve layer keeps them
         # out of "candidates" so nothing looks draftable; it reports them in the
         # clarify payload instead).
-        "part_numbers": sorted({c.get("part_number") for c in payload.get("candidates") or []
-                                if c.get("part_number")}),
+        "part_numbers": sorted({c.get("part_number") for c in payload["candidates"]
+                                if c["part_number"]}),
         "position_options": _position_options(payload),
         "asset_context": asset_ctx,
         "tool_calls": [{"tool": c["tool"], "ok": c["ok"]} for c in calls],
@@ -254,19 +192,7 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
 @timed("retrieval_ms")
 def resolve_row(version=None, assembly_number="", position="", configuration=None,
                 principal_id="tech:demo"):
-    """Resolve ONE BOM row from (edition, assembly, position). READ-ONLY.
-
-    R09 reacceptance4 P0: F01 supply-the-position used to confirm a row it had
-    never read. The page sent {"position": "A023.1", "confirmed_by": ...} and the
-    graph picked whatever row retrieval happened to land on; the BOM line, its
-    evidence id and the edition id only appeared afterwards, when the page read
-    the new draft back. The confirmation was therefore a statement about a row
-    nobody had identified at the moment of confirming.
-
-    The browser calls this BEFORE the confirmation and submits what it returns.
-    Ambiguity is REFUSED rather than guessed: two rows with the same position in
-    the same edition are not the same evidence.
-    """
+    """Resolve a unique BOM row in the requested edition and scope, read-only."""
     require_permission(principal_id, "case:observe")
     pos = str(position or "").strip()
     if not pos:
@@ -278,13 +204,7 @@ def resolve_row(version=None, assembly_number="", position="", configuration=Non
                  if str(r.get("assembly_number") or "").strip()
                  == str(assembly_number).strip()]
     if str(configuration or "").strip():
-        # R09 reacceptance5: an explicit configuration must NARROW, and a
-        # configuration nothing matches must REFUSE. The previous version only
-        # narrowed when the intersection was non-empty, so asking for
-        # "630451-0300" quietly returned a row belonging to "630451-0200" -- the
-        # read-only evidence step then vouched for a row the real confirmation
-        # graph (which rejects the unknown configuration) could never confirm.
-        # "Not applicable" is an answer, and it is not the answer "here is your row".
+        # A requested configuration must constrain the selected row.
         known = {str(r.get("configuration_id") or "").strip() for r in rows}
         if str(configuration).strip() not in known:
             raise WorkbenchRefused(
@@ -374,12 +294,7 @@ def drawing_page(assembly_number, version=None, principal_id="tech:demo",
     require_permission(principal_id, "case:observe")
     pdf = evidence_version_pdf(version)
     located = evidence.locate_drawing_page(assembly_number, version, pdf_path=pdf)
-    record = None
-    if occurrence_id:
-        try:
-            record = bom.record_by_occurrence(occurrence_id, version)
-        except Exception:
-            record = None
+    record = bom.record_by_occurrence(occurrence_id, version) if occurrence_id else None
     if record and record.get("assembly_number") != located.get("assembly_number"):
         record = None
     hotspots = drawing_hotspots.lookup(located, record, pdf, sources.require_path)
@@ -417,8 +332,7 @@ def leader_preview(occurrence_id, version=None, principal_id="tech:demo",
     record, so the occurrence is already bound. The server-side rules are not
     duplicated here -- permission, source gating, the annotation pin and the
     W3 version check all live in ``partresolver.leader_preview``. This wrapper
-    only adds the workbench permission check and guarantees the caller never
-    gets an exception instead of an answer.
+    adds the workbench permission check and reports unavailable source data.
     """
     require_permission(principal_id, "case:observe")
     # The overlay is drawn ON the original sheet, so it must pass the same
@@ -440,10 +354,10 @@ def leader_preview(occurrence_id, version=None, principal_id="tech:demo",
     try:
         return leader_preview_mod.preview(
             occurrence_id=occurrence_id, version=version)
-    except Exception as exc:  # the UI must get a reason, not a stack trace
+    except (OSError, sqlite3.Error, ValueError) as exc:
         return {
             "status": "refused",
-            "reason": "preview_error: %s" % str(exc)[:200],
+            "reason": "preview_error: %s" % type(exc).__name__,
             "leader": None,
             "bbox": None,
             "overlay_is": "candidate",
@@ -451,32 +365,14 @@ def leader_preview(occurrence_id, version=None, principal_id="tech:demo",
 
 
 def _page_render_gate(version=None):
-    """Authorise PDF page rendering for PUBLIC DEMO before any pixel is drawn.
-
-    R09: the owner explicitly authorised public_demo for the catalogue. The gate
-    still runs, because "the owner said yes once" must be a registry fact, not an
-    assumption baked into the UI. If the permission ever goes back to pending,
-    rendering stops here and the UI falls back to the synthetic sheet.
-    """
-    from partresolver import sources as sources_mod
+    """Authorize the PDF for public rendering before reading page pixels."""
     pdf = evidence_version_pdf(version)
-    sources_mod.require_path(pdf, "public_demo", "workbench_render")
+    sources.require_path(pdf, "public_demo", "workbench_render")
     return pdf
 
 
 def evidence_version_pdf(version=None):
-    """Which PDF file backs a document version.
-
-    R09 rework bug #4: this used to compare the SUBSTRING "2743b9" against
-    resolve_version(version). But resolve_version already returns the ID, and the
-    guard was written against the raw label ("2003"), so every edition fell
-    through to the issue-B PDF. The workbench then opened the WRONG document for
-    the 2003 anchors: locate_drawing_page saw a SHA mismatch, refused to locate,
-    and the UI fell back while the BOM pager still reported issue-B pages.
-
-    Map by the RECORDED SHA instead of by an ID substring: the SHA is the thing
-    the locator verifies, so choosing the file by it cannot drift from the check.
-    """
+    """Choose the catalogue PDF using the edition's registered SHA."""
     from partresolver import config as _config
     resolved = evidence.resolve_version(version)
     sha = evidence.version_sha(resolved)
