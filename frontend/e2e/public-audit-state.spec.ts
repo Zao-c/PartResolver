@@ -87,7 +87,7 @@ test("audit result belongs to the explicitly selected catalogue scope", async ({
 for (const failure of ["html", "empty", "null", "array", "missing-ok", "network"] as const) {
   test(`audit result belongs to a valid response after ${failure} failure`, async ({ page }) => {
     let attempt = 0;
-    await page.route(/\\/api\\/audit\\/scopes(?:\\?|$)/, async route => {
+    await page.route(/\/api\/audit\/scopes(?:\?|$)/, async route => {
       if (++attempt > 1) {
         await route.fulfill({ json: { ok: true, result: { source_id: "SYN:TEST", scopes: [scopeA] } } });
         return;
