@@ -540,7 +540,7 @@ class Handler(BaseHTTPRequestHandler):
             # when the W3 material is missing, because a missing directory is
             # not a dead process.
             return self._send(200, {
-                "ok": True, "store": str(store),
+                "ok": True, "store": "business_store",
                 "store_exists": store.is_file(),
                 "python": sys.version.split()[0],
             })
@@ -552,7 +552,10 @@ class Handler(BaseHTTPRequestHandler):
             mode = runtime_mode()
             checks = readiness_checks(mode, store)
             reasons = [c["detail"] for c in checks if not c["ok"]]
-            payload = {"ok": not reasons, "mode": mode, "checks": checks}
+            payload = {"ok": not reasons, "mode": mode, "checks": checks,
+                       "capabilities": {"catalogue_file_available": (
+                           pr_config.W3_VERSIONS_DB.is_file()
+                           and os.access(str(pr_config.W3_VERSIONS_DB), os.R_OK))}}
             if reasons:
                 payload["reasons"] = reasons
                 return self._send(503, payload)

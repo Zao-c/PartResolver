@@ -48,7 +48,8 @@ export function CrossDocumentAudit() {
   const [file, setFile] = useState<File>();
   const [expanded, setExpanded] = useState<number | null>(null);
   const validFile = file && /\.xlsx$/i.test(file.name);
-  const report = request.data;
+  // Only display a report belonging to the current submission.
+  const report = request.resultSeq === request.requestSeq ? request.data : undefined;
   return <div className="page p4-demo audit-workbench">
     <Title name="跨文档审表" description="采购料表 / 冻结 BOM 证据库" />
     <section className="surface audit-intake">
@@ -71,6 +72,7 @@ export function CrossDocumentAudit() {
       </form>
       {file && !validFile && <Alert type="warning" title="请选择 .xlsx 文件" />}
       {request.loading && <p role="status">正在核对料表与 BOM 证据…</p>}
+      {request.error && request.data && request.resultSeq !== request.requestSeq && <p role="status">当前任务未完成，请重试以生成本次审查报告。</p>}
       {request.error && <Alert type="error" title={request.error} />}
     </section>
     {report && <>

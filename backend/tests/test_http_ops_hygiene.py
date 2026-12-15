@@ -285,3 +285,16 @@ def test_doctor_without_strict_still_exits_zero(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert json.loads(captured.out)["verdict"] == "NOT_READY"
     assert captured.err == ""
+
+def test_health_and_public_capability_do_not_expose_catalogue_paths(workbench, tmp_path, monkeypatch):
+    monkeypatch.setenv("PR_RUNTIME_MODE", "public")
+    monkeypatch.setattr("workbench.server.pr_config.W3_VERSIONS_DB", tmp_path / "private-catalogue.sqlite")
+    status, _, raw = call(workbench, "GET", "/api/health")
+    assert status == 200
+    assert str(tmp_path) not in raw.decode("utf-8")
+    assert json.loads(raw.decode("utf-8"))["store"] == "business_store"
+    status, _, raw = call(workbench, "GET", "/api/ready")
+    assert status == 200
+    payload = json.loads(raw.decode("utf-8"))
+    assert payload["capabilities"]["catalogue_file_available"] is False
+    assert str(tmp_path) not in raw.decode("utf-8")

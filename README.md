@@ -74,8 +74,11 @@ python backend/evaluation/run_p35_muddlebench_eval.py
 
 ```bash
 npm --prefix frontend ci && npm --prefix frontend run build
+python -c "from pathlib import Path; Path('.artifacts/runtime').mkdir(parents=True, exist_ok=True)"
 python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/business.sqlite --port 8765
 ```
+
+公开模式下，受控问数与选型、文档导入可使用仓内合成数据；备件检索与采购审表仍需要已登记的 W3 证据库。`/api/ready` 的 `capabilities.catalogue_file_available` 单独提示目录文件可用性（文件存在且可读，授权与内容核验仍在实际业务入口执行）。
 
 顶栏的「本地演示 / Synthetic Demo Principal」与身份切换器只模拟角色权限，**不替代生产登录与鉴权**；服务默认只监听 `127.0.0.1`，绑定非回环地址须显式加 `--allow-non-loopback`。
 

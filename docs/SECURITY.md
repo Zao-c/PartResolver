@@ -15,6 +15,8 @@
 
 - `analyze_document()` 与 `run_p2_vision_eval.py` 从 `backend/fixtures/source_registry.synthetic.json` 读取文档级 `permissions.model_processing`（缺失/损坏均返回 `"unknown"` 拒绝）；评测脚本额外要求显式传入 `--allow-remote-vision` 才允许远端调用。
 
+ChatBI 构造函数的来源状态缺省为 `None`，远端模型调用需要显式批准。公开演示从 `SYN:CHATBI:P3@1` 登记项读取 `model_processing` 权限；当前登记未批准该权限，故使用确定性本地计划。`/api/health` 与审表范围元数据使用逻辑标识，目录文件可用性单独列于 `/api/ready`，与来源授权检查分离。
+
 ## 2. 受控 ChatBI SQL 沙箱
 
 `backend/partresolver/chatbi.py` 对所有生成 SQL 执行五道确定性检查：

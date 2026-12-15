@@ -30,7 +30,7 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1]
 
-from partresolver import config  # noqa: E402
+from partresolver import config, sources  # noqa: E402
 from partresolver import cross_doc_audit as audit  # noqa: E402
 from runtime import observability  # noqa: E402
 from .adapters import WorkbenchRefused  # noqa: E402
@@ -60,12 +60,12 @@ def _resolve_workbook_path(raw):
     try:
         resolved = candidate.resolve(strict=True)
     except (OSError, RuntimeError):
-        raise WorkbenchRefused("workbook_not_found", "料表文件不存在: %s" % raw)
+        raise WorkbenchRefused("workbook_not_found", "料表文件不存在")
     root = _repo_root()
     if resolved != root and root not in resolved.parents:
-        raise WorkbenchRefused("path_escape", "料表路径必须位于仓库内: %s" % raw)
+        raise WorkbenchRefused("path_escape", "料表路径必须位于仓库内")
     if not resolved.is_file():
-        raise WorkbenchRefused("workbook_not_found", "料表不是文件: %s" % raw)
+        raise WorkbenchRefused("workbook_not_found", "料表路径须指向文件")
     if resolved.suffix.lower() not in ALLOWED_SUFFIXES:
         raise WorkbenchRefused("workbook_format", "仅支持 .xlsx/.xlsm，收到 %r" % resolved.suffix)
     return resolved
@@ -88,12 +88,12 @@ def _resolve_db_path(raw):
     try:
         resolved = candidate.resolve(strict=True)
     except (OSError, RuntimeError):
-        raise WorkbenchRefused("db_not_found", "证据库不存在: %s" % raw)
+        raise WorkbenchRefused("db_not_found", "证据库不存在")
     root = _repo_root()
     if root not in resolved.parents:
-        raise WorkbenchRefused("path_escape", "证据库必须位于仓库内: %s" % raw)
+        raise WorkbenchRefused("path_escape", "证据库必须位于仓库内")
     if not resolved.is_file():
-        raise WorkbenchRefused("db_not_found", "证据库不是文件: %s" % raw)
+        raise WorkbenchRefused("db_not_found", "证据库路径须指向文件")
     return resolved
 
 
@@ -126,16 +126,10 @@ def _principal_of(store, body):
     return principal_id
 
 
-def _audit_scope(store):
-    """The evidence database this request reads.
-
-    A store may be a case/workbench database rather than the frozen catalogue,
-    so the scope is reported explicitly instead of assumed.
-    """
-    w3 = Path(config.W3_VERSIONS_DB)
+def _audit_scope(db_path):
+    """Report the effective evidence source using logical identifiers only."""
     return {
-        "w3_versions_db": {"path": str(w3), "exists": w3.is_file()},
-        "store": str(store) if store else None,
+        "catalogue": "registered_override" if db_path is not None else "w3_versions",
         "readonly": True,
     }
 
@@ -168,14 +162,19 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
         else:
             source = _resolve_workbook_path(body.get("path"))
             workbook_label = Path(source).name
+        db_path = _resolve_db_path(body.get("db_path"))
+        effective_db = Path(db_path or config.W3_VERSIONS_DB)
+        if not effective_db.is_file():
+            raise WorkbenchRefused("catalogue_unavailable", "审表需要已登记的 BOM 证据库，请配置授权资料后重试", status=503)
         try:
             with observability.stage("retrieval_ms"):
-                report = audit.audit_workbook(source, db_path=_resolve_db_path(body.get("db_path")),
-                                              policy=policy)
+                report = audit.audit_workbook(source, db_path=db_path, policy=policy)
+        except sources.SourceNotAuthorized:
+            raise WorkbenchRefused("source_not_authorized", "当前证据库未授权读取", status=403)
         except audit.AuditInputError as exc:
             raise WorkbenchRefused(exc.code, str(exc))
         except (OSError, ValueError) as exc:
-            raise WorkbenchRefused("audit_failed", "料表审查失败: %s" % exc)
+            raise WorkbenchRefused("audit_failed", "料表审查失败，请核对文件与证据库配置") from exc
         payload = report.to_dict()
         payload["workbook"]["name"] = workbook_label
         ledger.record["rows_scanned"] = report.rows_scanned
@@ -192,7 +191,7 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
         "review_queue": report.to_review_queue(),
         "diagnostics": payload["diagnostics"],
         "policy": payload["policy"],
-        "scope": _audit_scope(store),
+        "scope": _audit_scope(db_path),
         "principal": principal,
         "request_id": request_id,
         "latency_ms": latency_ms,
