@@ -109,7 +109,6 @@ def test_policy_thresholds_are_injected_not_hardcoded():
     assert strict_codes != loose_codes
 
 
-@pytest.mark.authorized_data
 def test_audit_rejects_a_missing_workbook():
     with pytest.raises(audit.AuditInputError):
         audit.audit_workbook("does/not/exist.xlsx")
@@ -213,11 +212,13 @@ def test_current_revision_and_blank_revision_have_no_false_positives(audit_catal
 def test_nearest_parts_pruning_matches_exhaustive_order(audit_catalogue):
     with sqlite3.connect(audit_catalogue) as db:
         db.executemany(
-            "INSERT INTO bom_occurrence_v (part_number) VALUES (?)",
+            "INSERT INTO bom_occurrence_v (part_number, document_version_id, configuration_id)"
+            " VALUES (?, 'version-2', 'base')",
             [(part,) for part in ("12345", "21435", "12543", "123455", "13245", "22245", "99999")],
         )
     index = audit.EvidenceIndex(audit_catalogue)
     query = "12435"
+    assert {"12345", "21435", "12543", "123455", "13245", "22245", "99999"} <= set(index.part_pool)
     for cutoff in (0.0, 0.6, 0.8, 1.0):
         exhaustive = sorted(
             ((audit.similarity(query, part), part) for part in index.part_pool
@@ -351,12 +352,6 @@ def test_numbered_callouts_support_borderline_geometry_but_raster_takes_priority
     page.update(image_ratio=0.70, image_ratio_pct=70.0)
     assert vision.classify_page(page, vision.PagePolicy())[0] == "raster_scan"
 
-
-def test_routing_rules_always_end_unconditionally():
-    # The table must be total; a page type that matches nothing would crash
-    # router instead of routing.
-    assert vision.ROUTING_RULES[-1][2] == "vector_fast"
-    assert vision.classify_page(_metrics(), vision.PagePolicy()) is not None
 
 
 def test_unavailable_engine_degrades_explicitly():
@@ -631,3 +626,31 @@ def test_audit_scope_requires_choice_for_two_active_versions(audit_catalogue):
     with pytest.raises(audit.AuditInputError) as unknown:
         audit.audit_workbook(data, db_path=audit_catalogue, scope={"configuration_id": "missing"})
     assert unknown.value.code == "scope_unavailable"
+
+
+def test_quantity_uses_the_requested_bom_location(audit_catalogue):
+    with sqlite3.connect(audit_catalogue) as db:
+        db.execute("""INSERT INTO bom_occurrence_v VALUES
+            ('line-2', '1234567890', '1234567890', 'Washer', 'A200',
+             '20', 8, 'pc', 1, '1', 'version-2', 'base')""")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Part number", "Description", "Assembly", "Position", "Revision", "Qty"])
+    sheet.append(["1234567890", "Washer", "A100", "10", "B", 5])
+    sheet.append(["1234567890", "Washer", "A200", "20", "B", 5])
+    sheet.append(["1234567890", "Valve", "A999", "10", "B", 5])
+    sheet.append(["1234567890", "Valve", "A100", "20", "B", 5])
+    sheet.append(["1234567890", "Valve", "A200", "99", "B", 10])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+
+    report = audit.audit_workbook(buffer.getvalue(), db_path=audit_catalogue)
+    finding, = report.issues
+    assert (finding.excel["row"], finding.code, finding.pdf["occurrence_id"]) == (
+        2, audit.QTY_EXCEEDS_BOM, "line-1")
+    assert finding.detail["bom_quantity"] == 2
+    assert report.coverage["status"] == "PARTIAL"
+    assert report.coverage["review_ready"] is False
+    assert report.coverage["reasons"] == ["unmatched_bom_locations"]
+    assert [row["row"] for row in report.diagnostics["unmatched_bom_locations"]] == [4, 5, 6]

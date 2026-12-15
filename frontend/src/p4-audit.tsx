@@ -58,6 +58,7 @@ const coverageReasons: Record<string, string> = {
   uncached_formulas: "存在待计算的公式，请重新计算并保存 Excel",
   no_auditable_rows: "请提供包含有效料号的采购记录",
   historical_only_parts: "部分料号仅存在于历史版本，请核对当前生效目录",
+  unmatched_bom_locations: "部分装配或位号与当前 BOM 不对应，请核对采购记录",
 };
 
 function CoverageNotice({ coverage }: { coverage?: AuditReport["coverage"] }) {

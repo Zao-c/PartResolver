@@ -742,15 +742,7 @@ class EvidenceIndex:
         return [(-score, candidate) for score, candidate in best[:limit]]
 
     def pick_occurrence(self, part_key, assembly=None, position=None, version_id=None):
-        """The BOM row a citation should point at.
-
-        Preference order is explicit so two runs of the same workbook always
-        cite the same page: the preferred version, then exact assembly+position,
-        then assembly, and finally a row that is actually resolvable (page,
-        printed page and position present). A citation a reviewer cannot open
-        is worse than no citation, which is why completeness outranks page
-        order here.
-        """
+        """Select a citation within the supplied version, assembly and position."""
         pool = self.occurrences(part_key, version_id)
         if not pool:
             return None
@@ -762,14 +754,10 @@ class EvidenceIndex:
         assembly_key = normalize_part(assembly) if assembly else ""
         position_key = normalize_part(position) if position else ""
         if assembly_key:
-            same_assembly = [row for row in pool if normalize_part(row.get("assembly_number")) == assembly_key]
-            if same_assembly:
-                pool = same_assembly
+            pool = [row for row in pool if normalize_part(row.get("assembly_number")) == assembly_key]
         if position_key:
-            same_position = [row for row in pool if normalize_part(row.get("bom_pos")) == position_key]
-            if same_position:
-                pool = same_position
-        return sorted(pool, key=self._citation_order)[0]
+            pool = [row for row in pool if normalize_part(row.get("bom_pos")) == position_key]
+        return min(pool, key=self._citation_order) if pool else None
 
     @staticmethod
     def _citation_order(row):
@@ -950,6 +938,7 @@ class _Auditor:
             "oversized_field_rows": [],
             "version_count": len(index.versions),
             "historical_only_rows": [],
+            "unmatched_bom_locations": [],
         }
 
     # -- citation --------------------------------------------------------
@@ -1066,9 +1055,9 @@ class _Auditor:
         misleading evidence this rule must not emit, so it is refused and the
         caller falls back to an honest absent trace.
         """
+        assembly = row["values"].get("assembly") if self.policy["typo_requires_same_assembly"] else None
         occurrence = self.index.pick_occurrence(
-            candidate_part, row["values"].get("assembly"), row["values"].get("position"),
-            self.index.scope["document_version_id"])
+            candidate_part, assembly, row["values"].get("position"), self.index.scope["document_version_id"])
         if occurrence is None:
             return None, "candidate_has_no_bom_row"
         written_assembly = self.index.part_key(row["values"].get("assembly"))
@@ -1313,7 +1302,16 @@ class _Auditor:
         if issue is not None:
             found.append(issue)
         if identity is not None:
-            return found  # a part that is not in the library cannot be spec- or quantity-checked
+            return found
+        values = row["values"]
+        current_version = self.index.scope["document_version_id"]
+        if (self.index.occurrences(part_key, current_version)
+                and self.index.pick_occurrence(part_key, values.get("assembly"), values.get("position"),
+                                               current_version) is None):
+            self.diagnostics["unmatched_bom_locations"].append({
+                "sheet": row["sheet"], "row": row["row"],
+                "assembly": values.get("assembly"), "position": values.get("position"),
+            })
         for rule in (self._check_description, self._check_quantity):
             issue = rule(row, part_key)
             if issue is not None:
@@ -1460,6 +1458,8 @@ def audit_workbook(source, db_path=None, policy=None, index=None, *, scope=None)
         reasons.append("uncached_formulas")
     if auditor.diagnostics["historical_only_rows"]:
         reasons.append("historical_only_parts")
+    if auditor.diagnostics["unmatched_bom_locations"]:
+        reasons.append("unmatched_bom_locations")
     if rows_audited == 0:
         reasons.append("no_auditable_rows")
     status = "INVALID" if rows_audited == 0 else ("PARTIAL" if reasons else "COMPLETE")

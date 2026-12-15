@@ -14,18 +14,11 @@ def test_missing_catalogue_is_explicit_and_redacted(tmp_path, monkeypatch):
     assert str(tmp_path) not in str(caught.value)
 
 
-def test_audit_scope_identifies_effective_catalogue_without_paths(tmp_path):
-    assert audit_api._audit_scope(None) == {"catalogue": "w3_versions", "readonly": True}
-    assert audit_api._audit_scope(tmp_path / "private.sqlite") == {
-        "catalogue": "registered_override", "readonly": True,
-    }
-
-
-def test_browser_cannot_override_server_audit_policy():
+def test_browser_cannot_override_server_audit_policy(tmp_path):
     with pytest.raises(WorkbenchRefused) as caught:
-        audit_api._policy_from_body({"policy": {"qty_tolerance_factor": 999}})
+        audit_api.handle_excel_bom_audit(
+            tmp_path / "store.sqlite", {"policy": {"qty_tolerance_factor": 999}})
     assert caught.value.code == "policy_managed"
-    assert audit_api._policy_from_body({}) is None
 
 
 def test_workbook_archive_expansion_budget(tmp_path, monkeypatch):

@@ -38,12 +38,6 @@ jobs:
       - name: Run all public backend tests
         run: python -m pytest backend/tests -m "not authorized_data" -q
 
-      # Kept as an explicit subset so a regression in these three files is still
-      # reported under its original name.
-      - name: Run P3 ChatBI & GroundedRAG & P3.5 MuddleBench unit tests
-        run: |
-          python -m pytest backend/tests/test_routing_observability.py backend/tests/test_p3_chatbi_groundedrag.py backend/tests/test_p35_muddlebench_wrenai.py -q
-
       - name: Run P3 ChatBI 20-case safety & analytics evaluation
         run: python -X utf8 backend/evaluation/run_p3_chatbi_eval.py
 

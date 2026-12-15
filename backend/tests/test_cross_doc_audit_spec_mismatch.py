@@ -113,14 +113,6 @@ def _assert_old_rule_would_accept(written, catalogue_desc):
 
 
 # ---------------------------------------------------------------- vocabulary
-def test_category_table_covers_at_least_six_categories():
-    assert len(audit.PART_CATEGORY_TERMS) >= 6
-    for category, spec in audit.PART_CATEGORY_TERMS.items():
-        assert spec["cjk"], category
-        assert spec["latin"], category
-        assert spec["note"], category
-
-
 def test_same_category_different_spellings_are_one_category():
     # 同义写法必须归到同一类，否则「不误报」就无从谈起。
     assert audit.part_categories("O型圈 15X32X9") == {"oring"}

@@ -229,42 +229,20 @@ def test_authorized_vision_call_also_transports(monkeypatch):
 # ---------------------------------------------------------------------------
 # 3. The gate cannot be switched off by making it unreachable.
 # ---------------------------------------------------------------------------
-def test_vision_gate_fails_closed_when_the_runtime_is_missing(monkeypatch):
-    """A missing safety module must refuse, not allow.
-
-    This is the inversion that matters most: the old branch returned True when
-    `runtime.model_routing` could not be imported, so the one condition where
-    the gate was absent was also the one condition where everything passed.
-    """
+@pytest.mark.parametrize("error", [ImportError, RuntimeError])
+def test_vision_gate_fails_closed_when_runtime_import_fails(monkeypatch, error):
     import builtins
 
     real_import = builtins.__import__
 
     def deny_runtime(name, *args, **kwargs):
         if name == "runtime.model_routing" or name.startswith("runtime.model_routing"):
-            raise ImportError("runtime is not importable in this test")
+            raise error("runtime unavailable")
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", deny_runtime)
     assert vision_fallback.check_egress_allowed("vision", "approved") == (
         False, "runtime_unavailable")
-
-
-def test_vision_gate_fails_closed_on_any_import_time_error(monkeypatch):
-    """An error that is not ImportError is still not an approval."""
-    import builtins
-
-    real_import = builtins.__import__
-
-    def explode(name, *args, **kwargs):
-        if name == "runtime.model_routing" or name.startswith("runtime.model_routing"):
-            raise RuntimeError("import-time explosion")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", explode)
-    allowed, reason = vision_fallback.check_egress_allowed("vision", "approved")
-    assert allowed is False
-    assert reason == "runtime_unavailable"
 
 
 def test_missing_gate_blocks_the_engine_end_to_end(monkeypatch):
