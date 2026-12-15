@@ -184,15 +184,9 @@ def test_refusal_is_recorded_in_the_ledger(tmp_path, monkeypatch):
 # 2. The transport: a refusal is measured as zero calls and zero bytes.
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("channel_status",
-                         ["pending", "denied", "unknown", "restricted", "", "APPROVED"])
+                         [None, "pending", "denied", "unknown", "restricted", "", "APPROVED"])
 def test_refused_vision_call_sends_zero_bytes(monkeypatch, channel_status):
-    """The engine refuses before the image is encoded; the wire stays empty.
-
-    ``None`` is deliberately absent from this list: on a DIRECT engine call it
-    is the documented legacy marker (see test_engine_legacy_default_is_not_the_
-    production_default). The "unsaid means refused" case lives where it belongs,
-    at the gate and at analyze_page, both asserted below.
-    """
+    """A refusal leaves the transport untouched."""
     _online(monkeypatch)
     spy = _vision_spy(monkeypatch)
     attempt = vision_fallback.OpenRouterVLMEngine().analyze(
@@ -333,9 +327,15 @@ def test_same_named_pdf_cannot_inherit_model_permission(tmp_path, monkeypatch):
     }]}
     monkeypatch.setattr(sources.ActiveRegistry, "_override", registry)
 
-    result = vision_fallback.analyze_document(
-        unknown, [1], chain=[vision_fallback.OpenRouterVLMEngine()])[0]
-    assert result["outcome"] == "source_not_approved"
+    for status in (None, "authorized"):
+        result = vision_fallback.analyze_document(
+            unknown, [1], chain=[vision_fallback.OpenRouterVLMEngine()], source_status=status)[0]
+        assert result["outcome"] == "source_not_approved"
+        assert _sent_bytes(spy) == 0
+
+    restricted = vision_fallback.analyze_document(
+        approved, [1], chain=[vision_fallback.OpenRouterVLMEngine()], source_status="pending")[0]
+    assert restricted["outcome"] == "source_not_approved"
     assert _sent_bytes(spy) == 0
 
     result = vision_fallback.analyze_document(
@@ -346,7 +346,7 @@ def test_same_named_pdf_cannot_inherit_model_permission(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 5. Production paths are fail-closed even though the engine legacy path is not.
+# 5. Document, page and transport entry points share the authorization boundary.
 # ---------------------------------------------------------------------------
 class _Raster(object):
     """A page with no text layer and a full-page image: forces the fallback."""
@@ -427,8 +427,8 @@ def test_analyze_document_resolves_the_registry_instead_of_assuming_approval(tmp
     assert seen["source_status"] == "denied", "the registry value must be forwarded"
 
 
-def test_analyze_document_forwards_an_explicit_status_verbatim(tmp_path, monkeypatch):
-    """An explicit argument wins over the registry lookup."""
+def test_analyze_document_caller_cannot_upgrade_registry_status(tmp_path, monkeypatch):
+    """A caller may restrict the registry permission, not elevate it."""
     _online(monkeypatch)
     import fitz
 
@@ -449,7 +449,7 @@ def test_analyze_document_forwards_an_explicit_status_verbatim(tmp_path, monkeyp
                         lambda path, registry_path=None: "denied")
 
     vision_fallback.analyze_document(pdf, [1], chain=[], source_status="authorized")
-    assert seen["source_status"] == "authorized"
+    assert seen["source_status"] == "denied"
 
 
 def test_legacy_adapter_never_receives_an_unapproved_page(monkeypatch):
@@ -476,9 +476,11 @@ def test_legacy_adapter_never_receives_an_unapproved_page(monkeypatch):
     assert result["degraded"] is True
 
 
-def test_legacy_adapter_is_still_callable_when_approved(monkeypatch):
-    """The compatibility branch stays usable: refusal is about the status, not the signature."""
+@pytest.mark.parametrize("offline, expected, calls", [("0", "ok", 1), ("1", "offline_mode", 0)])
+def test_legacy_adapter_obeys_offline_gate(monkeypatch, offline, expected, calls):
+    """An approved legacy adapter is callable only with egress enabled."""
     _online(monkeypatch)
+    monkeypatch.setenv("PR_OFFLINE_ONLY", offline)
 
     class LegacyEngine(object):
         name = "legacy-adapter"
@@ -494,34 +496,55 @@ def test_legacy_adapter_is_still_callable_when_approved(monkeypatch):
 
     result = vision_fallback.analyze_page(_Raster(), 1, chain=[LegacyEngine()],
                                           source_status="authorized")
-    assert LegacyEngine.calls == 1
-    assert result["outcome"] == "ok"
+    assert LegacyEngine.calls == calls
+    assert result["outcome"] == expected
 
 
-def test_engine_legacy_default_is_not_the_production_default(monkeypatch):
-    """Pin the boundary: the engine's None-means-approved branch exists ONLY for
-    direct transport callers, and both production entry points override it.
+def test_direct_engine_defaults_to_refusal(monkeypatch):
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch)
+    result = vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None)
+    assert result.outcome == "source_not_approved"
+    assert _sent_bytes(spy) == 0
 
-    The two existing transport tests (test_approved_source_still_reaches_every_
-    transport and test_vision_array_content_degrades_instead_of_raising) drive
-    the engine directly and depend on this branch. That is why it is kept, and
-    why this test exists: so nobody later reads the engine default as the
-    production default and relaxes analyze_page/analyze_document back to it.
-    """
+
+def test_remote_adapter_receives_bytes_only_after_gate(monkeypatch):
     _online(monkeypatch)
 
-    # Production entry points do NOT inherit the engine's legacy behaviour.
-    import inspect
+    class Adapter:
+        name = "test-adapter"
+        kind = "vlm"
+        calls = 0
 
-    page_sig = inspect.signature(vision_fallback.analyze_page)
-    assert page_sig.parameters["source_status"].default == "pending"
-    doc_sig = inspect.signature(vision_fallback.analyze_document)
-    assert doc_sig.parameters["source_status"].default is None
-    # analyze_document resolves (rather than assumes) when no status is given.
-    assert vision_fallback.resolve_source_status_for_path(
-        "/nonexistent/unknown-document.pdf") == "unknown"
+        def unavailable_reason(self):
+            return None
 
-    # The engine's own default is the legacy marker, documented as such.
-    engine_sig = inspect.signature(vision_fallback.OpenRouterVLMEngine.analyze)
-    assert engine_sig.parameters["source_status"].default is None
-    assert "LEGACY" in (vision_fallback.OpenRouterVLMEngine.analyze.__doc__ or "")
+        def analyze(self, image_png, page_number, policy, **kwargs):
+            self.calls += 1
+            raise TypeError("engine implementation error")
+
+    adapter = Adapter()
+    result = vision_fallback.analyze_page(_Raster(), 1, chain=[adapter])
+    assert result["outcome"] == "source_not_approved"
+    assert adapter.calls == 0
+    with pytest.raises(TypeError, match="engine implementation error"):
+        vision_fallback.analyze_page(_Raster(), 1, chain=[adapter], source_status="authorized")
+    assert adapter.calls == 1
+
+
+def test_local_ocr_remains_available_offline(monkeypatch):
+    monkeypatch.setenv("PR_OFFLINE_ONLY", "1")
+
+    class LocalOcr:
+        name = "test-ocr"
+        kind = "ocr"
+
+        def unavailable_reason(self):
+            return None
+
+        def analyze(self, image_png, page_number, policy, **kwargs):
+            return vision_fallback.EngineResult(self.name, "ok", text="local extraction")
+
+    result = vision_fallback.analyze_page(_Raster(), 1, chain=[LocalOcr()])
+    assert result["outcome"] == "ok"
+    assert result["extracted_text"] == "local extraction"

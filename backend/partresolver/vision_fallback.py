@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -561,35 +562,10 @@ class OpenRouterVLMEngine(Engine):
                 % self.config.credentials_provider)
 
     def analyze(self, image_png, page_number, policy, table_mode=False,
-                crop_rect=None, source_status=None):
-        """Send one page image. ``source_status=None`` is LEGACY compatibility.
-
-        This engine is a transport adapter, not a policy layer. Production
-        paths must never rely on this None-means-approved branch:
-
-          * ``analyze_page`` (the page entry point) defaults to the strict
-            "pending", so a caller that states nothing is refused;
-          * ``analyze_document`` (the document entry point) resolves the real
-            ``permissions.model_processing`` value from the source registry and
-            passes it through; an unresolvable document becomes "unknown",
-            which the gate refuses;
-          * ``run_p2_vision_eval.py`` decides between "pending" and the
-            registry value from its ``--allow-remote-vision`` flag.
-
-        The None-means-approved branch exists only because two existing
-        transport tests drive this engine directly without a source status and
-        assert that a request really leaves:
-        ``test_model_routing_and_egress.py::test_approved_source_still_reaches_every_transport``
-        and ``::test_vision_array_content_degrades_instead_of_raising``.
-        Changing this default is a product decision about those tests, not a
-        hardening fix -- so it stays here, named, rather than being re-derived
-        by each future caller.
-        """
+                crop_rect=None, source_status="pending"):
+        """Send a page image only when its source permits model processing."""
         import httpx
 
-        if source_status is None:
-            # LEGACY ONLY. No production path reaches here with None.
-            source_status = "approved"
         allowed, reason = check_egress_allowed("vision", source_status)
         if not allowed:
             # Refused before the image is even encoded: zero bytes leave here.
@@ -733,7 +709,7 @@ class OcrEngine(Engine):
         return self.unavailable_reason() is None
 
     def analyze(self, image_png, page_number, policy, table_mode=False,
-                crop_rect=None):
+                crop_rect=None, source_status="pending"):
         reason = self.unavailable_reason()
         if reason:
             return EngineResult(self.name, "unavailable", fallback_reason=reason)
@@ -1314,6 +1290,27 @@ def vector_text_chars(page):
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
+def _analyze_engine(engine, image_png, page_number, policy, table_mode, crop_rect, source_status):
+    # Apply the shared egress decision before handing bytes to any remote adapter.
+    if engine.kind != "ocr":
+        allowed, reason = check_egress_allowed("vision", source_status)
+        if not allowed:
+            return EngineResult(engine.name, reason, fallback_reason="egress_refused: " + reason)
+
+    # Match legacy signatures before calling. An internal TypeError must never
+    # trigger another call to a potentially side-effecting remote engine.
+    args = (image_png, page_number, policy)
+    signature = inspect.signature(engine.analyze)
+    options = {"table_mode": table_mode, "crop_rect": crop_rect}
+    for kwargs in ({**options, "source_status": source_status}, options, {}):
+        try:
+            signature.bind(*args, **kwargs)
+        except TypeError:
+            continue
+        return engine.analyze(*args, **kwargs)
+    raise TypeError("unsupported vision engine signature: " + engine.name)
+
+
 def analyze_page(page, page_number, policy=None, chain=None, source_status="pending"):
     """Analyze ONE page: measure, route, then run the cheapest valid path.
 
@@ -1380,27 +1377,8 @@ def analyze_page(page, page_number, policy=None, chain=None, source_status="pend
             result["engine_attempts"].append(
                 {"engine": engine.name, "outcome": "unavailable", "reason": reason})
             continue
-        try:
-            attempt = engine.analyze(image_png, page_number, policy,
-                                     table_mode=table_mode, crop_rect=crop_rect,
-                                     source_status=source_status)
-        except TypeError:
-            # Third-party adapters written against the original signatures
-            # still get a call -- but the source status must not be dropped on
-            # the floor while doing it. A legacy adapter cannot consult the
-            # gate, so the gate is applied HERE, before the image reaches it:
-            # an unapproved status refuses with zero bytes sent, and an approved
-            # one may use the narrowest signature the adapter accepts.
-            if source_status not in ("approved", "authorized"):
-                attempt = EngineResult(
-                    engine.name, "source_not_approved",
-                    fallback_reason="egress_refused: source_not_approved")
-            else:
-                try:
-                    attempt = engine.analyze(image_png, page_number, policy,
-                                             table_mode=table_mode, crop_rect=crop_rect)
-                except TypeError:
-                    attempt = engine.analyze(image_png, page_number, policy)
+        attempt = _analyze_engine(engine, image_png, page_number, policy,
+                                  table_mode, crop_rect, source_status)
         _record_model_call(attempt.engine, attempt.outcome, attempt.tokens,
                            attempt.cost_usd)
         result["engine_attempts"].append(
@@ -1433,20 +1411,18 @@ def analyze_page(page, page_number, policy=None, chain=None, source_status="pend
 
 
 def analyze_document(pdf_path, pages, policy=None, chain=None, source_status=None):
-    """Analyze 1-based pages of one PDF, returning per-page records.
+    """Analyze PDF pages using the registered permission as the upper bound.
 
-    ``source_status`` is resolved, not assumed. An explicit argument wins; a
-    caller that passes nothing gets the registry's own model_processing value
-    for this document, and an unresolvable document gets "unknown", which the
-    egress gate refuses. The old default of "approved" made every document
-    read look authorised whether or not anyone had said so.
+    An explicit status may restrict the registered permission for this run.
+    Only the registry can authorize a document for remote processing.
     """
     import fitz
 
     policy = policy or policy_from_env()
     chain = chain if chain is not None else default_engine_chain(policy)
-    if source_status is None:
-        source_status = resolve_source_status_for_path(pdf_path)
+    registered = resolve_source_status_for_path(pdf_path)
+    if source_status is None or registered not in ("approved", "authorized"):
+        source_status = registered
     results = []
     document = fitz.open(str(pdf_path))
     try:
