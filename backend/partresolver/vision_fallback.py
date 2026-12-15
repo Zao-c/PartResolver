@@ -45,7 +45,7 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import config
+from . import config, sources
 
 # Markdown fence, spelled without a literal backtick so this source stays
 # copy-paste safe inside any quoting context.
@@ -1195,97 +1195,12 @@ def _pixmap_bytes(page, dpi, clip):
     return page.get_pixmap(dpi=dpi, clip=clip).tobytes("png")
 
 
-# The registry the whole authorisation model rests on. This module reads only
-# the one permission that governs model egress; nothing else here is quoted.
-SOURCE_REGISTRY_FILENAME = "source_registry.synthetic.json"
-# The status that means "nobody told me". The gate already refuses it, so a
-# lookup that cannot prove authorisation degrades into a refusal instead of
-# raising into a caller that would have swallowed the error.
-UNKNOWN_SOURCE_STATUS = "unknown"
-
-
-def _default_registry_path():
-    return config.FIXTURES / SOURCE_REGISTRY_FILENAME
-
-
-def _load_registry_entries(registry_path=None):
-    """Read the registry entries, or [] for every way that read can fail.
-
-    A missing file, unreadable bytes, broken JSON and a payload of the wrong
-    shape all mean the same thing to an outbound gate: nothing is proven. They
-    are folded here so no caller has to remember to catch four exceptions.
-    """
-    path = Path(registry_path) if registry_path else _default_registry_path()
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, TypeError):
-        return []
-    if not isinstance(payload, dict):
-        return []
-    entries = payload.get("entries")
-    return entries if isinstance(entries, list) else []
-
-
-def _model_processing_status(item):
-    """The model_processing permission of one registry entry, or "unknown"."""
-    if not isinstance(item, dict):
-        return UNKNOWN_SOURCE_STATUS
-    permissions = item.get("permissions")
-    if not isinstance(permissions, dict):
-        return UNKNOWN_SOURCE_STATUS
-    status = permissions.get("model_processing")
-    if isinstance(status, str) and status:
-        return status
-    return UNKNOWN_SOURCE_STATUS
-
-
 def resolve_source_status(source_id, registry_path=None):
-    """Resolve one source's model_processing permission from the registry.
-
-    Returns a status string, never raises: a missing registry file, corrupt
-    JSON, an absent entry and an absent permission field all answer "unknown",
-    which the egress gate refuses. Handing the gate an exception would push each
-    caller to wrap this in try/except, and that is how a fail-closed lookup
-    quietly becomes fail-open.
-    """
-    if not isinstance(source_id, str) or not source_id:
-        return UNKNOWN_SOURCE_STATUS
-    for item in _load_registry_entries(registry_path):
-        if isinstance(item, dict) and item.get("source_id") == source_id:
-            return _model_processing_status(item)
-    return UNKNOWN_SOURCE_STATUS
+    return sources.model_processing_status(source_id, registry_path)
 
 
 def resolve_source_status_for_path(pdf_path, registry_path=None):
-    """Resolve by file name, for callers that only hold a document path.
-
-    The registry stores repository-relative paths while an evaluation script
-    holds an absolute one, so the match is on the basename. Two distinct
-    documents sharing a file name would collide; the registry ships no such
-    pair, and a path-qualified match is impossible when only a basename of the
-    real location is available. An unmatched path answers "unknown".
-    """
-    if pdf_path is None:
-        return UNKNOWN_SOURCE_STATUS
-    try:
-        name = Path(str(pdf_path)).name
-    except (TypeError, ValueError):
-        return UNKNOWN_SOURCE_STATUS
-    if not name:
-        return UNKNOWN_SOURCE_STATUS
-    for item in _load_registry_entries(registry_path):
-        if not isinstance(item, dict):
-            continue
-        entry_path = item.get("path")
-        if not isinstance(entry_path, str) or not entry_path:
-            continue
-        try:
-            if Path(entry_path).name != name:
-                continue
-        except (TypeError, ValueError):
-            continue
-        return _model_processing_status(item)
-    return UNKNOWN_SOURCE_STATUS
+    return sources.model_processing_status(registry_path=registry_path, path=pdf_path)
 
 
 def check_egress_allowed(channel, source_status=None):
