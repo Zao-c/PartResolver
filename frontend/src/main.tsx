@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type CSSProperties, type FocusEvent, type ReactNode } from "react";
+import { lazy, Suspense, useState, type FocusEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider, Empty, Select } from "antd";
 import { XProvider } from "@ant-design/x";
@@ -6,6 +6,7 @@ import { ApartmentOutlined, AppstoreOutlined, AuditOutlined, BarChartOutlined, C
 import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router-dom";
 import { useResource, type Identity, type Overview } from "./api";
 import { LoadState, Principal, Title, usePrincipal } from "./shared";
+import { RequestStatusTag } from "./business-status";
 import "./style.css";
 
 const Assistant = lazy(() => import("./assistant").then(module => ({ default: module.Assistant })));
@@ -28,56 +29,21 @@ const roles = [
   { value: "tech:demo", label: "维修技师" },
   { value: "auditor:demo", label: "审计员" },
 ];
-// UX-04: below 681px style.css turns .sidebar into a horizontally scrolling row
-// of 44px entries and clips .nav-label to a 1px box, so the icons lost their
-// names and a focused entry could stay half outside the scrollport. style.css
-// belongs to TASK-10, so the fix is inline here: a short caption that ONLY the
-// narrow breakpoint shows (the existing .nav-label keeps the accessible name and
-// the desktop hover tooltip untouched), plus a focus handler that brings the
-// whole entry into view.
-const NARROW_NAV = "(max-width: 680px)";
-function useNarrowNavigation() {
-  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_NAV).matches);
-  useEffect(() => {
-    const query = window.matchMedia(NARROW_NAV);
-    const sync = () => setNarrow(query.matches);
-    sync();
-    // The listener lets a resize or rotation update the captions without a
-    // reload; "change" is the standard event and addListener its legacy form.
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
-  }, []);
-  return narrow;
-}
-const CAPTION: CSSProperties = {
-  display: "none", fontSize: 10, lineHeight: 1.15, textAlign: "center",
-  whiteSpace: "nowrap", maxWidth: 72,
-};
-const CAPTION_NARROW: CSSProperties = { ...CAPTION, display: "block" };
-// On a narrow screen an entry must be wider than the 44px icon box to hold its
-// caption; these inline values override style.css for that breakpoint only.
-const ENTRY: CSSProperties = { position: "relative" };
-const ENTRY_NARROW: CSSProperties = {
-  ...ENTRY, display: "grid", justifyItems: "center", alignContent: "center",
-  gap: 1, width: "auto", minWidth: 44, height: "auto", minHeight: 44,
-  paddingInline: 6, paddingBlock: 4, lineHeight: 1,
-};
 function revealOnFocus(event: FocusEvent<HTMLElement>) {
   // "nearest" on both axes keeps a wide screen from jumping while still fully
   // revealing the entry inside the narrow horizontal scroller. Tab forward and
   // Shift+Tab backward both land here, so traversal stays inside the viewport.
   event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
-function NavItem({ to, end, title, icon, label, narrow }: {
-  to: string; end?: boolean; title: string; icon: ReactNode; label: string; narrow: boolean;
+function NavItem({ to, end, title, icon, label }: {
+  to: string; end?: boolean; title: string; icon: ReactNode; label: string;
 }) {
-  return <NavLink end={end} to={to} title={title} onFocus={revealOnFocus}
-    style={narrow ? ENTRY_NARROW : ENTRY}>
+  return <NavLink end={end} to={to} title={title} onFocus={revealOnFocus}>
     {icon}
     {/* Keeps the accessible name and the desktop hover tooltip. */}
     <span className="nav-label">{title}</span>
     {/* Visual caption: hidden from assistive tech so the name is not read twice. */}
-    <span aria-hidden="true" className="nav-caption" style={narrow ? CAPTION_NARROW : CAPTION}>{label}</span>
+    <span aria-hidden="true" className="nav-caption">{label}</span>
   </NavLink>;
 }
 function Workspace() {
@@ -96,7 +62,7 @@ function Workspace() {
     {result.data && <div className="home-grid">
       <section className="surface"><div className="panel-head"><h2>我的待处理申请</h2><span className="count">{result.data.pending_count}</span></div>
         {result.data.tasks.length ? result.data.tasks.map(task => <Link className="list-row" key={task.request_id}
-          to={"/requests/" + encodeURIComponent(task.request_id)}><span>{task.request_id}</span><span>{task.status === "DRAFT" ? "待审批" : "待提报"}</span></Link>)
+          to={"/requests/" + encodeURIComponent(task.request_id)}><span>{task.request_id}</span><RequestStatusTag value={task.status} /></Link>)
           : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待处理申请" />}
       </section>
       <section className="surface"><div className="panel-head"><h2>已登记文档</h2><FileSearchOutlined /></div>
@@ -113,8 +79,10 @@ function App() {
     ? sessionStorage.getItem("pr-role")! : "eng:demo");
   const profile = useResource<{ current: Identity }>("identity", { principal });
   const permissions = profile.data?.current.permissions || [];
-  const narrow = useNarrowNavigation();
   return <Principal.Provider value={principal}><div className="product">
+    <a className="skip-link" href="#main-content" onClick={event => {
+      event.preventDefault(); document.getElementById("main-content")?.focus();
+    }}>跳至主要内容</a>
     <header className="topbar">
       <div><Link className="brand" to="/"><span className="brand-icon"><ApartmentOutlined /></span>PartResolver</Link>
         <span className="product-area">备件工程</span></div>
@@ -131,26 +99,24 @@ function App() {
     </header>
     <aside className="sidebar">
       <nav aria-label="产品导航">
-        <NavItem end to="/" title="工程工作台" icon={<AppstoreOutlined aria-hidden="true" />} label="工作台" narrow={narrow} />
-        <NavItem to="/assistant" title="AI 助手" icon={<MessageOutlined aria-hidden="true" />} label="助手" narrow={narrow} />
-        <NavItem to="/drawings" title="智能审图" icon={<FileSearchOutlined aria-hidden="true" />} label="审图" narrow={narrow} />
-        <NavItem to="/documents" title="文档中心" icon={<FolderOpenOutlined aria-hidden="true" />} label="文档" narrow={narrow} />
-        <NavItem to="/bom" title="BOM 管理" icon={<TableOutlined aria-hidden="true" />} label="BOM" narrow={narrow} />
-        <NavItem to="/assets" title="设备与备件" icon={<ToolOutlined aria-hidden="true" />} label="设备" narrow={narrow} />
-        <NavItem to="/work-orders" title="业务工单" icon={<UnorderedListOutlined aria-hidden="true" />} label="工单" narrow={narrow} />
-        <NavItem to="/analytics" title="企业问数" icon={<BarChartOutlined aria-hidden="true" />} label="问数" narrow={narrow} />
-        <NavItem to="/controlled-questions" title="受控问数与选型" icon={<CodeOutlined aria-hidden="true" />} label="受控" narrow={narrow} />
-        <NavItem to="/cross-document-audit" title="跨文档审表" icon={<FileExcelOutlined aria-hidden="true" />} label="审表" narrow={narrow} />
-        <NavItem to="/audit" title="审计中心" icon={<AuditOutlined aria-hidden="true" />} label="审计" narrow={narrow} />
+        <NavItem end to="/" title="工程工作台" icon={<AppstoreOutlined aria-hidden="true" />} label="工作台" />
+        <NavItem to="/assistant" title="AI 助手" icon={<MessageOutlined aria-hidden="true" />} label="助手" />
+        <NavItem to="/drawings" title="智能审图" icon={<FileSearchOutlined aria-hidden="true" />} label="审图" />
+        <NavItem to="/documents" title="文档中心" icon={<FolderOpenOutlined aria-hidden="true" />} label="文档" />
+        <NavItem to="/bom" title="BOM 管理" icon={<TableOutlined aria-hidden="true" />} label="BOM" />
+        <NavItem to="/assets" title="设备与备件" icon={<ToolOutlined aria-hidden="true" />} label="设备" />
+        <NavItem to="/work-orders" title="业务工单" icon={<UnorderedListOutlined aria-hidden="true" />} label="工单" />
+        <NavItem to="/analytics" title="企业问数" icon={<BarChartOutlined aria-hidden="true" />} label="问数" />
+        <NavItem to="/controlled-questions" title="受控问数与选型" icon={<CodeOutlined aria-hidden="true" />} label="受控" />
+        <NavItem to="/cross-document-audit" title="跨文档审表" icon={<FileExcelOutlined aria-hidden="true" />} label="审表" />
+        <NavItem to="/audit" title="审计中心" icon={<AuditOutlined aria-hidden="true" />} label="审计" />
       </nav>
-      <a className="legacy" href="/legacy/" target="_blank" rel="noreferrer" title="旧调试工作台" onFocus={revealOnFocus}
-        style={narrow ? { ...ENTRY_NARROW, minWidth: 56 } : ENTRY}>
-        <ExportOutlined aria-hidden="true" /><span aria-hidden="true" className="nav-caption"
-          style={narrow ? CAPTION_NARROW : CAPTION}>旧版</span></a>
+      <a className="legacy" href="/legacy/" target="_blank" rel="noreferrer" title="旧调试工作台" onFocus={revealOnFocus}>
+        <ExportOutlined aria-hidden="true" /><span className="nav-label">旧版调试工作台</span><span aria-hidden="true" className="nav-caption">旧版</span></a>
     </aside>
     <div className="main-frame">
       {profile.error && <LoadState {...profile} />}
-      <main key={principal}><Suspense fallback={<LoadState loading />}><Routes>
+      <main key={principal} id="main-content" tabIndex={-1}><Suspense fallback={<LoadState loading />}><Routes>
         <Route path="/" element={<Workspace />} />
         <Route path="/assistant/:sessionId?" element={<Assistant />} />
         <Route path="/drawings/:assembly?" element={<DrawingWorkspace canApprove={Boolean(profile.data?.current.permissions.includes("check:approve"))} />} />

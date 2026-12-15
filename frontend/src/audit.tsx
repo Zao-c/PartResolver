@@ -3,6 +3,7 @@ import { Alert, Button, Empty, Input, Table, Tag, Timeline } from "antd";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useResource } from "./api";
 import { LoadState, Title, usePrincipal } from "./shared";
+import { RequestStatusTag } from "./business-status";
 
 type CaseRow = { case_id: string; status: string; case_revision: number; updated_at: string };
 type AuditEvent = { event_id: string; request_id?: string; revision?: number; actor_principal: string; event_kind: string; created_at: string };
@@ -15,7 +16,7 @@ type AuditRequest = { request_id: string; status: string; lines: Line[];
 type Detail = { found: boolean; case: CaseRow; events: AuditEvent[]; observations: Observation[]; requests: AuditRequest[] };
 const conditions: Record<string, string> = {
   NEW: "新建", REQUEST_DRAFTED: "已出单", HUMAN_REVIEW: "待人工复核", NEEDS_EVIDENCE: "待补证据",
-  DRAFT: "待审批", APPROVED: "已审批", DELIVERED: "已送达", BLOCKED: "已阻断", passed: "检查通过",
+  BLOCKED: "已阻断", passed: "检查通过",
   REQUEST_READY: "可出单", READY: "证据已确认", failed: "检查未通过",
 };
 const eventNames: Record<string, string> = {
@@ -113,7 +114,7 @@ export function AuditCase() {
       <section className="surface business-panel">
         <div className="panel-head"><h2>需求、BOM 证据与工单</h2></div>
         {data.requests.length ? data.requests.map(request => <div className="audit-request" key={request.request_id}>
-          <Link to={"/requests/" + encodeURIComponent(request.request_id)}>{request.request_id}</Link> <Tag>{conditions[request.status] || request.status}</Tag>
+          <Link to={"/requests/" + encodeURIComponent(request.request_id)}>{request.request_id}</Link> <RequestStatusTag value={request.status} />
           {request.lines.map(line => <div className="request-line" key={line.line_id}>
             <strong className="mono">{line.part_number}</strong><span>{line.request_quantity} {line.unit}</span>
             {line.pdf_page && <span className="mono">BOM 第 {line.pdf_page} 页 · 位号 {line.bom_position}</span>}

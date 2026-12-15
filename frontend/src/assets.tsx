@@ -1,3 +1,4 @@
+import { StockStatusTag } from "./business-status";
 import { useState, type FormEvent } from "react";
 import { Alert, Button, Descriptions, Input, InputNumber, Table, Tag } from "antd";
 import { Link, useParams } from "react-router-dom";
@@ -12,7 +13,7 @@ type Match = { status: string; message?: string; configuration_id: string; effec
 type StockRow = { part_number: string; warehouse: string; unit: string; on_hand: number | null;
   shortage: number | null; status: "available" | "insufficient" | "unknown_stock" };
 type Stock = { status: string; snapshot?: { as_of?: string }; rows?: StockRow[] };
-const stockLabels = { available: "库存够用", insufficient: "库存不足", unknown_stock: "库存待确认" };
+
 
 function Inventory({ part = "" }: { part?: string }) {
   const principal = usePrincipal();
@@ -49,7 +50,7 @@ function Inventory({ part = "" }: { part?: string }) {
           { title: "现有量", render: (_, row) => row.status === "unknown_stock" ? "—" : [row.on_hand, row.unit].filter(value => value != null).join(" ") },
           { title: "缺口", dataIndex: "shortage", render: value => value ?? "—" },
           { title: "判断", dataIndex: "status", render: (value: StockRow["status"]) =>
-            <Tag color={value === "available" ? "green" : "orange"}>{stockLabels[value]}</Tag> },
+            <StockStatusTag value={value} /> },
         ]} />
     </> : null}
   </section>;

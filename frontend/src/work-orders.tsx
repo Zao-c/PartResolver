@@ -3,14 +3,8 @@ import { Alert, Button, Descriptions, Input, Modal, Select, Table, Tag } from "a
 import { Link, useParams } from "react-router-dom";
 import { api, useResource, type Identity, type RequestDetail, type RequestRecord } from "./api";
 import { LoadState, Title, usePrincipal } from "./shared";
+import { requestStatuses, requestStatusLabel, RequestStatusTag } from "./business-status";
 
-const statuses: Record<string, [string, string]> = {
-  DRAFT: ["待审批", "gold"], APPROVED: ["已审批", "blue"],
-  DELIVERED: ["已送达", "green"], BLOCKED: ["已阻断", "red"],
-  // Terminal states. They are listed here so a closed request renders as a
-  // readable label instead of its raw enum value in the queue and the detail.
-  WITHDRAWN: ["已撤回", "default"], REJECTED: ["已驳回", "volcano"],
-};
 // Only these two may still be decided: delivered/terminal rows are history.
 const CLOSABLE = ["DRAFT", "APPROVED"];
 const people: Record<string, string> = { "eng:demo": "工程师", "tech:demo": "维修技师", "auditor:demo": "审计员" };
@@ -25,10 +19,6 @@ const MODAL_COPY: Record<RequestAction, { title: string; ok: string; hint: strin
 };
 const requestUrl = (id: string) => "/requests/" + encodeURIComponent(id);
 const orderUrl = (id: string) => "/work-orders/" + encodeURIComponent(id);
-function Status({ value }: { value: string }) {
-  const [label, color] = statuses[value] || [value, "default"];
-  return <Tag color={color}>{label}</Tag>;
-}
 type QueueItem = RequestRecord & { part_number?: string; asset_id?: string; request_quantity?: number; unit?: string; updated_at: string };
 type Queue = { items: QueueItem[]; total: number; page: number; page_size: number };
 
@@ -41,7 +31,7 @@ export function WorkOrders() {
     <section className="surface business-panel">
       <div className="panel-head"><h2>备件申请队列</h2>
         <Select aria-label="申请状态" style={{ minWidth: 128 }} value={selection.status}
-          options={[{ value: "", label: "全部状态" }, ...Object.entries(statuses).map(([value, [label]]) => ({ value, label }))]}
+          options={[{ value: "", label: "全部状态" }, ...Object.entries(requestStatuses).map(([value, [label]]) => ({ value, label }))]}
           onChange={status => setSelection({ status, page: 1 })} />
       </div>
       <LoadState {...queue} />
@@ -51,7 +41,7 @@ export function WorkOrders() {
           showSizeChanger: false, onChange: page => setSelection(old => ({ ...old, page })) }}
         columns={[
           { title: "需求编号", render: (_, item) => <Link to={requestUrl(item.request_id)}>{item.request_id}</Link> },
-          { title: "申请状态", dataIndex: "status", render: value => <Status value={value} /> },
+          { title: "申请状态", dataIndex: "status", render: value => <RequestStatusTag value={value} /> },
           { title: "料号", dataIndex: "part_number", className: "mono" },
           { title: "设备资产", dataIndex: "asset_id", render: value => value || "—" },
           { title: "本次申请", render: (_, item) => item.request_quantity == null ? "—" : [item.request_quantity, item.unit].filter(Boolean).join(" ") },
@@ -63,7 +53,7 @@ export function WorkOrders() {
 
 function RequestLines({ detail, canObserve }: { detail: RequestDetail; canObserve: boolean }) {
   return <section className="surface business-panel request-detail">
-    <div className="panel-head"><h2>{detail.request.request_id}</h2><Status value={detail.request.status} /></div>
+    <div className="panel-head"><h2>{detail.request.request_id}</h2><RequestStatusTag value={detail.request.status} /></div>
     {detail.lines.map(line => <div className="request-line" key={line.line_id}>
       <strong className="mono">{line.part_number}</strong><span className="mono">位号 {line.bom_position}</span>
       <span>BOM 用量 {line.bom_quantity ?? "—"}</span><span>本次申请 {line.request_quantity} {line.unit}</span>
@@ -133,7 +123,7 @@ function RequestById({ requestId, principal, identity }: { requestId: string; pr
     <Title name="需求申请" description="核对原页证据、申请数量和处理进度。"><Link to="/work-orders">返回申请队列</Link></Title>
     <LoadState {...result} />
     {reviewedAction && <Alert type="info" showIcon
-      title={detail ? "已核对最新申请状态：" + (statuses[status]?.[0] || status) : "正在核对本次操作的最新状态"}
+      title={detail ? "已核对最新申请状态：" + requestStatusLabel(status) : "正在核对本次操作的最新状态"}
       description={detail ? "请根据当前状态及工单回执判断操作结果，再选择后续操作。" : "请等待业务数据读取完成；读取失败时使用重试入口。"} />}
     {detail && <>
       <RequestLines detail={detail} canObserve={Boolean(identity?.permissions.includes("case:observe"))} />

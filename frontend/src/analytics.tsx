@@ -1,3 +1,4 @@
+import { StockStatusTag } from "./business-status";
 import { useState, type FormEvent } from "react";
 import { Alert, Button, Input, Select, Table, Tabs, Tag } from "antd";
 import { Link } from "react-router-dom";
@@ -44,8 +45,7 @@ function StockQuery() {
           { title: "料号", dataIndex: "part_number", className: "mono" }, { title: "仓库", dataIndex: "warehouse" },
           { title: "现有量", render: (_, row) => row.status === "unknown_stock" ? "—" : [row.on_hand, row.unit].filter(value => value != null).join(" ") },
           { title: "缺口", dataIndex: "shortage", render: value => value ?? "—" },
-          { title: "判定", dataIndex: "status", render: value => <Tag color={value === "available" ? "green" : "orange"}>
-            {{ available: "库存够用", insufficient: "库存不足", unknown_stock: "库存待确认" }[value as string] || value}</Tag> },
+          { title: "判定", dataIndex: "status", render: value => <StockStatusTag value={value} /> },
         ]} />
     </>}
   </>;
