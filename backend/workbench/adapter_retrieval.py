@@ -110,23 +110,6 @@ def _search_deterministic(text, configuration=None, version=None, asset_id=None,
     return result
 
 
-def _with_version(candidates, resolved_version):
-    """Attach each candidate's own document_version_id.
-
-    The row identity the browser submits must be the row's edition. The graph's
-    projection keeps only a fixed key set, so the version per candidate is
-    re-attached here from the resolved answer. This is a transport fix, not a
-    business rule: the value comes from retrieval, not from the client.
-    """
-    out = []
-    for candidate in candidates:
-        item = dict(candidate)
-        if not item.get("document_version_id"):
-            item["document_version_id"] = item.get("version") or resolved_version
-        out.append(item)
-    return out
-
-
 @timed("retrieval_ms")
 def _search_candidates(text, configuration, version, asset_id, store_path,
                        structured=None):
@@ -183,14 +166,16 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
         version = version or asset_ctx.get("document_version_id")
         configuration = configuration or asset_ctx.get("configuration_id")
 
-    result = rgraph.call_tool("search_candidates", {"budget_left": 4},
-                              text=query_text.strip(), version=version,
-                              configuration=configuration)
+    payload, calls, ok = rgraph.call_tool(
+        "search_candidates", {"budget_left": 4}, text=query_text.strip(),
+        version=version, configuration=configuration)
+    if not ok:
+        raise WorkbenchRefused("tool_error", "检索工具失败", tool="search_candidates")
     if asset_ctx and asset_ctx.get("status") == "ok":
         eff_assy = str(asset_ctx.get("effective_assembly_number") or "")
         eff_pos = str(asset_ctx.get("effective_bom_position") or "")
         eff_pn = str(asset_ctx.get("effective_part_number") or "")
-        raw_cands = (result[0] or {}).get("candidates") or []
+        raw_cands = payload["candidates"]
         mismatch = [
             c for c in raw_cands
             if str(c.get("assembly_number") or "") == eff_assy
@@ -202,9 +187,9 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
                 "status": "clarify",
                 "decision": "clarify",
                 "verdict_reason": "asset_option_mismatch",
-                "document_version_id": (result[0] or {}).get("document_version_id"),
+                "document_version_id": payload["document_version_id"],
                 "candidates": [],
-                "constraints": (result[0] or {}).get("constraints") or {},
+                "constraints": payload["constraints"],
                 "clarification": {
                     "ask": "所查料号 %s 与资产 %s 当前有效装机选件 %s（%s）不一致"
                     % (mismatch[0].get("part_number"), asset_ctx.get("asset_id"),
@@ -214,12 +199,9 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
                 "part_numbers": [],
                 "position_options": [],
                 "asset_context": asset_ctx,
-                "tool_calls": [{"tool": c["tool"], "ok": c["ok"]} for c in result[1]],
+                "tool_calls": [{"tool": c["tool"], "ok": c["ok"]} for c in calls],
             }
-    payload, calls, ok = result
-    if not ok:
-        raise WorkbenchRefused("tool_error", "检索工具失败", tool="search_candidates")
-    if explicit_slot and len(payload.get("candidates") or []) > 1:
+    if explicit_slot and len(payload["candidates"]) > 1:
         payload.update(status="clarify", decision="clarify", candidates=[],
                        verdict_reason="slot_not_unique",
                        clarification={"ask": "该装配位号对应多条 BOM 行，请核对版次与证据。",
@@ -229,11 +211,7 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
         "decision": payload.get("decision"),
         "verdict_reason": payload.get("verdict_reason"),
         "document_version_id": payload.get("document_version_id"),
-        # The graph's tool projection drops each candidate's own
-        # document_version_id, but the browser must submit the EDITION THE ROW
-        # CAME FROM. Enrich from the raw retrieval result, matched by occurrence.
-        "candidates": _with_version(payload.get("candidates") or [],
-                                    payload.get("document_version_id")),
+        "candidates": payload["candidates"],
         "constraints": payload.get("constraints") or {},
         "clarification": payload.get("clarification"),
         # A clarify response carries NO candidates on purpose -- a listing is
@@ -244,8 +222,8 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
         # Part numbers the clarification is about (the retrieve layer keeps them
         # out of "candidates" so nothing looks draftable; it reports them in the
         # clarify payload instead).
-        "part_numbers": sorted({c.get("part_number") for c in payload.get("candidates") or []
-                                if c.get("part_number")}),
+        "part_numbers": sorted({c.get("part_number") for c in payload["candidates"]
+                                if c["part_number"]}),
         "position_options": _position_options(payload),
         "asset_context": asset_ctx,
         "tool_calls": [{"tool": c["tool"], "ok": c["ok"]} for c in calls],

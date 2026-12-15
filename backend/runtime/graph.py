@@ -95,16 +95,12 @@ def _tool_search(text, version, configuration, inherited=False):
         "verdict_reason": result.get("verdict_reason"),
         "document_version_id": result.get("document_version_id"),
         "candidates": [
-            {"part_number": c.get("part_number"),
-             "assembly_number": c.get("assembly_number"),
-             "bom_position": c.get("bom_position"),
-             "quantity": c.get("quantity"),
-             "occurrence_id": c.get("occurrence_id"),
-             "evidence_id": c.get("evidence_id"),
-             "pdf_page": c.get("pdf_page"),
-             "document_id": c.get("document_id"),
-             "pdf_sha256": c.get("pdf_sha256")}
-            for c in result.get("candidates") or []
+            {key: c[key] for key in (
+                "part_number", "assembly_number", "bom_position", "quantity",
+                "occurrence_id", "evidence_id", "pdf_page", "document_id",
+                "document_version_id", "pdf_sha256",
+            )}
+            for c in result["candidates"]
         ],
         "constraints": result.get("constraints") or {},
         "clarification": result.get("clarification"),
@@ -631,19 +627,11 @@ def _check(state, store):
                 "pdf_sha256": payload.get("pdf_sha256"),
                 "quantity": payload.get("quantity"),
             }
-            mismatched = []
-            if bound["occurrence_id"] != ref.get("occurrence_id"):
-                mismatched.append("occurrence_id")
-            if bound["evidence_id"] != ref.get("evidence_id"):
-                mismatched.append("evidence_id")
+            mismatched = [key for key in
+                          ("occurrence_id", "evidence_id", "pdf_page", "document_id", "pdf_sha256")
+                          if bound[key] != ref.get(key)]
             if bound["document_version_id"] != version:
                 mismatched.append("document_version_id")
-            if bound["pdf_page"] != ref.get("pdf_page"):
-                mismatched.append("pdf_page")
-            if bound["document_id"] != ref.get("document_id"):
-                mismatched.append("document_id")
-            if bound["pdf_sha256"] != ref.get("pdf_sha256"):
-                mismatched.append("pdf_sha256")
             if records and payload.get("version_sha") != version_sha:
                 mismatched.append("version_sha")
             if mismatched:

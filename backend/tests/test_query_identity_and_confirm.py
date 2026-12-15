@@ -668,3 +668,24 @@ def test_workflow_tool_distinguishes_data_unavailability_from_programming_error(
     monkeypatch.setitem(graph.TOOLS, "search_candidates", broken)
     with pytest.raises(TypeError, match="retrieval implementation defect"):
         graph.call_tool("search_candidates", state)
+
+
+@pytest.mark.parametrize("issue", ["2003", "issue-B"])
+@pytest.mark.parametrize("query", ["part", "assembly"])
+def test_candidate_version_survives_tool_and_workbench_projection(tmp_path, issue, query):
+    from runtime import graph
+
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        text = ("料号 %s 位号 100" % WASHER if query == "part"
+                else "装配 %s BOM" % SLOT_ASSEMBLY)
+        raw = retrieve.search(text, issue, CONFIGURATION)
+        tool, _, ok = graph.call_tool("search_candidates", {"budget_left": 5},
+                                      text=text, version=issue, configuration=CONFIGURATION)
+        web = adapters._search_deterministic(text, CONFIGURATION, issue)
+        assert ok and raw["candidates"]
+        assert raw["document_version_id"] == tool["document_version_id"] == web["document_version_id"]
+        fields = ("document_version_id", "document_id", "occurrence_id", "evidence_id", "pdf_page", "pdf_sha256")
+        expected = [tuple(row[key] for key in fields) for row in raw["candidates"]]
+        assert [tuple(row[key] for key in fields) for row in tool["candidates"]] == expected
+        assert [tuple(row[key] for key in fields) for row in web["candidates"]] == expected
+        assert all(row["document_version_id"] == evidence.resolve_version(issue) for row in web["candidates"])
