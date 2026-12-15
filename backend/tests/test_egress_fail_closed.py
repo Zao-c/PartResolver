@@ -452,51 +452,28 @@ def test_analyze_document_caller_cannot_upgrade_registry_status(tmp_path, monkey
     assert seen["source_status"] == "denied"
 
 
-def test_legacy_adapter_never_receives_an_unapproved_page(monkeypatch):
-    """A third-party adapter without source_status is not a way around the gate."""
-    _online(monkeypatch)
-
-    class LegacyEngine(object):
-        """Written against the original three-argument signature."""
-
-        name = "legacy-adapter"
-        kind = "vlm"
-        calls = 0
-
-        def unavailable_reason(self):
-            return None
-
-        def analyze(self, image_png, page_number, policy):
-            LegacyEngine.calls += 1
-            return vision_fallback.EngineResult(self.name, "ok")
-
-    result = vision_fallback.analyze_page(_Raster(), 1, chain=[LegacyEngine()])
-    assert LegacyEngine.calls == 0, "an unapproved page must not reach a legacy adapter"
-    assert result["outcome"] == "source_not_approved"
-    assert result["degraded"] is True
-
-
-@pytest.mark.parametrize("offline, expected, calls", [("0", "ok", 1), ("1", "offline_mode", 0)])
-def test_legacy_adapter_obeys_offline_gate(monkeypatch, offline, expected, calls):
-    """An approved legacy adapter is callable only with egress enabled."""
+@pytest.mark.parametrize("source_status, offline, expected, calls", [
+    ("pending", "0", "source_not_approved", 0),
+    ("authorized", "1", "offline_mode", 0),
+    ("authorized", "0", "ok", 1),
+])
+def test_adapter_obeys_source_and_offline_gate(monkeypatch, source_status, offline, expected, calls):
     _online(monkeypatch)
     monkeypatch.setenv("PR_OFFLINE_ONLY", offline)
 
-    class LegacyEngine(object):
-        name = "legacy-adapter"
+    class Adapter:
+        name = "test-adapter"
         kind = "vlm"
         calls = 0
 
-        def unavailable_reason(self):
-            return None
-
-        def analyze(self, image_png, page_number, policy):
-            LegacyEngine.calls += 1
+        def analyze(self, image_png, page_number, policy, *, table_mode, crop_rect, source_status):
+            self.calls += 1
+            assert source_status == "authorized"
             return vision_fallback.EngineResult(self.name, "ok")
 
-    result = vision_fallback.analyze_page(_Raster(), 1, chain=[LegacyEngine()],
-                                          source_status="authorized")
-    assert LegacyEngine.calls == calls
+    adapter = Adapter()
+    result = vision_fallback.analyze_page(_Raster(), 1, chain=[adapter], source_status=source_status)
+    assert adapter.calls == calls
     assert result["outcome"] == expected
 
 
@@ -515,9 +492,6 @@ def test_remote_adapter_receives_bytes_only_after_gate(monkeypatch):
         name = "test-adapter"
         kind = "vlm"
         calls = 0
-
-        def unavailable_reason(self):
-            return None
 
         def analyze(self, image_png, page_number, policy, **kwargs):
             self.calls += 1
@@ -538,9 +512,6 @@ def test_local_ocr_remains_available_offline(monkeypatch):
     class LocalOcr:
         name = "test-ocr"
         kind = "ocr"
-
-        def unavailable_reason(self):
-            return None
 
         def analyze(self, image_png, page_number, policy, **kwargs):
             return vision_fallback.EngineResult(self.name, "ok", text="local extraction")
@@ -578,3 +549,24 @@ def test_malformed_model_rows_are_explicit_failures(monkeypatch, rows):
     assert result.rows == []
     assert result.tokens["total"] == 6
     assert len(spy) == 1
+
+
+@pytest.mark.parametrize("credential, expected, calls", [
+    ("unit-test-only", "ok", 1),
+    (None, "unavailable", 0),
+])
+def test_page_reads_model_credentials_once(monkeypatch, credential, expected, calls):
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch)
+    engine = vision_fallback.OpenRouterVLMEngine()
+    reads = []
+
+    def read_key():
+        reads.append(True)
+        return credential
+
+    monkeypatch.setattr(engine, "_api_key", read_key)
+    result = vision_fallback.analyze_page(_Raster(), 1, chain=[engine], source_status="authorized")
+    assert result["outcome"] == expected
+    assert len(reads) == 1
+    assert len(spy) == calls

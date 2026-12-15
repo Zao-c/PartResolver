@@ -128,25 +128,19 @@ def test_numbered_callouts_support_borderline_geometry_but_raster_takes_priority
 
 
 
-def test_unavailable_engine_degrades_explicitly():
-    """No engine means "I could not read it", never a fabricated table."""
-    class Dead(object):
-        name = "dead-engine"
-        kind = "vlm"
-
-        def unavailable_reason(self):
-            return "not configured on this host"
-
-        def analyze(self, image_png, page_number, policy):
-            raise AssertionError("an unavailable engine must not be called")
-
-    result = vision.analyze_page(_FakeRasterPage(), 68, chain=[Dead()])
+def test_unavailable_engine_degrades_explicitly(tmp_path, monkeypatch):
+    monkeypatch.delenv("PR_VISION_API_KEY", raising=False)
+    monkeypatch.setenv("PR_CREDENTIALS_PATH", str(tmp_path / "missing.json"))
+    monkeypatch.delenv("PR_OFFLINE_ONLY", raising=False)
+    monkeypatch.setenv("PR_MODEL_PROVIDER", "openrouter")
+    result = vision.analyze_page(_FakeRasterPage(), 68, source_status="authorized")
     assert result["route_mode"] == "vision_fallback"
     assert result["extracted_rows"] == []
     assert result["degraded"] is True
-    assert result["outcome"] != "ok"
-    assert result["engine_attempts"][0]["outcome"] == "unavailable"
-    assert result["engine_attempts"][0]["reason"]
+    assert result["outcome"] == "unavailable"
+    attempt, = result["engine_attempts"]
+    assert attempt["outcome"] == "unavailable"
+    assert attempt["reason"].startswith("credential_missing:")
 
 
 def test_analyze_page_accepts_a_document_and_forwards_the_page_number(tmp_path):
@@ -175,11 +169,6 @@ def test_analyze_page_accepts_a_document_and_forwards_the_page_number(tmp_path):
     assert result["page"] == 1
     assert result["route_mode"] == "vision_fallback"
     assert result["degraded"] is True
-
-
-def test_registry_lookup_returns_none_for_unknown():
-    assert vision.get_engine("definitely-not-installed") is None
-    assert isinstance(vision.registered_engines(), dict)
 
 
 def test_engine_result_reports_whether_it_actually_looked():

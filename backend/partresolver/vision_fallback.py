@@ -1,44 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Page-level visual fallback: pay for a model only where vectors cannot work.
-
-Why this module exists
-----------------------
-The catalogue PDFs are not one kind of page. A sampled sweep of the nine
-shipped Tetra Pak files found three physically different classes:
-
-  * ruled BOM sheets with a real text layer (fast, exact, free);
-  * pure raster scans -- 1176 of 1256 pages in TP-TBA19-EM-81569-0105 carry no
-    text layer at all, get_text() returns the empty string;
-  * "flattened" sheets whose lettering was converted to vector paths, e.g.
-    TP-A1-SPC-85603-0106 p400 prints 82 characters of header text over an
-    image covering 61% of the page, while p1 draws 89112 vector objects to
-    carry 64 characters.
-
-A pipeline that always runs PyMuPDF returns zero rows on the last two classes,
-and it returns them silently: an empty list is indistinguishable from "this
-page simply has no BOM". This module makes that difference observable. It
-detects the page mode first, leaves the vector chain untouched for clear pages,
-and only then downgrades to a visual/OCR engine -- recording which engine ran,
-what it cost, and why it ran.
-
-Non-negotiable honesty rule
----------------------------
-When no engine is usable (no credential, OCR package not installed) the result
-says so: engine="none", degraded=True, rows=[], and a fallback_reason naming
-the missing capability. This module never reports a page as "seen" by a model
-that was never called.
-
-Configuration
--------------
-Every threshold lives in PagePolicy. No numeric literal decides a route, so a
-different document family is re-tuned by passing a different policy instead of
-editing branches.
-"""
+"""Route PDF pages to local vector extraction or a configured visual model."""
 from __future__ import annotations
 
 import base64
-import importlib.util
-import inspect
 import json
 import os
 import re
@@ -58,11 +22,6 @@ from .vision_payload import (
     parse_model_json,
     repair_truncated_json as repair_truncated_json,
 )
-
-# The engine registry is process-wide and additive: a caller may register a
-# local VLM without touching this module.
-_ENGINES = {}
-
 
 # ---------------------------------------------------------------------------
 # Policy: every threshold, model, dpi and timeout in one place.
@@ -510,30 +469,8 @@ class EngineResult(object):
         }
 
 
-class Engine(object):
-    """Adapter contract. An engine either reads the page or says it cannot."""
-
-    name = "abstract"
-    kind = "abstract"
-
-    def available(self):
-        raise NotImplementedError
-
-    def unavailable_reason(self):
-        return None
-
-    def analyze(self, image_png, page_number, policy, table_mode=False,
-                crop_rect=None, source_status="pending"):
-        raise NotImplementedError
-
-
-class OpenRouterVLMEngine(Engine):
-    """qwen2.5-vl-72b through OpenRouter.
-
-    The local shell exports HTTP(S)_PROXY; httpx honours those variables and
-    then fails with InvalidURL against this endpoint. trust_env=False is part
-    of the engine contract here, not a tuning knob.
-    """
+class OpenRouterVLMEngine:
+    """OpenRouter visual-model transport."""
 
     kind = "vlm"
 
@@ -556,18 +493,6 @@ class OpenRouterVLMEngine(Engine):
     def available(self):
         return bool(self._api_key())
 
-    def unavailable_reason(self):
-        """Only report a missing credential when the credential is missing.
-
-        The earlier form returned this string unconditionally, which made the
-        engine permanently "unavailable" while available() said otherwise --
-        the fallback then reported no_engine_available on a usable host.
-        """
-        if self._api_key():
-            return None
-        return ("credential_missing: providers.%s.api_key not found"
-                % self.config.credentials_provider)
-
     def analyze(self, image_png, page_number, policy, table_mode=False,
                 crop_rect=None, source_status="pending"):
         """Send a page image only when its source permits model processing."""
@@ -581,7 +506,8 @@ class OpenRouterVLMEngine(Engine):
         key = self._api_key()
         if not key:
             return EngineResult(self.name, "unavailable",
-                                fallback_reason=self.unavailable_reason())
+                                fallback_reason="credential_missing: providers.%s.api_key not found"
+                                % self.config.credentials_provider)
 
         body = {
             "model": self.config.model,
@@ -689,74 +615,9 @@ class OpenRouterVLMEngine(Engine):
         )
 
 
-class OcrEngine(Engine):
-    """Placeholder for a local OCR stack that this host does not ship.
-
-    pytesseract and docling are absent from the interpreter. Rather than
-    silently claiming a read, availability() probes the package and its
-    binary, and a missing stack becomes an explicit unavailable outcome
-    carrying the reason -- so the evaluator reports "fallback not available"
-    instead of a suspiciously empty success.
-    """
-
-    kind = "ocr"
-
-    def __init__(self, module_name, binary=None):
-        self.module_name = module_name
-        self.binary = binary
-        self.name = "ocr:" + module_name
-
-    def unavailable_reason(self):
-        if importlib.util.find_spec(self.module_name) is None:
-            return "ocr_unavailable: python package %r is not installed" % self.module_name
-        if self.binary:
-            from shutil import which
-
-            if which(self.binary) is None:
-                return "ocr_unavailable: binary %r not found on PATH" % self.binary
-        return None
-
-    def available(self):
-        return self.unavailable_reason() is None
-
-    def analyze(self, image_png, page_number, policy, table_mode=False,
-                crop_rect=None, source_status="pending"):
-        reason = self.unavailable_reason()
-        if reason:
-            return EngineResult(self.name, "unavailable", fallback_reason=reason)
-        # A real local OCR integration lands here. No page is ever claimed as
-        # read on a host where the stack is absent, which is the point.
-        return EngineResult(self.name, "unavailable",
-                            fallback_reason="ocr_unavailable: adapter has no extraction path")
-
-
-def register_engine(engine):
-    """Add an engine to the process-wide registry; returns it for chaining."""
-    _ENGINES[engine.name] = engine
-    return engine
-
-
-def get_engine(name):
-    return _ENGINES.get(name)
-
-
-def registered_engines():
-    return dict(_ENGINES)
-
-
 def default_engine_chain(policy=None):
-    """Ordered engines: the real VLM first, then the OCR placeholders."""
     policy = policy or PagePolicy()
-    return [
-        register_engine(OpenRouterVLMEngine(policy.engine)),
-        register_engine(OcrEngine("pytesseract", binary="tesseract")),
-        register_engine(OcrEngine("docling")),
-    ]
-
-
-def available_engines(chain=None):
-    chain = chain if chain is not None else default_engine_chain()
-    return [engine.name for engine in chain if engine.available()]
+    return [OpenRouterVLMEngine(policy.engine)]
 
 
 # ---------------------------------------------------------------------------
@@ -1125,32 +986,15 @@ def _analyze_engine(engine, image_png, page_number, policy, table_mode, crop_rec
         if not allowed:
             return EngineResult(engine.name, reason, fallback_reason="egress_refused: " + reason)
 
-    # Match legacy signatures before calling. An internal TypeError must never
-    # trigger another call to a potentially side-effecting remote engine.
-    args = (image_png, page_number, policy)
-    signature = inspect.signature(engine.analyze)
-    options = {"table_mode": table_mode, "crop_rect": crop_rect}
-    for kwargs in ({**options, "source_status": source_status}, options, {}):
-        try:
-            signature.bind(*args, **kwargs)
-        except TypeError:
-            continue
-        return engine.analyze(*args, **kwargs)
-    raise TypeError("unsupported vision engine signature: " + engine.name)
+    return engine.analyze(image_png, page_number, policy, table_mode=table_mode,
+                          crop_rect=crop_rect, source_status=source_status)
 
 
 def analyze_page(page, page_number, policy=None, chain=None, source_status="pending"):
-    """Analyze ONE page: measure, route, then run the cheapest valid path.
+    """Route a page and call configured engines using the single analyze contract.
 
-    A ``vector_fast`` page keeps the untouched PyMuPDF path: no render, no
-    network, zero cost. A ``vision_fallback`` page is rendered at the policy
-    dpi and handed to the first available engine; unavailable engines are
-    recorded with their reason instead of being skipped silently.
-
-    ``source_status`` defaults to the strictest value: a page handed to a model
-    is document content, and a caller that did not say what the registry allows
-    must not be read as having approved it. ``analyze_document`` resolves the
-    real permission for its PDF; a direct page caller states it explicitly.
+    Remote engines require a trusted source status; document callers resolve it
+    from the registry. Local OCR adapters may operate offline.
     """
     policy = policy or policy_from_env()
     chain = chain if chain is not None else default_engine_chain(policy)
@@ -1200,11 +1044,6 @@ def analyze_page(page, page_number, policy=None, chain=None, source_status="pend
                       if crop_rect is not None else None)
     image_png = render_page_png(page, policy.render_dpi, clip=crop_rect)
     for engine in chain:
-        reason = engine.unavailable_reason()
-        if reason:
-            result["engine_attempts"].append(
-                {"engine": engine.name, "outcome": "unavailable", "reason": reason})
-            continue
         attempt = _analyze_engine(engine, image_png, page_number, policy,
                                   table_mode, crop_rect, source_status)
         _record_model_call(attempt.engine, attempt.outcome, attempt.tokens,
