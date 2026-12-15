@@ -1,6 +1,6 @@
 # PartResolver
 
-**工业跨文档审查与受控 ChatBI Agent · 校企合作研究 / 可运行 MVP**
+**工业跨文档审查与受控 ChatBI Agent**
 
 [![CI](https://github.com/Zao-c/PartResolver/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Zao-c/PartResolver/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.11%20CI-3776AB?logo=python&logoColor=white)
@@ -10,9 +10,9 @@ PyMuPDF · sqlglot · Hybrid RAG · LangGraph · Qwen2.5-7B QLoRA · React
 
 面向工业维修与备件采购，将采购 Excel、不同版次的 BOM 与 PDF 原文关联，自动发现料号、规格及版次异常，并提供带原文证据的问答和受控 SQL 查询。设计重点是证据身份、权限范围、模型路由与可复现评测。
 
-[快速体验](#快速体验) · [3 分钟演示指南](docs/DEMO.md) · [实验成果与复现](docs/BENCHMARKS.md) · [技术架构](docs/ARCHITECTURE.md)
+[快速体验](#快速体验) · [功能演示](docs/DEMO.md) · [基准评测](docs/BENCHMARKS.md) · [技术架构](docs/ARCHITECTURE.md)
 
-## 核心成果
+## 基准评测
 
 | 研究与工程能力 | 实验结果（指定测试集） |
 | --- | --- |
@@ -24,7 +24,7 @@ PyMuPDF · sqlglot · Hybrid RAG · LangGraph · Qwen2.5-7B QLoRA · React
 
 实验口径、历史结果、复现条件及局限见 [BENCHMARKS.md](docs/BENCHMARKS.md)。上述结果对应具体样本和实验版本；授权语料研究与公开合成演示分别验收。
 
-## 可以体验什么？
+## 功能概览
 
 | 场景 | 操作与可见结果 |
 | --- | --- |
@@ -34,7 +34,7 @@ PyMuPDF · sqlglot · Hybrid RAG · LangGraph · Qwen2.5-7B QLoRA · React
 | 资料导入 | 上传自有 PDF → 异步解析 → 核对候选 BOM 与原页 |
 | 维修申请（授权资料模式） | 查件、位号澄清、审图、申请、审批与模拟工单回执 |
 
-**运行截图：** [GitHub Actions](https://github.com/Zao-c/PartResolver/actions/workflows/ci.yml) 中通过公开浏览器测试的运行提供 `portfolio-screenshots` artifact。其内容为原创合成审表、ChatBI 查询与拒答、GroundedRAG 的真实浏览器截图。采集和演示步骤见 [DEMO.md](docs/DEMO.md)。
+**运行截图：** [GitHub Actions](https://github.com/Zao-c/PartResolver/actions/workflows/ci.yml) 中通过公开浏览器测试的运行提供 `demo-screenshots` artifact。其内容为原创合成审表、ChatBI 查询与拒答、GroundedRAG 的真实浏览器截图。采集和演示步骤见 [DEMO.md](docs/DEMO.md)。
 
 ## 快速体验
 
@@ -50,7 +50,7 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 python -m partresolver.synthetic_catalogue
 python -c "from pathlib import Path; Path('.artifacts/runtime').mkdir(parents=True, exist_ok=True)"
-PR_OFFLINE_ONLY=1 PR_AUDIT_CATALOGUE=synthetic python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/portfolio.sqlite --port 8765
+PR_OFFLINE_ONLY=1 PR_AUDIT_CATALOGUE=synthetic python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/demo.sqlite --port 8765
 ```
 
 打开 **http://127.0.0.1:8765/cross-document-audit**，或访问 [受控问数与选型](http://127.0.0.1:8765/controlled-questions)。
