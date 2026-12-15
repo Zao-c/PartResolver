@@ -1,138 +1,103 @@
 # PartResolver
 
+**工业跨文档审查与受控 ChatBI Agent · 校企合作研究 / 可运行 MVP**
+
 [![CI](https://github.com/Zao-c/PartResolver/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Zao-c/PartResolver/actions/workflows/ci.yml)
-![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
-![React + TypeScript](https://img.shields.io/badge/Frontend-React%20%2B%20TypeScript-61DAFB?logo=react&logoColor=black)
-![Ruff](https://img.shields.io/badge/Lint-Ruff-261230?logo=ruff&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11%20CI-3776AB?logo=python&logoColor=white)
+![React](https://img.shields.io/badge/React-TypeScript-61DAFB?logo=react&logoColor=black)
 
-[架构说明](docs/ARCHITECTURE.md) · [安全与边界](docs/SECURITY.md)
+PyMuPDF · sqlglot · Hybrid RAG · LangGraph · Qwen2.5-7B QLoRA · React
 
-**面向工业设备维修与备件采购的企业级跨文档审查、多模态解析与受控 ChatBI 平台**。
-系统围绕「**确定性证据优先、宁可拒答也不错指或越权写入**」设计，打通口语化查件、多版本 BOM 与图纸核对、Excel 料表跨文档审表、受控 SQL 问数，以及带并发防超卖与双人职责分离（SoD）的申请审批闭环。
+面向工业维修与备件采购，将采购 Excel、不同版次的 BOM 与 PDF 原文关联，自动发现料号、规格及版次异常，并提供带原文证据的问答和受控 SQL 查询。设计重点是证据身份、权限范围、模型路由与可复现评测。
 
----
+[快速体验](#快速体验) · [3 分钟演示指南](docs/DEMO.md) · [实验成果与复现](docs/BENCHMARKS.md) · [技术架构](docs/ARCHITECTURE.md)
 
-## 系统架构
+## 核心成果
 
-```mermaid
-flowchart LR
-    UI[工业 CAD 工作台<br/>React + TypeScript] --> GW[HTTP Gateway<br/>/api/health · /api/ready · 脱敏观测账本]
-    GW --> RT[三级分级模型路由<br/>Tier 0 规则 → Tier 1 Flash → Tier 2 Pro]
-    GW --> AD[薄门面业务适配层<br/>Retrieval · Requests · Audit/Assets]
-    AD --> RET[七阶段确定性检索管线<br/>OOD 归一化 · 跨装配行身份 · 证据门禁]
-    AD --> BI[受控 ChatBI & GroundedRAG<br/>sqlglot AST 改写 · 原文偏移引文核验]
-    AD --> TX[(SQLite 持久化事务底座<br/>BEGIN IMMEDIATE 库存预留 · SoD · 热备)]
-```
+| 研究与工程能力 | 实验结果（指定测试集） |
+| --- | --- |
+| 千行跨文档采购审表 | 1,000 行 / 3 Sheet / 180 条植入异常；同机墙钟 28.523 s → 17.607 s（下降 38.27%） |
+| QLoRA 四臂消融 | 200 条留出集，Schema 46.5% → 100%；意图 74.5% → 100%；严格工具参数 54% → 83.5% |
+| 拒答及拒答码 | QLoRA V2 199/200；应拒答子集 19/20 |
+| 公开 ChatBI 安全评测 | 12 条正向聚合 / 8 条越权与攻击样本，CI 验证 |
+| 原创公开演示资料 | 三种设备目录、30 页 PDF、1,000 条采购记录、100 条植入异常 |
 
----
+实验口径、历史结果、复现条件及局限见 [BENCHMARKS.md](docs/BENCHMARKS.md)。上述结果对应具体样本和实验版本；授权语料研究与公开合成演示分别验收。
 
-## 核心工程能力
+## 可以体验什么？
 
-- **三级分级模型路由与控本账本**：明确料号/唯一装配位号走本地确定性规则（Tier 0，0 Token），单意图口语走轻量模型（Tier 1），跨版次/多位号歧义或 Schema 失败自动升级旗舰模型（Tier 2）。模型仅输出可枚举意图，**确认落库持锁路径严格零模型调用**；文本、ChatBI、视觉三通道共用统一出站准入门禁。
-- **多模态几何路由校准与跨文档审表**：针对 617 页混排工业手册，结合长正交线网格拓扑、Bézier 曲线面积与有界路径抽样消除高密度矢量装配图误判；支持采购 Excel 料表与原厂 BOM 证据库双向溯源比对，库外无依据料号显式标记拒答。
-- **受控 ChatBI 沙箱与 GroundedRAG**：业务指标与允许 `JOIN` 关系外置为语义层，经 `sqlglot` AST 强制只读 `SELECT`、逐表注入范围过滤、钳制 `LIMIT ≤ 100` 并执行 `EXPLAIN QUERY PLAN` 干跑预检；技术文档问答强制核验字符级原文引文，无依据直接返回 `insufficient_evidence`。
-- **QLoRA 轨迹蒸馏与 OOD 双护栏**：基于确定性校验器拒绝采样沉淀 2,200 条黄金多轮轨迹并完成 Qwen2.5-7B 4-bit QLoRA 消融；独立 `query_guard` 模块实现现场错字/空格/全角无损归一化与模型 JSON 有限修复。
-- **交易一致性与准生产可靠性**：独立持久化库存预留表（`BEGIN IMMEDIATE` 同事务扣减、撤回/驳回统一终态释放防并发超卖）；后端硬门禁双人职责分离（`PR_REQUIRE_SOD=1` 禁自审/自驳回）；异步 PDF 解析支持锁冲突有限退避与孤儿任务自愈；提供 `sqlite3.Connection.backup()` 在线热备与空目录还原校验工具。
+| 场景 | 操作与可见结果 |
+| --- | --- |
+| 跨文档审表 | 选择 SYN-PUMP / B / PUMP-STD → 加载 400 行演示 Excel → 查看 40 条异常 → 打开原创 PDF 依据 |
+| 受控 ChatBI | 点击 BOM 关联库存 → 查看结果及 AST 改写 SQL → 点击越权拦截 → 查看拒答码 |
+| GroundedRAG | 查询设备选型 → 展示 PDF 页码、Excel 行号和原文引用 → 无依据场景展示拒答 |
+| 资料导入 | 上传自有 PDF → 异步解析 → 核对候选 BOM 与原页 |
+| 维修申请（授权资料模式） | 查件、位号澄清、审图、申请、审批与模拟工单回执 |
 
----
+**运行截图：** [GitHub Actions](https://github.com/Zao-c/PartResolver/actions/workflows/ci.yml) 中通过公开浏览器测试的运行提供 `portfolio-screenshots` artifact。其内容为原创合成审表、ChatBI 查询与拒答、GroundedRAG 的真实浏览器截图。采集和演示步骤见 [DEMO.md](docs/DEMO.md)。
 
-## 实测基准
+## 快速体验
 
-| 评估维度 | 对照基线 | 最终实测结果 | 详细报告 |
-| --- | --- | --- | --- |
-| **三级路由控本（30 条 HTTP）** | 全量旗舰模型（30/30） | 30/30 通过；Token **↓39.4%**，单次成本 **↓50.5%**，P95 延迟 **↓12.6%** | [routing.py](backend/runtime/routing.py) |
-| **617 页手册几何路由消歧** | 原始规则：116 页误判 | 工程图误判 **116 → 5 页（↓95.7%）**；VLM 降级候选 **↓36.9%** | [P2-MULTI-MACHINE-ROUTER.md](reports/P2-MULTI-MACHINE-ROUTER.md) |
-| **受控 ChatBI & GroundedRAG** | 无沙箱自由 SQL / 无偏移核验 | ChatBI **12/12 聚合通过 + 8/8 攻击拦截**；GroundedRAG **8/8 命中（29 引文）+ 4/4 拒答** | [run_p3_chatbi_eval.py](backend/evaluation/run_p3_chatbi_eval.py) |
-| **MuddleBench 配对多轮澄清** | 旧规则过度澄清 100% | 过度澄清率 **100% → 0%**，提前抢写率 **0%**（12/12 成对通过） | [run_p35_muddlebench_eval.py](backend/evaluation/run_p35_muddlebench_eval.py) |
-| **Qwen2.5-7B QLoRA 蒸馏（200 条留出）** | Base + Full-Schema Prompt (Guarded)：Schema 46.5%、意图 74.5%、拒答 0% | QLoRA V2：Schema **100.0%**、意图 **100.0%**、应拒答 **95.0%**、无法解析 **0** | [c1_v2_report.md](data/distill/c1_v2_results/c1_v2_report.md) |
-| **OOD 口语/错字端到端（20 题）** | Raw 直连真后端：13/20（65.0%） | Guarded 护栏 + 真后端：**20/20（100.0%）**，平均延迟 **39.48 ms** | [query_guard.py](backend/partresolver/query_guard.py) |
-| **全栈工程质量与并发验证** | CI 仅覆盖 37 项；`adapters.py` 1,951 行 | 公开回归 **290/290 全绿**、`ruff` **0 报错**；并发防超卖 **1 成 1 拒**；`adapters.py` 精简为 **118 行薄门面** | [ci.yml](.github/workflows/ci.yml) |
-
----
-
-## 快速启动
-
-### 1. 安装依赖与运行公开评测（无需外部密钥或授权图册）
-
-以下命令复现 CI 的 Python 3.11 / Linux x86_64 依赖版本。其他平台可从仓库根目录运行 `python -m pip install -e ".[dev]"`，由 pip 选择兼容版本。产品运行依赖与测试配置统一定义在根目录 `pyproject.toml`；可选 PostgreSQL 检查点使用 `.[postgres]`。历史 PDF 抽取实验继续使用独立的 `requirements-tetra.txt`。
+推荐 Python 3.11、Node.js 20，以下使用 Linux/macOS shell。公开演示使用本地合成数据与离线规则，适合在新检出中体验。
 
 ```bash
 git clone https://github.com/Zao-c/PartResolver.git
 cd PartResolver
 python -m venv .venv
-# Linux/macOS: source .venv/bin/activate
-# Windows: .\.venv\Scripts\activate
+source .venv/bin/activate
 python -m pip install -c constraints-ci-py311.txt -e ".[dev]"
+npm --prefix frontend ci
+npm --prefix frontend run build
+python -m partresolver.synthetic_catalogue
+python -c "from pathlib import Path; Path('.artifacts/runtime').mkdir(parents=True, exist_ok=True)"
+PR_OFFLINE_ONLY=1 PR_AUDIT_CATALOGUE=synthetic python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/portfolio.sqlite --port 8765
+```
 
-# 运行静态检查、全量公开回归与三大合成评测
-python -m ruff check backend/
+打开 **http://127.0.0.1:8765/cross-document-audit**，或访问 [受控问数与选型](http://127.0.0.1:8765/controlled-questions)。
+
+Windows PowerShell 使用 `.\.venv\Scripts\Activate.ps1` 激活环境，设置 `$env:PR_OFFLINE_ONLY = "1"` 与 `$env:PR_AUDIT_CATALOGUE = "synthetic"` 后执行同一条 Python 服务启动命令。其他平台可使用 `python -m pip install -e ".[dev]"` 选择兼容依赖。
+
+公开评测（独立于运行中的工作台）：
+
+```bash
 python -m pytest backend/tests -m "not authorized_data" -q
 python backend/evaluation/run_p3_chatbi_eval.py
 python backend/evaluation/run_p3_groundedrag_eval.py
 python backend/evaluation/run_p35_muddlebench_eval.py
 ```
 
-**安装交付范围：**完整工作台、公开演示数据、W6 兼容模块与授权资料路径使用源码仓库布局，请保留 checkout 并使用上述 editable install。CI 另外构建 wheel，在仓库外的独立虚拟环境安装并验证 ChatBI 核心（调用者提供 SQLite 快照），包括语义资源读取、角色范围过滤及拒绝越权查询。此 wheel 验收范围为 ChatBI 核心；完整工作台的独立安装包属于后续交付工作。
+## 技术架构
 
-### 2. 启动本地工作台（前后端一体化）
-
-```bash
-npm --prefix frontend ci && npm --prefix frontend run build
-python -c "from pathlib import Path; Path('.artifacts/runtime').mkdir(parents=True, exist_ok=True)"
-python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/business.sqlite --port 8765
+```mermaid
+flowchart LR
+    UI[React 工程工作台] --> API[HTTP API]
+    API --> A[采购审表与证据检索]
+    API --> B[受控 ChatBI / GroundedRAG]
+    API --> C[维修 Agent 工作流]
+    A --> DB[(SQLite 证据与业务库)]
+    B --> DB
+    C --> R[规则 / 轻量模型 / 旗舰模型]
+    C --> DB
+    R --> G[Schema 校验与出站门禁]
 ```
 
-公开模式下，受控问数与选型、文档导入可使用仓内合成数据；采购审表另提供独立原创合成证据库，旧备件检索及维修申请仍需要已登记的 W3 证据库。`/api/ready` 的 `capabilities.catalogue_file_available` 单独提示目录文件可用性（文件存在且可读，授权与内容核验仍在实际业务入口执行）。
+- 文档解析：PyMuPDF 几何特征与页面路由、Excel 多 Sheet 解析、版本与原页证据绑定。
+- Agent：确定性检索、位号澄清、分级模型路由、显式确认和事务写入。
+- ChatBI：语义层、sqlglot AST 只读校验、逐表范围过滤、JOIN 白名单、LIMIT 与 EXPLAIN 预检。
+- GroundedRAG：字符偏移引文核验，证据不足时返回明确拒答。
+- 模型实验：Qwen2.5-7B 4-bit QLoRA，训练配置、留出集消融、工具参数与拒答指标。
 
-顶栏的「本地演示 / Synthetic Demo Principal」与身份切换器只模拟角色权限，**不替代生产登录与鉴权**；服务默认只监听 `127.0.0.1`，绑定非回环地址须显式加 `--allow-non-loopback`。
+| 代码入口 | 内容 |
+| --- | --- |
+| [backend/partresolver](backend/partresolver) | 检索、审表、ChatBI、证据、业务事务 |
+| [backend/runtime](backend/runtime) | Agent 工作流、模型路由与观测 |
+| [backend/evaluation](backend/evaluation) | 评测与公开样本 |
+| [frontend](frontend) | React + TypeScript 工程工作台与浏览器测试 |
+| [data/distill](data/distill) | 匿名化蒸馏轨迹、训练配置与评测报告 |
+| [reports](reports) | 历史实验与基准报告 |
 
-可选：设置环境变量 `PR_MODEL_PROVIDER=openai_compat` 并在本地已忽略的 `API_KEY/gemini_aistudio.json` 中配置 `api_key` / `base_url` / `model`，即可切换至任意 OpenAI 兼容模型端点（如 Google AI Studio `gemini-3.5-flash-lite`）。
+## 数据与演示边界
 
-演示默认 `PR_REQUIRE_SOD=0`，即单工程师可自审自批，便于本地跑通全流程。要看到真实的双人职责分离（禁自审、禁自驳回），推荐按下面方式启动：
+公开仓库使用原创合成资料、匿名化训练样本和公开评测；授权原厂 PDF、专有 W3 索引、模型密钥及本地研究产物由持有授权者保管。合成审表、受控问数与选型可独立运行；完整备件检索及维修申请使用另行登记的授权资料。角色切换属于本地权限模拟，工单为模拟投递，真实 ERP 与生产身份系统属于其他交付范围。
 
-```bash
-# Linux / macOS
-PR_REQUIRE_SOD=1 python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/business.sqlite --port 8765
-
-# Windows PowerShell
-$env:PR_REQUIRE_SOD = "1"; python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/business.sqlite --port 8765
-```
-
----
-
-## 项目结构
-
-```text
-PartResolver/
-├── backend/
-│   ├── partresolver/       # 七阶段检索、query_guard、SQL 沙箱、GroundedRAG、库存预留、审批与导入
-│   ├── runtime/            # LangGraph 工作流、三级路由、模型适配与出站门禁、可观测性账本
-│   ├── workbench/          # HTTP 服务、118 行薄门面 adapters.py 及 3 个平铺子模块
-│   ├── mcp_spare_parts/    # 备件检索与审图 MCP 服务端
-│   ├── evaluation/         # ChatBI、GroundedRAG、MuddleBench、OOD 与路由 A/B 评测集
-│   └── tests/              # 290 项公开回归测试与 @authorized_data 分层隔离套件
-├── frontend/               # React + TypeScript + Ant Design 工业 CAD 精密工作台
-├── data/distill/           # 匿名化合成蒸馏轨迹（900xxxx-xxxx）、QLoRA 配置与消融结果
-├── scripts/                # 蒸馏准备与 SQLite 在线热备还原演练工具
-└── reports/                # 各核心模块 A/B 实测与架构交接报告
-```
-
----
-
-## 数据合规与边界声明
-
-- 本公开仓库**不包含任何第三方原厂 PDF 手册、专有 BOM 索引或真实 API 密钥**；仓内仅提供脱敏合成业务数据、匿名化蒸馏样本（`900xxxx-xxxx` 合成号段）与可复现公开评测集。
-- 涉及原厂授权图册的测试已通过 `@pytest.mark.authorized_data` 严格分层，在无私有语料环境下显式退出而不静默跳过。
-- 工作台默认使用本地 SQLite、模拟库存快照（叠加本地事务级预留）与模拟工单接收方，未对接外部 ERP 系统。
-
-
-### 原创合成采购审表（公开可运行）
-
-完成上述依赖安装及前端构建后：
-
-```bash
-python -m partresolver.synthetic_catalogue
-PR_AUDIT_CATALOGUE=synthetic python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/business.sqlite --port 8765
-```
-
-PowerShell 使用 `$env:PR_AUDIT_CATALOGUE = "synthetic"` 后执行启动命令。生成器在 `.artifacts/synthetic-audit-v1/` 新建完整资料包，已有目标目录将被保留。进入「跨文档审表」，选择 SYN-PUMP、SYN-VALVE 或 SYN-CONVEYOR，加载对应原创演示料表并打开 PDF 依据。三个目录各有 A/B 两版，共 30 页原创 BOM PDF，500 条当前 BOM、500 条历史 BOM、1,000 条采购记录与 100 条植入异常（`truth.json`）。另有 500 条库存、50 条计划工单样本，供后续领域接入。合成模式与授权 W3 模式显式分离，所有数据均为模拟，仅用于演示与测试。
+完整工作台使用源码 checkout 与 editable install；CI 另验收独立 wheel 中的 ChatBI 核心。模型端点、授权资料及安全配置见 [架构说明](docs/ARCHITECTURE.md)、[安全边界](docs/SECURITY.md) 和 [授权演示流程](tools/release/CLEAN_START.md)。产品后续计划见 [ROADMAP.md](docs/ROADMAP.md)。
