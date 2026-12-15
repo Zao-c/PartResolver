@@ -71,8 +71,9 @@ def test_generated_bundle_real_audit_matches_injected_truth(bundle):
             assert cited["text_excerpt"] and cited["text_excerpt"] in pages[cited["pdf_page"] - 1]
             with closing(sqlite3.connect(bundle / "catalogue.sqlite")) as conn:
                 row = conn.execute(
-                    "SELECT evidence_id, pdf_page, pdf_sha256 FROM bom_evidence_v"
-                    " WHERE occurrence_id=? AND document_version_id=?",
+                    "SELECT e.evidence_id, o.pdf_page, e.pdf_sha256 FROM bom_evidence_v e"
+                    " JOIN bom_occurrence_v o USING (occurrence_id, document_version_id)"
+                    " WHERE e.occurrence_id=? AND e.document_version_id=?",
                     (cited["occurrence_id"], version)).fetchone()
             assert row == (cited["evidence_id"], cited["pdf_page"], digest)
         uploaded = audit_api.handle_excel_bom_audit(
