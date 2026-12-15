@@ -81,3 +81,47 @@ test("audit result belongs to the explicitly selected catalogue scope", async ({
   await selector.selectOption({ label: "catalogue-a / B / config-a" });
   await expect(page.getByText("当前选择已变更，上方为此前范围的报告，请重新提交审查。")).toBeVisible();
 });
+
+
+// Exercise transport failures through the actual shared API client and UI.
+for (const failure of ["html", "empty", "null", "array", "missing-ok", "network"] as const) {
+  test(`audit result belongs to a valid response after ${failure} failure`, async ({ page }) => {
+    let attempt = 0;
+    await page.route(/\\/api\\/audit\\/scopes(?:\\?|$)/, async route => {
+      if (++attempt > 1) {
+        await route.fulfill({ json: { ok: true, result: { source_id: "SYN:TEST", scopes: [scopeA] } } });
+        return;
+      }
+      switch (failure) {
+        case "html":
+          await route.fulfill({ status: 502, contentType: "text/html", body: "<h1>upstream error</h1>" });
+          break;
+        case "empty":
+          await route.fulfill({ status: 503, body: "" });
+          break;
+        case "null":
+          await route.fulfill({ contentType: "application/json", body: "null" });
+          break;
+        case "array":
+          await route.fulfill({ json: [] });
+          break;
+        case "missing-ok":
+          await route.fulfill({ json: { result: { scopes: [scopeA] } } });
+          break;
+        case "network":
+          await route.abort("failed");
+          break;
+      }
+    });
+    await page.goto("/cross-document-audit");
+    const expected = failure === "network" ? "服务连接失败，请检查后端连接"
+      : `服务返回异常响应（HTTP ${failure === "html" ? 502 : failure === "empty" ? 503 : 200}），请检查后端服务`;
+    await expect(page.getByText(expected, { exact: true })).toBeVisible();
+    const submit = page.getByRole("button", { name: /加载演示料表/ });
+    await expect(submit).toBeDisabled();
+    await page.getByRole("button", { name: "重试范围检查" }).click();
+    await expect(submit).toBeEnabled();
+    await expect(page.getByText(expected, { exact: true })).toHaveCount(0);
+    expect(attempt).toBe(2);
+  });
+}

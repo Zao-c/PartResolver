@@ -106,13 +106,37 @@ export async function api<T>(
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && value !== "") params.set(key, String(value));
   }
-  const response = await fetch("/api/" + path + "?" + params, {
+  const init: RequestInit = {
     signal, ...(post instanceof FormData ? { method: "POST", body: post }
       : post ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(post) } : {}),
-  });
-  const body = await response.json();
-  if (!response.ok || (body.ok !== true && !(acceptBusinessRefusal && body.ok === false && body.result))) {
-    throw new ApiError(body.error || "服务未能完成请求", body.code || "api_error", response.status);
+  };
+  let response: Response;
+  try {
+    response = await fetch("/api/" + path + "?" + params, init);
+  } catch (failure) {
+    if (signal?.aborted || (failure instanceof Error && failure.name === "AbortError")) throw failure;
+    throw new ApiError(post ? "连接中断，请核对本次操作结果" : "服务连接失败，请检查后端连接", "network_error", 0);
+  }
+
+  const invalidResponse = () => new ApiError(
+    `服务返回异常响应（HTTP ${response.status}），请检查后端服务`, "invalid_response", response.status,
+  );
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (failure) {
+    if (signal?.aborted || (failure instanceof Error && failure.name === "AbortError")) throw failure;
+    throw invalidResponse();
+  }
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) throw invalidResponse();
+  const body = payload as Record<string, unknown>;
+  if (typeof body.ok !== "boolean") throw invalidResponse();
+  const businessRefusal = acceptBusinessRefusal && body.ok === false && Boolean(body.result);
+  if (!response.ok || (body.ok === false && !businessRefusal)) {
+    throw new ApiError(
+      typeof body.error === "string" && body.error ? body.error : "服务未能完成请求",
+      typeof body.code === "string" && body.code ? body.code : "api_error", response.status,
+    );
   }
   return ("result" in body ? body.result : body) as T;
 }
