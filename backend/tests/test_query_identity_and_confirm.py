@@ -483,3 +483,52 @@ def test_evidence_only_submission_binds_the_resolved_occurrence(tmp_path):
         line = result["readback"]["lines"][0]
         assert line["occurrence_id"] == row["occurrence_id"]
         assert line["evidence_id"] == row["evidence_id"]
+
+
+def test_w6_uses_local_readonly_connections_and_rechecks_cached_permission(tmp_path):
+    original_connect = sqlite3.connect
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY) as path:
+        engine = retrieve.w6()
+        version = evidence.resolve_version("issue-B")
+        before = hashlib.sha256(path.read_bytes()).hexdigest()
+
+        index = engine.get_index(version)
+        assert index.exact_part(WASHER)[0]["occurrence_id"] == "OCCV:T05-issue-B-1"
+        assert engine.get_index(version, db_path=path) is index
+        assert sqlite3.connect is original_connect
+        with closing(index.connect()) as conn:
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                conn.execute("DELETE FROM bom_occurrence_v")
+        legacy = engine.retrieve(WASHER, version, mode="w5_raw")
+        assert legacy["candidates"][0]["occurrence_id"] == "OCCV:T05-issue-B-1"
+        assert engine._drawing_page(index, SLOT_ASSEMBLY)[0]["pdf_page"] == 1
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+        for suffix in ("-wal", "-shm", "-journal"):
+            assert not Path(str(path) + suffix).exists()
+
+        # Revoking the source applies even when the index is already cached.
+        registry = sources.ActiveRegistry.get()
+        denied = {**registry, "entries": [
+            {**item, "permissions": {"read_local": "denied"}}
+            if item["source_id"] == "T05-SYNTHETIC-PROJECTION" else item
+            for item in registry["entries"]
+        ]}
+        with patch.object(sources.ActiveRegistry, "_override", denied):
+            with pytest.raises(sources.SourceNotAuthorized):
+                engine.get_index(version)
+            with pytest.raises(sources.SourceNotAuthorized):
+                index.connect()
+            with pytest.raises(sources.SourceNotAuthorized):
+                engine.VersionIndex(version, db_path=path)
+
+        missing = tmp_path / "unregistered.sqlite"
+        with pytest.raises(sources.SourceNotAuthorized):
+            engine.get_index(version, db_path=missing)
+        assert not missing.exists()
+
+    # Normal writable business connections retain standard SQLite behavior.
+    with closing(sqlite3.connect(tmp_path / "business.sqlite")) as conn:
+        conn.execute("CREATE TABLE business (id INTEGER)")
+        conn.execute("INSERT INTO business VALUES (1)")
+        assert conn.execute("SELECT id FROM business").fetchone() == (1,)
+    assert sqlite3.connect is original_connect

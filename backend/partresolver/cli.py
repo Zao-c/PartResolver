@@ -288,16 +288,10 @@ def cmd_negative(args) -> int:
 
 
 def _legacy_bom(limit):
-    """Call the frozen W6 tool without editing it; used to document the defect.
-
-    R01-A (round 4): this path used to open W3 through a plain connection on a
-    cold start, because the read-only bridge was only installed when OUR search
-    ran first. Initialise the bridge here so every entry point shares it.
-    """
+    """Read the legacy assembly BOM for the comparison report."""
     try:
         from . import retrieve
-        retrieve.w6()  # installs the read-only index + URI-aware connect
-        sys.path.insert(0, str(config.W6_ROOT))
+        retrieve.w6()  # load the vendored package
         from w6jsonrpc import tools  # noqa: E402
         out = tools.get_assembly_bom("1515495-0100", "2003", limit)
         return {k: out.get(k) for k in ("row_count", "returned", "truncated")}
