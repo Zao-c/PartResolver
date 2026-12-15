@@ -302,10 +302,9 @@ def _intake_observation(state, store, budget, provider_info):
                              "requested_asset": requested_asset}],
                 "trace": trace + [{"step": "intake", "verdict": "asset_mismatch"}]}
     effective_asset = requested_asset or stored_asset
-    configuration = requested_config or stored_config or (
-        case_row.get("pending_configuration") or case_row.get("requested_configuration") if case_row else None)
-    version = requested_version or stored_version or (
-        case_row.get("pending_version") or case_row.get("requested_version") if case_row else None)
+    context = case.requested_context(case_row)
+    configuration = requested_config or context["configuration"]
+    version = requested_version or context["version"]
 
     applied = case_row["case_revision"] if case_row else 0
     incoming = int(state.get("incoming_revision") or (applied + 1))
@@ -390,19 +389,23 @@ def _intake_observation(state, store, budget, provider_info):
     # "技术员的首条配置请求记录为待确认主张；具备绑定权限的工程员写受信配置".
     # An earlier draft of this file let the first declaration bind; that was a
     # regression against the acceptance contract and is deliberately not done.
-    if trusted and (requested_config or requested_version or requested_asset):
-        case.set_binding(store, resolved, bound_configuration=requested_config,
-                         bound_version=requested_version, asset_id=requested_asset,
-                         revision=revision)
+    if trusted:
+        # Resolve an outstanding claim through the same engineer-controlled binding.
+        bind_config = requested_config or (case_row or {}).get("pending_configuration")
+        bind_version = requested_version or (case_row or {}).get("pending_version")
+        if bind_config or bind_version or requested_asset:
+            case.set_binding(store, resolved, bound_configuration=bind_config,
+                             bound_version=bind_version, asset_id=requested_asset,
+                             revision=revision)
     elif not trusted and (requested_config or requested_version):
         case.set_pending_binding(store, resolved, requested_configuration=requested_config,
                                  requested_version=requested_version, revision=revision)
 
     binding_conflicts = []
     if not trusted:
-        if stored_config and requested_config and stored_config != requested_config:
+        if stored_config and configuration and stored_config != configuration:
             binding_conflicts.append("configuration")
-        if old_id and requested_version and old_id != version_id:
+        if old_id and version and old_id != version_id:
             binding_conflicts.append("version")
     if binding_conflicts:
         out.update(status="NEEDS_EVIDENCE", reasons=[{"code": "binding_requires_engineer",
@@ -1114,7 +1117,8 @@ class _ConfirmedGraph:
 
     def invoke(self, payload, config=None, **kwargs):
         marked = dict(payload)
-        for key in ("routed_intent", "request_unit", "operation_id", "supersedes_request_id"):
+        for key in ("routed_intent", "request_unit", "operation_id", "supersedes_request_id",
+                    "requested_configuration", "requested_version"):
             marked[key] = payload.get(key)
         # The confirm node requires a position only for ambiguous candidates.
         supplied = (bool(payload.get("confirmed_by"))

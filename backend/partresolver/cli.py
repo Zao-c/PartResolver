@@ -656,106 +656,10 @@ def _resolve_thread(args):
     return "THREAD-R04"
 
 
-def _inherited_configuration(args, thread):
-    """Configuration for a supplement: whatever this case already records.
-
-    Returning a hard-coded 0200 here let a case whose 0300 claim had been refused
-    pass on the second attempt simply because the caller omitted the flag.
-    """
-    from partresolver import case as case_mod
-    try:
-        conn = case_mod.open_store_readonly(args.store)
-    except Exception:
-        return None
-    try:
-        row = case_mod.case_by_thread(conn, thread) if thread else None
-        if row is None:
-            return None
-        return (row.get("pending_configuration")
-                or row.get("bound_configuration")
-                or row.get("requested_configuration"))
-    except Exception:
-        return None
-    finally:
-        conn.close()
-
-
-def _inherited_version(args, thread):
-    """Version for a supplement: the one this case already bound.
-
-    Returning a hard-coded default here made a 2003 case switch to issue-B as
-    soon as the technician only supplied a position.
-    """
-    from partresolver import case as case_mod
-    try:
-        conn = case_mod.open_store_readonly(args.store)
-    except Exception:
-        return None
-    try:
-        row = case_mod.case_by_thread(conn, thread) if thread else None
-        if row is None:
-            return None
-        # A PENDING claim outranks the bound value: it is the version someone
-        # is actively trying to move the case to, and ignoring it silently
-        # reverted a case whose 2003 claim was awaiting verification.
-        return (row.get("pending_version")
-                or row.get("bound_version")
-                or row.get("requested_version"))
-    except Exception:
-        return None
-    finally:
-        conn.close()
-
-
-def _case_has_no_text(args, thread):
-    """True when the case exists but has no observation to inherit from.
-
-    Substituting the demo washer text in that situation drafted an unrelated
-    part for a case that simply had not been described yet.
-    """
-    from partresolver import case as case_mod
-    try:
-        conn = case_mod.open_store_readonly(args.store)
-    except Exception:
-        return False
-    try:
-        row = case_mod.case_by_thread(conn, thread) if thread else None
-        if row is None:
-            return False
-        latest = case_mod.latest_observation(conn, row["case_id"])
-        return not (latest or {}).get("text_raw")
-    except Exception:
-        return False
-    finally:
-        conn.close()
-
-
-def _inherited_text(args, thread):
-    """Text for a supplement: reuse the case's own latest observation.
-
-    Returning a default part number here made "just add the position" turn into
-    a washer lookup against a different part, which the acceptance caught.
-    """
-    from partresolver import case as case_mod
-    try:
-        conn = case_mod.open_store_readonly(args.store)
-    except Exception:
-        return ""
-    try:
-        row = case_mod.case_by_thread(conn, thread) if thread else None
-        if row is None:
-            return ""
-        latest = case_mod.latest_observation(conn, row["case_id"])
-        return (latest or {}).get("text_raw") or ""
-    except Exception:
-        return ""
-    finally:
-        conn.close()
-
-
 def cmd_request(args) -> int:
     """R04: run one case to a draft, then read it back."""
     from runtime import graph as rgraph
+    from partresolver import case as case_mod
 
     # Resolve the thread ONCE and pass it to every inheritance helper.
     # Calling _resolve_thread() in the payload while the helpers still read
@@ -770,14 +674,15 @@ def cmd_request(args) -> int:
     # Decide the text BEFORE building the payload. A case that exists but has no
     # observation cannot supply a description; falling back to the demo washer
     # text drafted an unrelated part, so it must be asked for explicitly.
-    inherited_text = _inherited_text(args, thread) if not args.text else ""
+    context = case_mod.thread_context(args.store, thread)
+    inherited_text = (context or {}).get("text", "") if not args.text else ""
     resolved_text = args.text or inherited_text
     if not resolved_text:
         # The no-input demo cannot supply a description for an actual request.
         has_request_input = any(value is not None for value in (
             args.thread, args.position, args.confirmed_by, args.quantity,
         ))
-        if has_request_input or _case_has_no_text(args, thread):
+        if has_request_input or context is not None:
             print(json.dumps({"error": "no case description available; pass --text or check --thread",
                               "code": "text_required", "thread": thread},
                              ensure_ascii=False))
@@ -800,15 +705,9 @@ def cmd_request(args) -> int:
         # empty string here made a first-run lookup unparseable.
         "requested_text": resolved_text,
         "requested_text_inherited": bool(inherited_text),
-        # Same rule as the version: never substitute a default for an
-        # unresolved configuration. A case whose 0300 claim was refused must stay
-        # refused until someone resolves it, not silently succeed against 0200.
-        "requested_configuration": args.configuration or _inherited_configuration(args, thread),
-        # Do NOT default the version to issue-B. When a case is being
-        # supplemented the version must stay whatever that case already bound,
-        # otherwise "just add the position" silently switches a 2003 case to
-        # issue-B and the draft cites a different edition than the engineer saw.
-        "requested_version": args.version or _inherited_version(args, thread),
+        "requested_configuration": args.configuration or (context or {}).get("configuration"),
+        "requested_version": args.version or (context or {}).get("version"),
+        "clarification_version_supplied": bool(args.version),
         "budget_left": args.budget,
         "confirmed_by": args.confirmed_by,
         "selected_position": args.position,

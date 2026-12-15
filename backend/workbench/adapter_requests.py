@@ -49,144 +49,20 @@ from .adapter_audit_assets import (  # noqa: F401  (WorkbenchRefused is re-expor
 from .adapter_retrieval import _search_deterministic
 
 
-def _inherited_text(store_path, thread):
-    """The case's own latest observation text, for a supplement run.
-
-    Mirrors cli._inherited_text so the workbench and the accepted CLI cannot
-    disagree about what "just add the position" means.
-    """
-    if not thread:
-        return ""
-    path = Path(store_path)
-    if not path.is_file():
-        return ""
-    try:
-        conn = case.open_store_readonly(path)
-    except Exception:
-        return ""
-    try:
-        row = case.case_by_thread(conn, thread)
-        if row is None:
-            return ""
-        latest = case.latest_observation(conn, row["case_id"])
-        return (latest or {}).get("text_raw") or ""
-    except Exception:
-        return ""
-    finally:
-        conn.close()
-
-
-def _store_case_version(store_path, thread):
-    """The version the CASE ITSELF is bound to, read-only; None when unknown.
-
-    This mirrors graph._intake_observation's inheritance order
-    (bound_version -> pending_version -> requested_version) so the adapter can
-    resolve the edition the business layer will ACTUALLY run against instead of
-    guessing its own default.
-    """
-    if not thread:
-        return None
-    path = Path(store_path)
-    if not path.is_file():
-        return None
-    try:
-        conn = case.open_store_readonly(path)
-    except Exception:
-        return None
-    try:
-        row = case.case_by_thread(conn, thread)
-        if row is None:
-            return None
-        return (row["bound_version"] or row["pending_version"]
-                or row["requested_version"])
-    except Exception:
-        return None
-    finally:
-        conn.close()
-
-
-def _store_case_asset(store_path, thread):
-    if not thread:
-        return None
-    path = Path(store_path)
-    if not path.is_file():
-        return None
-    try:
-        conn = case.open_store_readonly(path)
-    except Exception:
-        return None
-    try:
-        row = case.case_by_thread(conn, thread)
-        if row is None:
-            return None
-        return row.get("asset_id")
-    except Exception:
-        return None
-    finally:
-        conn.close()
-
-
-def _store_case_configuration(store_path, thread):
-    """The configuration the CASE is bound to, read-only; None when unknown.
-
-    Same inheritance order as graph._intake_observation (bound_configuration ->
-    pending_configuration -> requested_configuration), so the adapter can predict
-    with the configuration the graph will ACTUALLY run with.
-    """
-    if not thread:
-        return None
-    path = Path(store_path)
-    if not path.is_file():
-        return None
-    try:
-        conn = case.open_store_readonly(path)
-    except Exception:
-        return None
-    try:
-        row = case.case_by_thread(conn, thread)
-        if row is None:
-            return None
-        return (row["bound_configuration"] or row["pending_configuration"]
-                or row["requested_configuration"])
-    except Exception:
-        return None
-    finally:
-        conn.close()
-
-
-def _resolve_run_version(store_path, thread, *, version, document_version_id):
-    """Resolve the edition ONCE, BEFORE any evidence decision.
-
-    R09 reacceptance3 P0 (the same defect twice, in two places): version
-    resolution used to happen at the POINT OF USE. Every use that said
-    "document_version_id or version" therefore invented the DEFAULT edition
-    (2003) whenever a resume inherited the version from the case, while the
-    graph inherited the case's real edition (issue-B). The two paths then
-    disagreed -- accepting a fully cancelled pair of fields and refusing a
-    correct one. One placeholder is resolved here and every later check,
-    including the graph payload, consumes THAT value.
-
-    Returns (version_text, version_id).
-    """
-    candidate = version
-    if candidate in (None, ""):
-        candidate = _store_case_version(store_path, thread)
+def _resolve_run_version(*, version, document_version_id, inherited_version=None):
+    """Resolve the requested edition once, before checking a citation."""
+    candidate = version or inherited_version
     try:
         version_id = evidence.resolve_version(candidate)
+        stated = evidence.resolve_version(document_version_id) if document_version_id else version_id
     except ValueError as exc:
-        raise WorkbenchRefused("unknown_document_version", str(exc),
-                               version=candidate) from exc
-    if document_version_id not in (None, ""):
-        stated = evidence.resolve_version(document_version_id)
-        if str(stated) != str(version_id):
-            # The caller's two statements disagree: the run is against one
-            # edition, the citation claims another.
-            raise WorkbenchRefused(
-                "citation_version_conflict",
-                "提交的证据版次与本次办理的版次不一致，拒绝出单",
-                run_version=version_id, citation_version=stated,
-                occurrence_id=None)
-    return (candidate if candidate not in (None, "") else version_id), version_id
+        raise WorkbenchRefused("unknown_document_version", str(exc), version=candidate) from exc
+    if str(stated) != str(version_id):
+        raise WorkbenchRefused(
+            "citation_version_conflict",
+            "提交的证据版次与本次办理的版次不一致，拒绝出单",
+            run_version=version_id, citation_version=stated, occurrence_id=None)
+    return candidate or version_id, version_id
 
 
 def _assert_citation_belongs(store_path, case_id, revision, *, version,
@@ -302,9 +178,10 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
     # prediction and the real confirmation looked at different queries -- and the
     # confirmation then picked a different row with nobody comparing it.
     # There is now ONE text for prediction and execution.
+    context = case.thread_context(store_path, thread) or {}
     inherited = False
     if not text:
-        text = _inherited_text(str(store_path), thread)
+        text = context.get("text", "")
         inherited = bool(text)
 
     # Resolve the edition ONCE, before ANY evidence decision or graph run.
@@ -318,16 +195,16 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
     if not (clarification_version_supplied or confirmed_by or occurrence_id or evidence_id or inherited):
         version = retrieve.version_from_text(text)
     version, run_version_id = _resolve_run_version(
-        store_path, thread, version=version,
-        document_version_id=document_version_id)
+        version=version, document_version_id=document_version_id,
+        inherited_version=context.get("version"))
 
     # R09 reacceptance5: the CONFIGURATION needed the same treatment. On a resume
     # that omitted it, the adapter's prediction ran with configuration=None while
     # the graph inherited the case's 630451-0200 -- two different contexts, and the
     # prediction ("which row will be confirmed?") was answering a question nobody
     # was about to ask. One value is resolved here and used by both.
-    configuration = configuration or _store_case_configuration(store_path, thread)
-    stored_asset = _store_case_asset(store_path, thread)
+    configuration = configuration or context.get("configuration")
+    stored_asset = context.get("asset_id")
     if stored_asset and asset_id and str(stored_asset) != str(asset_id):
         raise WorkbenchRefused(
             "case_asset_mismatch",

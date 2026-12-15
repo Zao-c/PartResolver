@@ -532,3 +532,56 @@ def test_w6_uses_local_readonly_connections_and_rechecks_cached_permission(tmp_p
         conn.execute("INSERT INTO business VALUES (1)")
         assert conn.execute("SELECT id FROM business").fetchone() == (1,)
     assert sqlite3.connect is original_connect
+
+
+@pytest.mark.parametrize("entry", ["cli", "web", "graph"])
+def test_pending_scope_is_inherited_until_engineer_resolves_it(tmp_path, capsys, entry):
+    from partresolver import case, cli
+    from runtime import graph
+
+    store = tmp_path / "business.sqlite"
+    thread = "T05-PENDING"
+    text = "料号 %s 位号 100" % WASHER
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        with closing(case.open_store(store)) as db:
+            cid = case.create_case(db, owner_principal="eng:demo", thread_id=thread)
+            case.add_observation(db, cid, "eng:demo", text)
+            case.set_binding(db, cid, bound_configuration=CONFIGURATION, bound_version="issue-B")
+            case.set_pending_binding(db, cid, requested_version="2003")
+
+        if entry == "cli":
+            assert cli.main(["request", "--store", str(store), "--thread", thread,
+                             "--principal", "tech:demo"]) == 0
+            import json
+            result = json.loads(capsys.readouterr().out)
+            reasons = result["reasons"]
+        elif entry == "web":
+            result = adapters.run_request(store, text="", thread=thread, principal_id="tech:demo")
+            reasons = [r["code"] for r in result["reasons"]]
+        else:
+            result = graph.build_graph(None, store).invoke({
+                "thread_id": thread, "principal_id": "tech:demo", "requested_text": text,
+                "budget_left": 8,
+            })
+            reasons = [r["code"] for r in result["reasons"]]
+        assert result["status"] == "NEEDS_EVIDENCE", result
+        assert "binding_requires_engineer" in reasons
+        assert _request_rows(store) == 0
+
+        with closing(case.open_store(store)) as db:
+            row = case.get_case(db, cid)
+            assert row["bound_version"] == "issue-B"
+            assert row["pending_version"] == "2003"
+
+        # An engineer can explicitly retain the trusted edition and resolve the claim.
+        resolved = graph.build_graph(None, store).invoke({
+            "thread_id": thread, "principal_id": "eng:demo", "requested_text": text,
+            "requested_version": "issue-B", "requested_configuration": CONFIGURATION,
+            "budget_left": 8,
+        })
+        assert resolved["status"] == "REVIEW_PENDING", resolved.get("reasons")
+        with closing(case.open_store(store)) as db:
+            row = case.get_case(db, cid)
+            assert row["bound_version"] == "issue-B"
+            assert row["pending_version"] is None
+        assert case.thread_context(store, thread)["version"] == "issue-B"
