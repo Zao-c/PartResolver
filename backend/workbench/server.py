@@ -331,6 +331,13 @@ class Handler(BaseHTTPRequestHandler):
             principal, parts["file"].get_filename(), title, edition, parts["file"].get_payload(decode=True))
         return self._send(200 if item["duplicate"] else 202, {"ok": True, "result": item})
 
+    def _audit_local_access(self):
+        if (self.server.server_address[0] not in p3_api.LOOPBACK_HOSTS
+                or self.client_address[0] not in p3_api.LOOPBACK_HOSTS
+                or not p3_api.local_host_header(self.headers.get("Host", ""))
+                or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+            raise adapters.WorkbenchRefused("local_only", "跨文档审查仅接受本机请求", status=403)
+
     def _audit_upload(self):
         """Excel cross-document audit: JSON path OR multipart upload.
 
@@ -343,10 +350,7 @@ class Handler(BaseHTTPRequestHandler):
         Only loopback and same-origin callers are accepted, because the body
         may name a workbook path inside the repository.
         """
-        if self.server.server_address[0] not in ("127.0.0.1", "::1"):
-            raise adapters.WorkbenchRefused("local_only", "跨文档审查仅在本机演示中开放")
-        if self.headers.get("Sec-Fetch-Site") == "cross-site":
-            raise adapters.WorkbenchRefused("same_origin_required", "请从本站发起审查")
+        self._audit_local_access()
         ctype = (self.headers.get("Content-Type") or "").strip()
         raw = b""
         length = self.headers.get("Content-Length") or ""
@@ -359,11 +363,11 @@ class Handler(BaseHTTPRequestHandler):
             raise adapters.WorkbenchRefused("upload_size", "审查请求超出大小上限")
         raw = self.rfile.read(size)
         if ctype.lower().startswith("multipart/form-data;"):
-            filename, content = audit_api.parse_multipart_workbook(raw, ctype)
+            filename, content, scope = audit_api.parse_multipart_workbook(raw, ctype, include_scope=True)
             # _audit_upload already carries the transport shape, so the envelope
             # returned by audit_api goes straight back to the browser unchanged.
             envelope = audit_api.handle_excel_bom_audit(
-                self.server.state.store_path, {}, upload_bytes=content)
+                self.server.state.store_path, {"scope": scope}, upload_bytes=content)
             envelope["result"]["workbook"]["name"] = filename
         else:
             try:
@@ -534,6 +538,10 @@ class Handler(BaseHTTPRequestHandler):
         if (path == "/api/product/documents" or path.startswith("/api/product/documents/")
                 or path.startswith("/api/product/parse-jobs/")):
             return self._document_get(path, query)
+
+        if path == "/api/audit/scopes":
+            self._audit_local_access()
+            return self._send(200, audit_api.handle_audit_scopes(store))
 
         if path == "/api/health":
             # Liveness only: is this process up and answering. Stays 200 even

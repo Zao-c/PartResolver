@@ -40,3 +40,27 @@ def test_workbook_archive_expansion_budget(tmp_path, monkeypatch):
     with pytest.raises(workbook_input.AuditInputError) as caught:
         workbook_input.inspect_workbook(path)
     assert caught.value.code == "workbook_resource_limit"
+
+
+def test_multipart_scope_roundtrip():
+    boundary = "audit-boundary"
+    raw = (
+        '--audit-boundary\r\nContent-Disposition: form-data; name="file"; filename="parts.xlsx"\r\n'
+        'Content-Type: application/octet-stream\r\n\r\nfixture\r\n'
+        '--audit-boundary\r\nContent-Disposition: form-data; name="scope"\r\n\r\n'
+        '{"document_id":"catalogue","document_version_id":"version-2","configuration_id":"base"}\r\n'
+        '--audit-boundary--\r\n'
+    ).encode()
+    filename, data, scope = audit_api.parse_multipart_workbook(
+        raw, "multipart/form-data; boundary=" + boundary, include_scope=True)
+    assert filename == "parts.xlsx"
+    assert data == b"fixture"
+    assert scope == {"document_id": "catalogue", "document_version_id": "version-2", "configuration_id": "base"}
+
+
+def test_scope_discovery_unavailable_without_catalogue(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit_api.config, "W3_VERSIONS_DB", tmp_path / "missing.sqlite")
+    with pytest.raises(WorkbenchRefused) as caught:
+        audit_api.handle_audit_scopes(tmp_path / "store.sqlite")
+    assert caught.value.code == "catalogue_unavailable"
+    assert caught.value.status == 503

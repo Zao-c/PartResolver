@@ -565,3 +565,69 @@ def test_audit_resource_bounds_sparse_columns(audit_catalogue):
 def test_audit_policy_invalid_values(policy):
     with pytest.raises(ValueError):
         audit.resolve_policy(policy)
+
+
+def test_audit_scope_isolates_catalogues_configurations_and_versions(audit_catalogue):
+    with sqlite3.connect(audit_catalogue) as db:
+        db.executescript("""
+            INSERT INTO source_document_version VALUES
+                ('other-v2', 'other-catalogue', 'B', 'active', NULL, 'other.pdf', 1, 1000),
+                ('version-1', 'catalogue', 'A', 'superseded', 'version-2', 'old.pdf', 1, 1000);
+            INSERT INTO bom_occurrence_v VALUES
+                ('other-line', '9999999999', '9999999999', 'Washer', 'A100', '10', 999, 'pc',
+                 1, '1', 'other-v2', 'base'),
+                ('other-config', '1234567890', '1234567890', 'Washer', 'A100', '10', 999, 'pc',
+                 1, '1', 'version-2', 'different'),
+                ('old-line', '5555555555', '5555555555', 'Washer', 'A100', '10', 999, 'pc',
+                 1, '1', 'version-1', 'base');
+        """)
+    data = _coverage_workbook([["1234567890", "Washer", 5], ["9999999999", "Washer", 2],
+                               ["5555555555", "Washer", 2]])
+    with pytest.raises(audit.AuditInputError) as caught:
+        audit.audit_workbook(data, db_path=audit_catalogue)
+    assert caught.value.code == "scope_required"
+    scope = {"document_id": "catalogue", "document_version_id": "version-2", "configuration_id": "base"}
+    report = audit.audit_workbook(data, db_path=audit_catalogue, scope=scope)
+    assert report.scope["document_id"] == "catalogue"
+    assert report.scope["configuration_id"] == "base"
+    assert report.scope["versions_checked"] == ["version-1", "version-2"]
+    assert report.scope["source_id"] == "SYN:TEST-CATALOGUE"
+    quantity = next(issue for issue in report.issues if issue.code == audit.QTY_EXCEEDS_BOM)
+    assert quantity.pdf["occurrence_id"] == "line-1"
+    assert quantity.detail["bom_quantity"] == 2
+    assert any(issue.code == audit.PART_NOT_FOUND for issue in report.issues)
+    assert "historical_only_parts" in report.coverage["reasons"]
+    assert report.coverage["review_ready"] is False
+    index = audit.EvidenceIndex(audit_catalogue, scope=scope)
+    try:
+        assert index.version_of_issue("B")["document_version_id"] == "version-2"
+        assert index.version_of_issue("other-v2") is None
+        assert index.pick_occurrence("5555555555", version_id="version-2") is None
+        assert index.occurrences("9999999999") == []
+        assert {row["configuration_id"] for row in index.occurrences("1234567890")} == {"base"}
+        with pytest.raises(audit.AuditInputError) as mismatch:
+            audit.audit_workbook(data, index=index, scope={"configuration_id": "different"})
+        assert mismatch.value.code == "scope_mismatch"
+    finally:
+        index.close()
+
+
+def test_audit_scope_requires_choice_for_two_active_versions(audit_catalogue):
+    with sqlite3.connect(audit_catalogue) as db:
+        db.executescript("""
+            INSERT INTO source_document_version VALUES
+                ('version-3', 'catalogue', 'C', 'active', NULL, 'new.pdf', 1, 1000);
+            INSERT INTO bom_occurrence_v VALUES
+                ('new-line', '1234567890', '1234567890', 'Washer', 'A100', '10', 9, 'pc',
+                 1, '1', 'version-3', 'base');
+        """)
+    data = _coverage_workbook([["1234567890", "Washer", 5]])
+    with pytest.raises(audit.AuditInputError) as caught:
+        audit.audit_workbook(data, db_path=audit_catalogue, scope={"document_id": "catalogue"})
+    assert caught.value.code == "scope_required"
+    report = audit.audit_workbook(data, db_path=audit_catalogue, scope={"document_version_id": "version-3"})
+    assert report.scope["document_version_id"] == "version-3"
+    assert report.issues == []
+    with pytest.raises(audit.AuditInputError) as unknown:
+        audit.audit_workbook(data, db_path=audit_catalogue, scope={"configuration_id": "missing"})
+    assert unknown.value.code == "scope_unavailable"

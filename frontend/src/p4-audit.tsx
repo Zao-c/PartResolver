@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Alert, Button, Tag } from "antd";
 import { FileExcelOutlined, FilePdfOutlined, PaperClipOutlined } from "@ant-design/icons";
 import { Title } from "./shared";
+import { useResource } from "./api";
 import { useDemoPost } from "./p4-api";
 
 const demoWorkbook = "backend/evaluation/fixtures/p2_procurement_audit.xlsx";
@@ -22,7 +23,23 @@ interface Finding {
   pdf: { pdf_file?: string | null; pdf_page?: number | null; occurrence_id?: string | null } | null;
 }
 
+interface CatalogueScope {
+  document_id: string;
+  document_version_id: string;
+  configuration_id: string;
+  issue?: string;
+}
+
+function scopeKey(scope: CatalogueScope) {
+  return JSON.stringify([scope.document_id, scope.document_version_id, scope.configuration_id]);
+}
+
+function scopeLabel(scope: CatalogueScope) {
+  return [scope.document_id, scope.issue || scope.document_version_id, scope.configuration_id].join(" / ");
+}
+
 interface AuditReport {
+  scope?: CatalogueScope & { source_id: string; versions_checked: string[] };
   workbook: { name: string; sheets: { sheet: string }[] };
   summary: Record<(typeof metrics)[number][0] | "elapsed_ms", number>;
   issues: Finding[];
@@ -38,6 +55,7 @@ const coverageReasons: Record<string, string> = {
   invalid_quantity: "部分数量需要人工校验",
   uncached_formulas: "存在待计算的公式，请重新计算并保存 Excel",
   no_auditable_rows: "请提供包含有效料号的采购记录",
+  historical_only_parts: "部分料号仅存在于历史版本，请核对当前生效目录",
 };
 
 function CoverageNotice({ coverage }: { coverage?: AuditReport["coverage"] }) {
@@ -71,6 +89,16 @@ function PdfEvidence({ finding }: { finding: Finding }) {
 
 export function CrossDocumentAudit() {
   const request = useDemoPost<AuditReport>("audit/excel-bom");
+  const scopes = useResource<{ source_id: string; scopes: CatalogueScope[] }>("audit/scopes", {});
+  const [selectedKey, setSelectedKey] = useState("");
+  const options = scopes.data?.scopes ?? [];
+  const selected = options.find(option => scopeKey(option) === selectedKey)
+    ?? (options.length === 1 ? options[0] : undefined);
+  const selectedScope = selected ? {
+    document_id: selected.document_id, document_version_id: selected.document_version_id,
+    configuration_id: selected.configuration_id,
+  } : undefined;
+  const canSubmit = Boolean(selectedScope && !request.loading);
   const [file, setFile] = useState<File>();
   const [expanded, setExpanded] = useState<number | null>(null);
   const validFile = file && /\.xlsx$/i.test(file.name);
@@ -79,21 +107,34 @@ export function CrossDocumentAudit() {
   return <div className="page p4-demo audit-workbench">
     <Title name="跨文档审表" description="采购料表 / 冻结 BOM 证据库" />
     <section className="surface audit-intake">
+      <div className="p4-form">
+        <label htmlFor="audit-scope">审查范围（目录 / 当前版次 / 配置）</label>
+        <select id="audit-scope" value={selected ? scopeKey(selected) : ""} disabled={request.loading || scopes.loading}
+          onChange={event => setSelectedKey(event.target.value)}>
+          <option value="">请选择审查范围</option>
+          {options.map(option => <option key={scopeKey(option)} value={scopeKey(option)}>{scopeLabel(option)}</option>)}
+        </select>
+        {scopes.loading && <p role="status">正在读取可用审查范围…</p>}
+        {scopes.error && <Alert type="warning" title={scopes.error.message}
+          action={<Button size="small" onClick={scopes.retry}>重试范围检查</Button>} />}
+        {!scopes.loading && !scopes.error && !selected && <p>请选择有效目录、版次及配置后开始审查。</p>}
+      </div>
       <form className="p4-actions" aria-label="上传采购料表" onSubmit={event => {
         event.preventDefault();
-        if (!validFile || request.loading) return;
+        if (!validFile || !canSubmit || !selectedScope) return;
         const body = new FormData();
         body.set("file", file);
+        body.set("scope", JSON.stringify(selectedScope));
         setExpanded(null);
         void request.submit(body);
       }}>
         <label htmlFor="audit-workbook"><PaperClipOutlined aria-hidden="true" /> 采购料表（.xlsx）</label>
         <input id="audit-workbook" type="file" accept=".xlsx" disabled={request.loading}
           onChange={event => setFile(event.currentTarget.files?.[0])} />
-        <Button htmlType="submit" type="primary" disabled={!validFile || request.loading}>上传并审表</Button>
-        <Button disabled={request.loading} onClick={() => {
+        <Button htmlType="submit" type="primary" disabled={!validFile || !canSubmit}>上传并审表</Button>
+        <Button disabled={!canSubmit} onClick={() => {
           setExpanded(null);
-          void request.submit({ path: demoWorkbook });
+          void request.submit({ path: demoWorkbook, scope: selectedScope });
         }}>加载演示料表（46 行 · 双 Sheet）</Button>
       </form>
       {file && !validFile && <Alert type="warning" title="请选择 .xlsx 文件" />}
@@ -103,6 +144,9 @@ export function CrossDocumentAudit() {
     </section>
     {report && <>
       <CoverageNotice coverage={report.coverage} />
+      {report.scope && <p className="meta">报告审查范围：{scopeLabel(report.scope)} · 来源 {report.scope.source_id}</p>}
+      {report.scope && selected && scopeKey(report.scope) !== scopeKey(selected) &&
+        <Alert type="warning" title="当前选择已变更，上方为此前范围的报告，请重新提交审查。" />}
       <div className="p4-metrics" aria-label="审表汇总">
         {metrics.map(([key, label]) => <dl className="surface" key={key}><dt>{key === "total_rows" && report.coverage?.status !== "COMPLETE" ? "已扫描行数" : label}</dt><dd>{report.summary[key]}</dd></dl>)}
       </div>

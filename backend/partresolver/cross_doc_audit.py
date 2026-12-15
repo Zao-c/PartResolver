@@ -44,7 +44,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import config
+from . import config, sources
+from . import audit_scope
 from . import audit_workbook_input as workbook_input
 from .audit_workbook_input import AuditInputError as AuditInputError
 
@@ -601,8 +602,12 @@ class EvidenceIndex:
     version lifecycle rows. The audit rules live in cross_doc_audit itself.
     """
 
-    def __init__(self, db_path, policy=None):
-        self.policy = policy or resolve_policy()
+    def __init__(self, db_path, policy=None, scope=None):
+        self.policy = resolve_policy(policy)
+        self.requested_scope = audit_scope.validate_scope(scope)
+        self.scope = None
+        self.source_id = None
+        self._ambiguous_issues = set()
         self.db_path = Path(db_path or config.W3_VERSIONS_DB)
         self.versions = []
         self.by_version = {}
@@ -623,43 +628,50 @@ class EvidenceIndex:
         return handle
 
     def _load(self):
+        source = sources.require_path(self.db_path, "read_local", "audit_scope")
+        self.source_id = source["source_id"]
         handle = self._connect()
         try:
+            self.scope = audit_scope.select_scope(
+                audit_scope.available_scopes(handle, self.policy["current_lifecycle_states"]),
+                self.requested_scope)
             for row in handle.execute(
                     "SELECT document_version_id, document_id, issue, lifecycle_state,"
                     " superseded_by, source_filename, page_count, source_bytes"
-                    " FROM source_document_version ORDER BY document_version_id"):
-                entry = {key: row[key] for key in row.keys()}
+                    " FROM source_document_version WHERE document_id=? ORDER BY document_version_id",
+                    (self.scope["document_id"],)):
+                entry = dict(row)
                 self.versions.append(entry)
                 self.by_version[entry["document_version_id"]] = entry
-                if entry.get("issue"):
-                    self.issue_lookup[normalize_header(entry["issue"])] = entry
-                if entry["document_version_id"]:
-                    self.issue_lookup[normalize_header(entry["document_version_id"])] = entry
-            self.current = self._pick_current()
+                for alias in (entry.get("issue"), entry.get("document_version_id")):
+                    key = normalize_header(alias)
+                    if not key or key in self._ambiguous_issues:
+                        continue
+                    previous = self.issue_lookup.get(key)
+                    if previous is not None and previous != entry:
+                        self._ambiguous_issues.add(key)
+                        self.issue_lookup.pop(key)
+                    else:
+                        self.issue_lookup[key] = entry
+            self.current = self.by_version[self.scope["document_version_id"]]
             self._load_occurrences(handle)
         finally:
             handle.close()
 
-    def _pick_current(self):
-        """The in-force issue, decided from lifecycle_state / superseded_by only."""
-        states = tuple(self.policy.get("current_lifecycle_states") or ())
-        open_versions = [entry for entry in self.versions if not entry.get("superseded_by")]
-        for entry in open_versions:
-            if entry.get("lifecycle_state") in states:
-                return entry
-        if open_versions:
-            return open_versions[0]
-        return self.versions[-1] if self.versions else None
+    def scope_metadata(self):
+        return {**self.scope, "source_id": self.source_id,
+                "versions_checked": [entry["document_version_id"] for entry in self.versions]}
 
     def _load_occurrences(self, handle):
         query = (
             "SELECT occurrence_id, part_number, part_number_raw, description,"
             " assembly_number, bom_pos, quantity, unit, pdf_page, printed_page,"
             " document_version_id, configuration_id"
-            " FROM bom_occurrence_v"
+            " FROM bom_occurrence_v WHERE document_version_id IN"
+            " (SELECT document_version_id FROM source_document_version WHERE document_id=?)"
+            " AND configuration_id=?"
             " ORDER BY document_version_id, assembly_number, bom_pos, occurrence_id")
-        for row in handle.execute(query):
+        for row in handle.execute(query, (self.scope["document_id"], self.scope["configuration_id"])):
             entry = {key: row[key] for key in row.keys()}
             entry["part_key"] = self.part_key(entry.get("part_number"))
             raw = normalize_part(entry.get("part_number_raw"))
@@ -685,15 +697,12 @@ class EvidenceIndex:
         key = normalize_header(declared)
         if not key:
             return None
-        return self.issue_lookup.get(key)
+        return self.by_version.get(str(declared)) or self.issue_lookup.get(key)
 
     def is_current(self, version):
         if version is None or self.current is None:
             return None
-        states = tuple(self.policy.get("current_lifecycle_states") or ())
-        if version.get("superseded_by"):
-            return False
-        return version.get("lifecycle_state") in states
+        return version.get("document_version_id") == self.current["document_version_id"]
 
     def occurrences(self, part_key, version_id=None):
         found = self.by_part.get(part_key) or []
@@ -742,7 +751,7 @@ class EvidenceIndex:
         is worse than no citation, which is why completeness outranks page
         order here.
         """
-        pool = self.occurrences(part_key, version_id) or self.occurrences(part_key)
+        pool = self.occurrences(part_key, version_id)
         if not pool:
             return None
         prefer_current = self.current["document_version_id"] if self.current else None
@@ -773,6 +782,10 @@ class EvidenceIndex:
 
     def evidence_of(self, occurrence):
         if not occurrence:
+            return None
+        if (occurrence.get("document_version_id") not in self.by_version
+                or occurrence.get("configuration_id") != self.scope["configuration_id"]
+                or occurrence not in self.occurrences(occurrence.get("part_key"), occurrence.get("document_version_id"))):
             return None
         if self._conn is None:
             self._conn = self._connect()
@@ -868,6 +881,7 @@ class AuditReport:
     policy: Dict[str, Any]
     elapsed_ms: float = 0.0
     coverage: Dict[str, Any] = field(default_factory=dict)
+    scope: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self):
         return {
@@ -876,6 +890,7 @@ class AuditReport:
             "issues": [issue.to_dict() for issue in self.issues],
             "diagnostics": self.diagnostics,
             "coverage": self.coverage,
+            "scope": self.scope,
             "policy": self.policy,
         }
 
@@ -934,6 +949,7 @@ class _Auditor:
             "current_version": None,
             "current_issue": None,
             "version_count": len(index.versions),
+            "historical_only_rows": [],
         }
 
     # -- citation --------------------------------------------------------
@@ -1006,6 +1022,8 @@ class _Auditor:
         """
         current = self.index.current or {}
         return {
+            "document_id": self.index.scope["document_id"],
+            "configuration_id": self.index.scope["configuration_id"],
             "dictionary_size": len(self.index.part_pool),
             "versions_checked": [entry.get("issue") for entry in self.index.versions],
             "current_version_id": current.get("document_version_id"),
@@ -1049,7 +1067,8 @@ class _Auditor:
         caller falls back to an honest absent trace.
         """
         occurrence = self.index.pick_occurrence(
-            candidate_part, row["values"].get("assembly"), row["values"].get("position"))
+            candidate_part, row["values"].get("assembly"), row["values"].get("position"),
+            self.index.scope["document_version_id"])
         if occurrence is None:
             return None, "candidate_has_no_bom_row"
         written_assembly = self.index.part_key(row["values"].get("assembly"))
@@ -1284,6 +1303,9 @@ class _Auditor:
         if self.policy.get("require_digit_in_part_number") and not any(ch.isdigit() for ch in part_key):
             self.diagnostics["rows_skipped_no_digit"] += 1
             return found
+        if (self.index.occurrences(part_key) and not self.index.occurrences(
+                part_key, self.index.scope["document_version_id"])):
+            self.diagnostics["historical_only_rows"].append({"sheet": row["sheet"], "row": row["row"]})
         identity = self._check_part_identity(row, part_key)
         if identity is not None:
             found.append(identity)
@@ -1366,7 +1388,7 @@ def read_rows(workbook, policy):
     return records(), sheets
 
 
-def audit_workbook(source, db_path=None, policy=None, index=None):
+def audit_workbook(source, db_path=None, policy=None, index=None, *, scope=None):
     """Audit one workbook against the frozen BOM library.
 
     source : a path, the raw .xlsx bytes, or a binary stream.
@@ -1374,6 +1396,8 @@ def audit_workbook(source, db_path=None, policy=None, index=None):
     policy : mapping merged over DEFAULT_POLICY (thresholds, severities).
     index  : a prebuilt EvidenceIndex, so a batch of workbooks loads the
              library once instead of per file.
+    scope  : document_id, document_version_id, configuration_id; automatic
+             resolution is permitted only when exactly one valid scope remains.
     """
     started = time.perf_counter()
     resolved = resolve_policy(policy)
@@ -1385,8 +1409,16 @@ def audit_workbook(source, db_path=None, policy=None, index=None):
     sheets = []
     try:
         if index is None:
-            index = EvidenceIndex(db_path, resolved)
+            index = EvidenceIndex(db_path, resolved, scope=scope)
         else:
+            requested = audit_scope.validate_scope(scope)
+            if any(index.scope[key] != value for key, value in requested.items()):
+                raise AuditInputError("scope_mismatch", "预加载证据索引与请求范围不一致")
+            if db_path is not None and Path(db_path).resolve() != index.db_path.resolve():
+                raise AuditInputError("scope_mismatch", "预加载证据索引与请求证据库不一致")
+            if any(index.policy[key] != resolved[key] for key in
+                   ("current_lifecycle_states", "strip_raw_prefixes")):
+                raise AuditInputError("scope_mismatch", "索引策略已变化，请重建证据索引")
             index.policy = resolved
         auditor = _Auditor(index, resolved)
         auditor.diagnostics["current_version"] = (index.current or {}).get("document_version_id")
@@ -1434,6 +1466,8 @@ def audit_workbook(source, db_path=None, policy=None, index=None):
         reasons.append("invalid_quantity")
     if input_stats["formulas_without_cache"]:
         reasons.append("uncached_formulas")
+    if auditor.diagnostics["historical_only_rows"]:
+        reasons.append("historical_only_parts")
     if rows_audited == 0:
         reasons.append("no_auditable_rows")
     status = "INVALID" if rows_audited == 0 else ("PARTIAL" if reasons else "COMPLETE")
@@ -1485,6 +1519,7 @@ def audit_workbook(source, db_path=None, policy=None, index=None):
         diagnostics=auditor.diagnostics,
         policy=dict(resolved, severity=dict(resolved["severity"])),
         coverage=coverage,
+        scope=index.scope_metadata(),
     )
     report.elapsed_ms = _now_ms(started)
     return report

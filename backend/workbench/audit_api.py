@@ -26,11 +26,13 @@ upload form is size-capped before a workbook parser ever sees the bytes.
 """
 from __future__ import annotations
 
+import json
+import sqlite3
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1]
 
-from partresolver import config, sources  # noqa: E402
+from partresolver import audit_scope, config, sources  # noqa: E402
 from partresolver import cross_doc_audit as audit  # noqa: E402
 from runtime import observability  # noqa: E402
 from .adapters import WorkbenchRefused  # noqa: E402
@@ -123,6 +125,20 @@ def _audit_scope(db_path):
     }
 
 
+def handle_audit_scopes(store, body=None):
+    """Discover only eligible scopes in the configured, authorized evidence DB."""
+    _principal_of(store, body)
+    if not Path(config.W3_VERSIONS_DB).is_file():
+        raise WorkbenchRefused("catalogue_unavailable", "审表需要已登记的 BOM 证据库，请配置授权资料后重试", status=503)
+    try:
+        result = audit_scope.list_scopes(config.W3_VERSIONS_DB, audit.DEFAULT_POLICY["current_lifecycle_states"])
+    except sources.SourceNotAuthorized:
+        raise WorkbenchRefused("source_not_authorized", "当前证据库未授权读取", status=403)
+    except (OSError, sqlite3.Error) as exc:
+        raise WorkbenchRefused("catalogue_unavailable", "请检查证据库结构与配置", status=503) from exc
+    return {"ok": True, "result": result}
+
+
 def handle_excel_bom_audit(store, body, upload_bytes=None):
     """POST /api/audit/excel-bom -> {"ok": True, "result": {...}}.
 
@@ -157,7 +173,7 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
             raise WorkbenchRefused("catalogue_unavailable", "审表需要已登记的 BOM 证据库，请配置授权资料后重试", status=503)
         try:
             with observability.stage("retrieval_ms"):
-                report = audit.audit_workbook(source, db_path=db_path, policy=policy)
+                report = audit.audit_workbook(source, db_path=db_path, policy=policy, scope=body.get("scope"))
         except sources.SourceNotAuthorized:
             raise WorkbenchRefused("source_not_authorized", "当前证据库未授权读取", status=403)
         except audit.AuditInputError as exc:
@@ -181,7 +197,7 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
         "diagnostics": payload["diagnostics"],
         "coverage": payload["coverage"],
         "policy": payload["policy"],
-        "scope": _audit_scope(db_path),
+        "scope": {**_audit_scope(db_path), **payload["scope"]},
         "principal": principal,
         "request_id": request_id,
         "latency_ms": latency_ms,
@@ -191,7 +207,7 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
     return {"ok": True, "result": result}
 
 
-def parse_multipart_workbook(raw_body, content_type):
+def parse_multipart_workbook(raw_body, content_type, *, include_scope=False):
     """Minimal multipart reader for the upload form -> (filename, bytes).
 
     Kept here instead of in server.py so the coordinator can wire the route
@@ -211,16 +227,29 @@ def parse_multipart_workbook(raw_body, content_type):
         ("Content-Type: " + ctype + "\r\nMIME-Version: 1.0\r\n\r\n").encode("ascii")
         + bytes(raw_body))
     filename, content = None, None
+    scope = None
+    seen_scope = False
     for part in message.iter_parts():
         name = part.get_param("name", header="Content-Disposition")
-        if name != "file":
-            continue
-        filename = part.get_filename()
-        content = part.get_payload(decode=True)
-        break
+        if name == "file":
+            if filename is not None:
+                raise WorkbenchRefused("invalid_multipart", "每次审表须上传一个文件")
+            filename = part.get_filename()
+            content = part.get_payload(decode=True)
+        elif name == "scope" and include_scope:
+            if seen_scope:
+                raise WorkbenchRefused("invalid_scope", "每次审表须选择一个范围")
+            seen_scope = True
+            raw_scope = part.get_payload(decode=True) or b""
+            if len(raw_scope) > 4096:
+                raise WorkbenchRefused("invalid_scope", "范围参数超出长度限制")
+            try:
+                scope = audit_scope.validate_scope(json.loads(raw_scope.decode("utf-8")))
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise WorkbenchRefused("invalid_scope", "请提供有效审查范围") from exc
     if not filename or content is None:
         raise WorkbenchRefused("invalid_multipart", "上传字段缺少 file")
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED_SUFFIXES:
         raise WorkbenchRefused("workbook_format", "仅支持 .xlsx/.xlsm，收到 %r" % suffix)
-    return filename, content
+    return (filename, content, scope) if include_scope else (filename, content)
