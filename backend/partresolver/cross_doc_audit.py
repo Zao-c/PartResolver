@@ -533,13 +533,20 @@ class _Auditor:
         # The part may also have been retired from the current issue.
         current_rows = self.index.occurrences(part_key, current["document_version_id"]) if current else []
         old_rows = self.index.occurrences(part_key, version["document_version_id"])
+        assembly, position = row["values"].get("assembly"), row["values"].get("position")
+        old_matches = self.index.matching_occurrences(part_key, assembly, position, version["document_version_id"])
+        new_matches = self.index.matching_occurrences(part_key, assembly, position, current["document_version_id"])
         changed = {}
-        if old_rows and current_rows:
-            old_row, new_row = old_rows[0], current_rows[0]
-            if old_row.get("quantity") != new_row.get("quantity"):
-                changed["quantity"] = [old_row.get("quantity"), new_row.get("quantity")]
-            if normalize_description(old_row.get("description")) != normalize_description(new_row.get("description")):
-                changed["description"] = [old_row.get("description"), new_row.get("description")]
+        # A field change requires one unambiguous occurrence at the same physical location.
+        if len(old_matches) == len(new_matches) == 1:
+            old_row, new_row = old_matches[0], new_matches[0]
+            old_location = tuple(normalize_part(old_row.get(key)) for key in ("assembly_number", "bom_pos"))
+            new_location = tuple(normalize_part(new_row.get(key)) for key in ("assembly_number", "bom_pos"))
+            if all(old_location) and old_location == new_location:
+                if old_row.get("quantity") != new_row.get("quantity"):
+                    changed["quantity"] = [old_row.get("quantity"), new_row.get("quantity")]
+                if normalize_description(old_row.get("description")) != normalize_description(new_row.get("description")):
+                    changed["description"] = [old_row.get("description"), new_row.get("description")]
         reason = "part_retired_from_current_issue" if (old_rows and not current_rows) else (
             "part_changed_in_current_issue" if changed else "issue_superseded")
         # Escalation is a policy decision, not a branch: a part that actually
@@ -547,9 +554,7 @@ class _Auditor:
         severity = self.policy["severity"][ISSUE_OUTDATED]
         if self.policy.get("issue_outdated_escalates_on_change") and (changed or (old_rows and not current_rows)):
             severity = self.policy.get("issue_outdated_escalated_severity") or severity
-        cited = self.index.pick_occurrence(
-            part_key, row["values"].get("assembly"), row["values"].get("position"),
-            (current or version)["document_version_id"])
+        cited = self.index.pick_occurrence(part_key, assembly, position, current["document_version_id"])
         issue = self._finding(
             ISSUE_OUTDATED,
             "引用版次 %r 已失效（lifecycle_state=%r, superseded_by=%r），当前有效版次为 %r"
