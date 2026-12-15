@@ -96,8 +96,9 @@ jobs:
           PR_OFFLINE_ONLY: "1"
           PR_AUDIT_CATALOGUE: synthetic
           PR_FRONTEND_URL: http://127.0.0.1:8765
+          P4_SCREENSHOT_DIR: ${{ github.workspace }}/.artifacts/demo/screenshots
         run: |
-          mkdir -p .artifacts/runtime
+          mkdir -p .artifacts/runtime "$P4_SCREENSHOT_DIR"
           python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/e2e.sqlite --port 8765 > .artifacts/runtime/e2e-server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
@@ -107,6 +108,12 @@ jobs:
           done
           curl --fail --silent http://127.0.0.1:8765/api/ready
           npm --prefix frontend run test:e2e -- p4-audit-chatbi-rag.spec.ts public-audit-state.spec.ts synthetic-audit.spec.ts public-evidence-state.spec.ts public-navigation-state.spec.ts public-request-recovery.spec.ts public-business-ui.spec.ts public-pdf-viewer.spec.ts --grep "PDF viewer|business UI|request action recovery|document polling|audit navigation|runs ChatBI examples|shows grounded PDF|audit result belongs|audits original synthetic|evidence selection|draft quantity belongs"
+      - name: Upload demo screenshots from passing public browser tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-screenshots
+          path: .artifacts/demo/screenshots/*.png
+          if-no-files-found: error
       - name: Upload browser failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4

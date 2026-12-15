@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -7,7 +7,10 @@ const workbook = fileURLToPath(new URL("../../backend/evaluation/fixtures/p2_pro
 
 async function capture(page: Page, name: string) {
   const directory = process.env.P4_SCREENSHOT_DIR;
-  if (directory) await page.screenshot({ path: join(directory, name + ".png") });
+  if (directory) {
+    await mkdir(directory, { recursive: true });
+    await page.screenshot({ path: join(directory, name + ".png") });
+  }
 }
 
 async function postResult(page: Page, route: string, click: () => Promise<void>) {
@@ -84,6 +87,7 @@ test("runs ChatBI examples, enforces scope and shows execution-only preflight", 
   const refused = await query("越权拦截");
   expect(refused.refusal_code).toBe("UNAUTHORIZED_TABLE");
   await expect(page.getByText("已拒绝 · UNAUTHORIZED_TABLE")).toBeVisible();
+  await capture(page, "p4-chatbi-refusal");
   await expect(page.getByRole("alert").filter({ hasText: "UNAUTHORIZED_TABLE" })).toContainText(refused.repair_hint.suggestion);
   const preview = await query("预检执行计划");
   expect(preview.dry_run).toBe(true);

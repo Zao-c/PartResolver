@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
 
 test("audits original synthetic catalogue over real HTTP and opens PDF evidence", async ({ page }) => {
   test.skip(process.env.PR_AUDIT_CATALOGUE !== "synthetic", "requires generated synthetic audit bundle");
@@ -25,4 +27,10 @@ test("audits original synthetic catalogue over real HTTP and opens PDF evidence"
   expect(pdf.ok()).toBeTruthy();
   expect(pdf.headers()["content-type"]).toContain("application/pdf");
   expect((await pdf.body()).subarray(0, 5).toString()).toBe("%PDF-");
+  const directory = process.env.P4_SCREENSHOT_DIR;
+  if (directory) {
+    await mkdir(directory, { recursive: true });
+    await evidence.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(directory, "synthetic-audit.png"), fullPage: false });
+  }
 });
