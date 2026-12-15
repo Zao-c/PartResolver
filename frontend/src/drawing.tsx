@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Input, Modal, Select, Table, Tag } from "antd";
 import { AimOutlined, MinusOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, isCitable, useResource, type AssemblyLink, type Catalogue, type Draft, type Drawing, type Preview, type Row, type Scope, type Sheet } from "./api";
+import { api, citesRow, useResource, type AssemblyLink, type Catalogue, type Draft, type Drawing, type Preview, type Row, type Scope, type Sheet } from "./api";
 import { AssemblyHierarchy, BatchDrawingCheck, DrawingCandidates } from "./drawing-review";
 import { LoadState, Title, usePrincipal } from "./shared";
 
@@ -81,8 +81,7 @@ function DraftAction({ row, citation, scope, enabled, prefill }: { row: Row; cit
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const valid = /^[1-9]\d{0,5}$/.test(quantity);
-  const ready = enabled && citation && isCitable(citation)
-    && citation.evidence_id === row.evidence_id && citation.document_version_id === row.document_version_id;
+  const ready = enabled && citation && citesRow(citation, row);
   async function submit() {
     if (!ready || !valid || saving) return;
     const key = ["pr-draft", scope.principal, scope.configuration, scope.asset_id || "", row.occurrence_id, quantity].join(":");
@@ -158,7 +157,6 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
   const table = useRef<HTMLDivElement>(null);
 
   const [preview, setPreview] = useState<{ key: string; sequence: number }>();
-  const [sequence, setSequence] = useState(0);
   const candidatePage = sheetMode === "drawing" && drawing.data?.disambiguation
     && drawing.data.candidates.includes(requestedCandidate) ? requestedCandidate : undefined;
   const contextKey = [principal, version, configuration, assembly, entry, sheetMode, candidatePage].join("/");
@@ -190,13 +188,18 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
   }, [contextKey]);
   function update(next: Record<string, string | null>) {
     const updated = new URLSearchParams(params);
+    // The assistant quantity belongs to the original row and scope.
+    if (["version", "configuration", "occurrence"].some(key => key in next && next[key] !== params.get(key))) {
+      updated.delete("draft");
+    }
     for (const [key, value] of Object.entries(next)) value == null ? updated.delete(key) : updated.set(key, value);
     setParams(updated);
   }
   function chooseAssembly(value: string, source?: AssemblyLink) {
     const updated = new URLSearchParams(params);
     updated.set("configuration", configuration); updated.set("version", version);
-    updated.delete("occurrence"); updated.delete("candidate"); updated.set("sheet", source ? "bom" : "drawing");
+    updated.delete("occurrence"); updated.delete("candidate"); updated.delete("draft");
+    updated.set("sheet", source ? "bom" : "drawing");
     if (source) {
       updated.set("occurrence", source.node_id);
       setBomFilter(""); setBomNavigation(undefined);
@@ -281,7 +284,7 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
               <Button className="mono" type={sheetMode === "bom" ? "primary" : "default"}
                 onClick={() => update({ sheet: "bom", candidate: null })}>BOM {row?.pdf_page || drawing.data.bom_pdf_page || "—"}</Button>
               {sheetReady && onOriginalDrawing && row && <Button onClick={() => {
-                setSequence(sequence + 1); setPreview({ key: previewKey, sequence: sequence + 1 });
+                setPreview(previous => ({ key: previewKey, sequence: (previous?.sequence ?? 0) + 1 }));
               }}>预览引线</Button>}
             </div>
             <DrawingCandidates drawing={drawing.data} selected={candidatePage}
@@ -325,9 +328,9 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
             <dt>图纸证据</dt><dd className="mono">{drawing.data?.drawing_pdf_page ? "PDF " + drawing.data.drawing_pdf_page + " 页" : "待核验"}</dd>
             <dt>BOM 证据</dt><dd className="mono">PDF {row.pdf_page} 页</dd><dt>装配配置</dt><dd className="mono">{configuration}</dd></dl>
           <LoadState {...citation} />
-          {citation.data && isCitable(citation.data) && <details className="evidence-detail"><summary>证据详情</summary>
+          {citation.data && citesRow(citation.data, row) && <details className="evidence-detail"><summary>证据详情</summary>
             <p className="mono">{citation.data.document_id}</p><p className="mono">{citation.data.evidence_id}</p></details>}
-          <DraftAction key={row.occurrence_id + configuration + ":" + (draftQuantity || "")} row={row} scope={scope}
+          <DraftAction key={JSON.stringify([scope.principal, version, configuration, asset, row.occurrence_id, draftQuantity])} row={row} scope={scope}
             citation={citation.data} enabled={canApprove} prefill={draftQuantity} /></>}
           {row && draftQuantity ? <p className="meta">申请数量已按助手输入预填 {draftQuantity}，请核对后显式确认。</p> : null}
       </aside>

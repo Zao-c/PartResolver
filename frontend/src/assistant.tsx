@@ -3,7 +3,7 @@ import { Alert, Button, Empty, Select, Spin } from "antd";
 import { Bubble, Conversations, Sender } from "@ant-design/x";
 import { FileTextOutlined, PlusOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, drawingUrl, isCitable, useResource, type Catalogue, type Choice, type Row, type Scope, type Search } from "./api";
+import { api, drawingUrl, citesRow, useResource, type Catalogue, type Choice, type Row, type Scope, type Search } from "./api";
 import { LoadState, ReadinessNotice, Title, usePrincipal, useReadiness } from "./shared";
 
 type Turn = { id: string; text: string; scope: Scope; answer?: Search; chosen?: Row; error?: string };
@@ -45,8 +45,7 @@ function parseRequestedQuantity(text: string): { quantity?: number; invalid?: st
   if (!match) return {};
   const raw = (match[1] || match[2] || "").trim();
   if (!/^[1-9]\d{0,5}$/.test(raw)) return { invalid: raw };
-  const value = Number(raw);
-  return Number.isInteger(value) && value > 0 && value <= 999999 ? { quantity: value } : { invalid: raw };
+  return { quantity: Number(raw) };
 }
 export function Assistant() {
   const principal = usePrincipal();
@@ -92,8 +91,12 @@ export function Assistant() {
   const lastAnswer = [...(active?.turns || [])].reverse().find(turn => turn.answer && scopeOf(turn.scope) === activeScope);
   const candidates = lastAnswer?.answer?.candidates || [];
   const choices = lastAnswer?.answer?.position_options || [];
+  function cancelPending() {
+    controller.current?.abort();
+    setBusy(false);
+  }
   function changeSession(id?: string) {
-    controller.current?.abort(); setBusy(false); setInput(""); setHeld("");
+    cancelPending(); setInput(""); setHeld("");
     navigate(id ? "/assistant/" + id : "/assistant");
   }
   function write(id: string, turn: Turn) {
@@ -111,11 +114,12 @@ export function Assistant() {
     try {
       const row = candidate || await api<Row>("row", { ...turn.scope, assembly: choice.assembly_number, position: choice.bom_position }, run.signal);
       const citation = await api<Row>("evidence", { ...turn.scope, occurrence: row.occurrence_id }, run.signal);
-      if (!isCitable(citation) || citation.evidence_id !== row.evidence_id || citation.document_version_id !== row.document_version_id) {
+      if (run.signal.aborted) return undefined;
+      if (!citesRow(citation, row)) {
         throw new Error("当前版次与物料证据不一致，请重新查询。");
       }
       const chosen = { ...row, ...citation };
-      if (!run.signal.aborted) write(active.id, { ...turn, chosen, error: undefined });
+      write(active.id, { ...turn, chosen, error: undefined });
       return chosen;
     } catch (error) {
       if (!run.signal.aborted) write(active.id, { ...turn, error: (error as Error).message });
@@ -207,10 +211,10 @@ export function Assistant() {
       </aside>
       <section className="chat-main">
         <div className="chat-scope">
-          <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="手册版次" value={version} options={options} onChange={setVersion} />
-          <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="设备配置" value={configuration} onChange={setConfiguration}
+          <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="手册版次" value={version} options={options} onChange={value => { cancelPending(); setVersion(value); }} />
+          <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="设备配置" value={configuration} onChange={value => { cancelPending(); setConfiguration(value); }}
             options={(catalog.data?.configurations || []).map(value => ({ value, label: "配置 " + value }))} />
-          <Select aria-label="设备资产" value={asset} onChange={setAsset} options={[
+          <Select aria-label="设备资产" value={asset} onChange={value => { cancelPending(); setAsset(value); }} options={[
             { value: "", label: "不限资产" }, ...(assets.data?.assets || []).map(item => ({ value: item.asset_id, label: item.asset_id })),
           ]} />
         </div>
@@ -254,9 +258,7 @@ export function Assistant() {
            rendered, so a draft typed before the outage remains visible while sending is refused. */}
         <Sender value={input} onChange={setInput} disabled={disabledSend}
           onSubmit={(message) => ask(typeof message === "string" && message ? message : input)}
-          placeholder={disabledSend ? "备件目录未就绪：已输入内容会保留，恢复后可发送" : "输入料号、位号或维修描述"} loading={busy} onCancel={() => {
-            controller.current?.abort(); setBusy(false);
-          }} /></div>
+          placeholder={disabledSend ? "备件目录未就绪：已输入内容会保留，恢复后可发送" : "输入料号、位号或维修描述"} loading={busy} onCancel={cancelPending} /></div>
       </section>
     </div>
   </div>;
