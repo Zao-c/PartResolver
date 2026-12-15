@@ -18,13 +18,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      # One install command instead of four hand-assembled ones: the package
-      # metadata is now the single place that declares what the code needs.
-      # "eval" pulls in LangGraph, which the P3/P3.5/P4 harnesses import.
-      - name: Install the package (editable) with dev and eval extras
+      - name: Install pinned public backend dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,eval]"
+          python -m pip install -c constraints-ci-py311.txt -e ".[dev]"
+          python -m pip check
 
       # Undefined names and unused imports are the class of defect that unit
       # tests only catch if they happen to execute the line.
@@ -73,8 +70,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install public backend dependencies
-        run: python -m pip install -e ".[dev,eval]"
+      - name: Install pinned public backend dependencies
+        run: |
+          python -m pip install -c constraints-ci-py311.txt -e ".[dev]"
+          python -m pip check
       - name: Install Playwright Chromium
         run: cd frontend && npx playwright install --with-deps chromium
       - name: Generate original synthetic audit data
