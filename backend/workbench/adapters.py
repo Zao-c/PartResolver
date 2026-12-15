@@ -1,48 +1,7 @@
 # -*- coding: utf-8 -*-
-"""R09 workbench adapters: a THIN FACADE over three flat sub-modules.
+"""Stable workbench API over retrieval, request and audit/asset adapters.
 
-Design rule (the whole point of this module)
--------------------------------------------
-This file contains NO business rules and now almost no code. Every decision --
-who may confirm, who may approve, whether a part is citable, whether a draft is
-allowed, whether a delivery is gated -- is still made by partresolver.policy /
-request / approval / dispatch / runtime.graph, exactly as R01-R07 were accepted.
-
-What the adapter adds is only the transport shape:
-  * a stable JSON envelope for the three-column UI,
-  * read projections (candidates, BOM rows, drawing page) that the browser needs,
-  * an allow-list that refuses to let the browser name its own principal.
-
-The one thing the adapter must NOT do is trust the client. A browser can post any
-    {"principal_id": "eng:demo"}
-so the server resolves the role from policy.PRINCIPALS and ignores any client
-claim about permissions.
-
-Split (Wave 5, pure structural refactor -- behaviour unchanged)
--------------------------------------------------------------
-The 1,951-line single file became three flat, single-responsibility modules plus
-this facade. The dependency direction is strictly one-way, so there is no import
-cycle and every module can be read top-to-bottom on its own:
-
-    adapter_audit_assets      permissions, store handles, audit and asset views
-          ^
-    adapter_retrieval         candidates, BOM rows, drawing evidence, catalogue
-          ^
-    adapter_requests          run_request, approval, product request queue
-          ^
-    adapters (this facade)    re-exports every name callers already import
-
-Why the facade re-exports PRIVATE names as well
------------------------------------------------
-Tests and the server reach into this module by attribute -- for example
-``monkeypatch.setattr(adapters, "run_request", ...)`` in test_product_workbench.py
-and ``monkeypatch.setattr("workbench.adapters.search_candidates", ...)`` in
-test_http_ops_hygiene.py. Those patches only take effect if the object stored on
-THIS module is the same object the server calls, so the re-export must be a direct
-``from ... import name`` (identity preserved) rather than a wrapper function. The
-same reasoning applies to ``_search_deterministic``, ``_position_options``,
-``_predict_confirmed_occurrence``, ``REQUEST_ACTIONS`` and ``WorkbenchRefused``,
-which the tests import by name.
+Direct re-exports preserve the existing server and test entry points.
 """
 from __future__ import annotations
 

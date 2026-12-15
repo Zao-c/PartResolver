@@ -1,35 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Checkpointer factory: one place that decides where state persists.
-
-Backend choice (documented, not hidden)
----------------------------------------
-M20 planned PostgreSQL + PostgresSaver. This machine has no PostgreSQL server and
-no psycopg, so R03 uses SqliteSaver. The checkpoint CONTRACT (durable across
-processes, keyed by thread_id) is identical; only the backend differs.
-
-Switching to Postgres later means changing the branch below, nothing else:
-    if backend == "postgres": use langgraph.checkpoint.postgres.PostgresSaver
-"""
+"""SQLite checkpointer and optional PostgreSQL backend."""
 from __future__ import annotations
 
-import importlib.util
 import os
 import json
 import sqlite3
-import sys
 from contextlib import closing
 from pathlib import Path
 
 LEGACY_APP = Path(__file__).resolve().parents[2] / "experiments" / "maintenance_agent"
-DEPS = LEGACY_APP / ".deps"
 RUNTIME_DIR = LEGACY_APP / ".runtime"
-
-
-def ensure_deps_on_path():
-    """langgraph is installed into the app's isolated .deps, not the system env."""
-    if (DEPS.is_dir() and str(DEPS) not in sys.path
-            and importlib.util.find_spec("langgraph") is None):
-        sys.path.insert(0, str(DEPS))
 
 
 def default_path():
@@ -40,9 +20,7 @@ def default_path():
 
 
 def available() -> dict:
-    ensure_deps_on_path()
-    out = {"langgraph": False, "sqlite_saver": False, "postgres_saver": False,
-           "deps_dir": str(DEPS), "deps_present": DEPS.is_dir()}
+    out = {"langgraph": False, "sqlite_saver": False, "postgres_saver": False}
     try:
         import langgraph  # noqa: F401
         out["langgraph"] = True
@@ -107,7 +85,6 @@ def make_saver(path=None, backend="sqlite"):
 
     Callers use:  with make_saver(p) as saver: graph.compile(checkpointer=saver)
     """
-    ensure_deps_on_path()
     if backend == "postgres":  # pragma: no cover - no server on this host
         from langgraph.checkpoint.postgres import PostgresSaver
         dsn = os.environ.get("R03_PG_DSN")

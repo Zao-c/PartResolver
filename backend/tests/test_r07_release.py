@@ -4,6 +4,9 @@ from contextlib import closing
 from hashlib import sha256
 import json
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -81,3 +84,51 @@ def test_demo_refuses_a_failed_command_or_an_empty_anchor_set(monkeypatch):
     monkeypatch.setattr(demo, "call", lambda *a: {"anchors": []})
     with pytest.raises(demo.DemoFailure):
         demo._anchors({})
+
+
+def test_runtime_import_leaves_process_configuration_intact():
+    root = Path(__file__).resolve().parents[2]
+    code = """
+import sys
+import warnings
+
+warnings.simplefilter("error", UserWarning)
+filters = list(warnings.filters)
+paths = list(sys.path)
+import runtime
+from runtime import checkpoint
+assert warnings.filters == filters
+assert sys.path == paths
+try:
+    warnings.warn("application warning", UserWarning)
+except UserWarning:
+    pass
+else:
+    raise AssertionError("runtime suppressed application warnings")
+"""
+    result = subprocess.run([sys.executable, "-c", code], cwd=root,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_current_and_historical_launchers_share_the_installed_cli(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    code = """
+import runpy
+import sys
+from backend import run
+from partresolver import cli
+
+assert run.cli is cli
+legacy = runpy.run_path("experiments/maintenance_agent/run.py")
+assert legacy["cli"] is cli
+assert not any(name.startswith("_pr_app_partresolver") for name in sys.modules)
+"""
+    result = subprocess.run([sys.executable, "-c", code], cwd=root,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    for script in ("backend/run.py", "experiments/maintenance_agent/run.py"):
+        result = subprocess.run([sys.executable, str(root / script), "--help"],
+                                cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        assert "request" in result.stdout
