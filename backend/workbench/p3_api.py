@@ -55,7 +55,7 @@ def answer(path, body, chatbi_role):
         if exc.name not in {"sqlglot", "fitz", "pymupdf", "openpyxl"}:
             raise
         return 503, {"ok": False, "code": "dependency_missing",
-                     "error": "请安装 backend/requirements-p3.txt 中的依赖"}
+                     "error": "请在项目根目录运行 python -m pip install -e . 安装运行依赖"}
     except SourceNotAuthorized:
         _LOG.warning("P3 source denied by the local registry")
         return 403, {"ok": False, "code": "source_not_authorized", "error": "当前资料未授权读取"}

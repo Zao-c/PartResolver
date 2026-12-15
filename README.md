@@ -72,6 +72,8 @@ python backend/evaluation/run_p3_groundedrag_eval.py
 python backend/evaluation/run_p35_muddlebench_eval.py
 ```
 
+**安装交付范围：**完整工作台、公开演示数据、W6 兼容模块与授权资料路径使用源码仓库布局，请保留 checkout 并使用上述 editable install。CI 另外构建 wheel，在仓库外的独立虚拟环境安装并验证 ChatBI 核心（调用者提供 SQLite 快照），包括语义资源读取、角色范围过滤及拒绝越权查询。此 wheel 验收范围为 ChatBI 核心；完整工作台的独立安装包属于后续交付工作。
+
 ### 2. 启动本地工作台（前后端一体化）
 
 ```bash

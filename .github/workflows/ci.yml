@@ -48,6 +48,19 @@ jobs:
       # via retrieve.search(), so it belongs to the authorized-data tier and is
       # executed locally when the private corpus is mounted.
 
+      - name: Verify wheel installation outside the checkout
+        env:
+          PR_OFFLINE_ONLY: "1"
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          python -m pip wheel --no-deps --wheel-dir "$scratch/wheels" .
+          python -m venv "$scratch/venv"
+          "$scratch/venv/bin/python" -m pip install -c "$GITHUB_WORKSPACE/constraints-ci-py311.txt" "$scratch"/wheels/partresolver-*.whl
+          "$scratch/venv/bin/python" -m pip check
+          cd "$scratch"
+          "$scratch/venv/bin/python" -I "$GITHUB_WORKSPACE/tools/release/smoke_wheel.py"
+
   frontend-build:
     runs-on: ubuntu-latest
     steps:
