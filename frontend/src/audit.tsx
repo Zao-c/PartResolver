@@ -3,6 +3,7 @@ import { Alert, Button, Empty, Input, Table, Tag, Timeline } from "antd";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useResource } from "./api";
 import { LoadState, Title, usePrincipal } from "./shared";
+import { RequestStatusTag } from "./business-status";
 
 type CaseRow = { case_id: string; status: string; case_revision: number; updated_at: string };
 type AuditEvent = { event_id: string; request_id?: string; revision?: number; actor_principal: string; event_kind: string; created_at: string };
@@ -15,7 +16,7 @@ type AuditRequest = { request_id: string; status: string; lines: Line[];
 type Detail = { found: boolean; case: CaseRow; events: AuditEvent[]; observations: Observation[]; requests: AuditRequest[] };
 const conditions: Record<string, string> = {
   NEW: "新建", REQUEST_DRAFTED: "已出单", HUMAN_REVIEW: "待人工复核", NEEDS_EVIDENCE: "待补证据",
-  DRAFT: "待审批", APPROVED: "已审批", DELIVERED: "已送达", BLOCKED: "已阻断", passed: "检查通过",
+  BLOCKED: "已阻断", passed: "检查通过",
   REQUEST_READY: "可出单", READY: "证据已确认", failed: "检查未通过",
 };
 const eventNames: Record<string, string> = {
@@ -26,28 +27,37 @@ const names: Record<string, string> = { "eng:demo": "工程师", "tech:demo": "�
 const date = (value: string) => new Date(value).toLocaleString("zh-CN");
 const caseUrl = (id: string) => "/audit/" + encodeURIComponent(id);
 
+function AuditSearchForm({ reference, onSearch }: { reference: string; onSearch: (value: string) => void }) {
+  const [draft, setDraft] = useState(reference);
+  function search(event: FormEvent) {
+    event.preventDefault();
+    const value = draft.trim();
+    setDraft(value);
+    onSearch(value);
+  }
+  return <form className="analytics-form" onSubmit={search}>
+    <label htmlFor="audit-reference">业务编号<Input id="audit-reference" maxLength={80} allowClear
+      placeholder="输入完整维修单、需求或工单编号" value={draft} onChange={event => setDraft(event.target.value)} /></label>
+    <Button type="primary" htmlType="submit">查询审计</Button>
+  </form>;
+}
+
 export function AuditCatalogue() {
   const principal = usePrincipal();
   const [params, setParams] = useSearchParams();
   const reference = params.get("reference") || "";
-  const [draft, setDraft] = useState(reference);
   const page = Number(params.get("page") || "1");
   const rows = useResource<{ items: CaseRow[]; total: number; page: number; page_size: number }>("product/audit", {
     principal, reference, page,
   });
-  function search(event: FormEvent) {
-    event.preventDefault();
-    if (reference === draft.trim() && page === 1) rows.retry();
-    else setParams(draft.trim() ? { reference: draft.trim() } : {});
+  function search(value: string) {
+    if (reference === value && page === 1) rows.retry();
+    else setParams(value ? { reference: value } : {});
   }
   return <div className="page business-page">
     <Title name="审计中心" description="按维修单、需求或工单编号回查操作和证据。" />
     <section className="surface business-panel">
-      <form className="analytics-form" onSubmit={search}>
-        <label htmlFor="audit-reference">业务编号<Input id="audit-reference" maxLength={80} allowClear
-          placeholder="输入完整维修单、需求或工单编号" value={draft} onChange={event => setDraft(event.target.value)} /></label>
-        <Button type="primary" htmlType="submit">查询审计</Button>
-      </form>
+      <AuditSearchForm key={reference} reference={reference} onSearch={search} />
       <LoadState {...rows} />
       {rows.data && <Table<CaseRow> size="small" rowKey="case_id" dataSource={rows.data.items} scroll={{ x: 600 }}
         locale={{ emptyText: reference ? "没有匹配的业务编号" : "暂无维修审计记录" }}
@@ -104,7 +114,7 @@ export function AuditCase() {
       <section className="surface business-panel">
         <div className="panel-head"><h2>需求、BOM 证据与工单</h2></div>
         {data.requests.length ? data.requests.map(request => <div className="audit-request" key={request.request_id}>
-          <Link to={"/requests/" + encodeURIComponent(request.request_id)}>{request.request_id}</Link> <Tag>{conditions[request.status] || request.status}</Tag>
+          <Link to={"/requests/" + encodeURIComponent(request.request_id)}>{request.request_id}</Link> <RequestStatusTag value={request.status} />
           {request.lines.map(line => <div className="request-line" key={line.line_id}>
             <strong className="mono">{line.part_number}</strong><span>{line.request_quantity} {line.unit}</span>
             {line.pdf_page && <span className="mono">BOM 第 {line.pdf_page} 页 · 位号 {line.bom_position}</span>}

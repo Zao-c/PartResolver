@@ -61,3 +61,62 @@ test("draft quantity belongs to the selected BOM row", async ({ page }) => {
   await expect(page.getByRole("dialog")).toContainText("PART-2 · 位号 20");
   await expect(page.getByLabel("本次申请数量")).toHaveValue("1");
 });
+
+
+test("draft quantity belongs to the assistant search that produced the selected candidate", async ({ page }) => {
+  await mockCatalogue(page);
+  let writes = 0;
+  await page.route("**/api/search?*", route => route.fulfill({ json: {
+    ok: true, result: { status: "answer", candidates: [first] },
+  } }));
+  await page.route("**/api/evidence?*", route => route.fulfill({ json: { ok: true, result: first } }));
+  await page.route("**/api/product/case?*", route => {
+    writes += 1;
+    return route.fulfill({ json: { ok: true, result: { status: "REQUEST_DRAFTED", request: { request_id: "REQ-1" } } } });
+  });
+  await page.goto("/assistant");
+  const input = page.getByPlaceholder("输入料号、位号或维修描述");
+  await expect(input).toBeEnabled();
+  await input.fill("申请 7 件 PART-1");
+  await input.press("Enter");
+  await page.getByRole("button", { name: "PART-1 · 位号 10" }).click();
+  await expect(page).toHaveURL(/draft=7/);
+  expect(writes).toBe(0);
+  await page.getByRole("button", { name: "生成备件申请" }).click();
+  await expect(page.getByLabel("本次申请数量")).toHaveValue("7");
+  expect(writes).toBe(0);
+  const sent = page.waitForRequest(request => new URL(request.url()).pathname === "/api/product/case" && request.method() === "POST");
+  await page.getByRole("button", { name: "确认生成待审批需求" }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ quantity: 7, occurrence_id: first.occurrence_id, evidence_id: first.evidence_id });
+  await expect(page).toHaveURL(/requests\/REQ-1$/);
+  expect(writes).toBe(1);
+});
+
+test("evidence selection cancels pending resolution when browser history changes session", async ({ page }) => {
+  await mockCatalogue(page);
+  await page.route("**/api/search?*", route => route.fulfill({ json: {
+    ok: true, result: { status: "answer", candidates: [first] },
+  } }));
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/evidence?*", async route => {
+    await delayed;
+    await route.fulfill({ json: { ok: true, result: first } }).catch(() => {});
+  });
+  try {
+    await page.goto("/assistant");
+    await page.getByRole("button", { name: /帮我查一下料号/ }).click();
+    await expect(page).toHaveURL(/\/assistant\/[^/]+$/);
+    const session = page.url();
+    const started = page.waitForRequest(request => new URL(request.url()).pathname === "/api/evidence");
+    await page.getByRole("button", { name: "PART-1 · 位号 10" }).click();
+    await started;
+    await page.goBack();
+    await expect(page).toHaveURL(/\/assistant$/);
+    release();
+    await page.goForward();
+    await expect(page).toHaveURL(session);
+    await expect(page.getByRole("button", { name: "PART-1 · 位号 10" })).toBeEnabled();
+    await expect(page.getByRole("link", { name: "打开装配图" })).toHaveCount(0);
+  } finally { release(); }
+});

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Select, Spin } from "antd";
 import { Bubble, Conversations, Sender } from "@ant-design/x";
 import { FileTextOutlined, PlusOutlined } from "@ant-design/icons";
@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, drawingUrl, citesRow, useResource, type Catalogue, type Choice, type Row, type Scope, type Search } from "./api";
 import { LoadState, ReadinessNotice, Title, usePrincipal, useReadiness } from "./shared";
 
-type Turn = { id: string; text: string; scope: Scope; answer?: Search; chosen?: Row; error?: string };
+type Turn = { id: string; text: string; scope: Scope; quantity?: number; answer?: Search; chosen?: Row; error?: string };
 type Conversation = { id: string; title: string; turns: Turn[] };
 const options = [{ value: "issue-B", label: "Issue B" }, { value: "2003", label: "2003" }];
 const starters = ["帮我查一下料号 359241-0228，在哪些位置使用？", "进料机构更换垫圈 495765-0000 位号 100"];
@@ -63,9 +63,19 @@ export function Assistant() {
   // draft survive, so a recovered directory can send it with one click.
   const [held, setHeld] = useState("");
   const controller = useRef<AbortController | null>(null);
+  const requestSession = useRef<string | undefined>(undefined);
   const catalog = useResource<Catalogue>("product/catalogue", { version, principal });
   const assets = useResource<{ assets: { asset_id: string }[] }>("assets", { principal });
   const readiness = useReadiness();
+  useLayoutEffect(() => {
+    // The first query creates its own session; other route changes cancel work.
+    if (requestSession.current !== sessionId) {
+      controller.current?.abort();
+      setBusy(false);
+      setInput("");
+      setHeld("");
+    }
+  }, [sessionId]);
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => { sessionStorage.setItem(storage, JSON.stringify(sessions)); }, [sessions, storage]);
   const scope = { version, configuration, principal, ...(asset ? { asset_id: asset } : {}) };
@@ -75,10 +85,9 @@ export function Assistant() {
   // answers 200.
   const ready = readiness.readiness?.ok === true && !readiness.loading;
   const catalogueOk = Boolean(catalog.data?.configurations.includes(configuration));
-  const blocked = !readiness.loading && !ready;
   const catalogueMissing = Boolean(catalog.error) || (ready && !catalogueOk && !catalog.loading);
-  const canSearch = !blocked && !catalogueMissing && !busy;
-  const disabledSend = blocked || catalogueMissing;
+  const disabledSend = !ready || !catalogueOk;
+  const canSearch = !disabledSend && !busy;
   // The draft must become a stated fact, not an accident of the component tree: a
   // read-only composer can still be remounted, so the text is ALSO mirrored into
   // `held`. The field itself keeps showing the same value, which is what makes
@@ -110,7 +119,7 @@ export function Assistant() {
   async function resolve(turn: Turn, choice: Choice, candidate?: Row) {
     if (!active || busy) return undefined;
     const run = new AbortController();
-    controller.current?.abort(); controller.current = run; setBusy(true);
+    controller.current?.abort(); controller.current = run; requestSession.current = active.id; setBusy(true);
     try {
       const row = candidate || await api<Row>("row", { ...turn.scope, assembly: choice.assembly_number, position: choice.bom_position }, run.signal);
       const citation = await api<Row>("evidence", { ...turn.scope, occurrence: row.occurrence_id }, run.signal);
@@ -140,11 +149,13 @@ export function Assistant() {
   }
   // Prefill the confirm page with the resolved identity plus the parsed quantity.
   // It jumps to the page; the confirmation button there stays the only writer.
-  function openConfirm(row: Row, turn: Turn, quantity?: number) {
-    const url = drawingUrl(row, turn.scope, active?.id, "drawing");
-    const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
-    if (quantity) query.set("draft", String(quantity));
-    navigate(url.slice(0, url.indexOf("?")) + "?" + query);
+  function confirmUrl(row: Row, turn: Turn, sheet = "drawing") {
+    const url = drawingUrl(row, turn.scope, active?.id, sheet);
+    if (!turn.quantity) return url;
+    return url + "&draft=" + encodeURIComponent(String(turn.quantity));
+  }
+  function openConfirm(row: Row, turn: Turn) {
+    navigate(confirmUrl(row, turn));
   }
   async function ask(text: string) {
     if (!text.trim() || busy) return;
@@ -162,6 +173,7 @@ export function Assistant() {
       id: crypto.randomUUID(),
       text: text.trim(),
       scope,
+      quantity: parsedQty.quantity ?? picked?.turn.quantity,
       ...(follow || applyContextual ? { chosen: contextual?.chosen } : {}),
       ...(parsedQty.invalid ? { error: "申请数量不合法（" + parsedQty.invalid + "）：整件备件请输入 1 至 999999 的正整数，不会自动取整。" } : {}),
     };
@@ -172,16 +184,16 @@ export function Assistant() {
     if (follow || parsedQty.invalid) return;
     if (picked) {
       // Typed position: run the same selection the button runs, then prefill.
-      const chosen = await resolve(picked.turn, picked.choice, picked.candidate);
-      if (chosen) openConfirm(chosen, picked.turn, parsedQty.quantity);
+      const chosen = await resolve(turn, picked.choice, picked.candidate);
+      if (chosen) openConfirm(chosen, turn);
       return;
     }
     if (applyContextual && contextual?.chosen) {
-      openConfirm(contextual.chosen, contextual, parsedQty.quantity);
+      openConfirm(contextual.chosen, turn);
       return;
     }
     const run = new AbortController();
-    controller.current?.abort(); controller.current = run;
+    controller.current?.abort(); controller.current = run; requestSession.current = id;
     setBusy(true);
     try {
       const answer = await api<Search>("search", { ...scope, text: turn.text }, run.signal);
@@ -223,7 +235,7 @@ export function Assistant() {
         <div className="messages" aria-live="polite">
           {!active?.turns.length && <div className="chat-intro"><h2>今天要查哪件备件？</h2>
             <p>输入料号或维修描述。遇到多个位号时，助手会先请你选定位置。</p>
-            {starters.map(text => <Button className="mono" key={text} disabled={disabledSend} onClick={() => ask(text)}>{text}</Button>)}
+            {starters.map(text => <Button className="mono" key={text} disabled={!canSearch} onClick={() => ask(text)}>{text}</Button>)}
             {disabledSend && <p className="meta">备件目录未就绪，示例按钮已停用；已输入的文本会原样保留。</p>}
           </div>}
           {active?.turns.map(turn => <div className="turn" key={turn.id}>
@@ -242,7 +254,7 @@ export function Assistant() {
                   onClick={() => select(turn, row, row)}>{row.part_number} · 位号 {row.bom_position}</Button>)}
                 {turn.chosen && <div className="citation">
                   <FileTextOutlined /><div><strong className="mono">{turn.chosen.part_number} · {turn.chosen.bom_position}</strong>
-                    <div><Link to={drawingUrl(turn.chosen, turn.scope, active.id)}>打开装配图</Link><Link className="mono" to={drawingUrl(turn.chosen, turn.scope, active.id, "bom")}>BOM 第 {turn.chosen.pdf_page} 页</Link></div>
+                    <div><Link to={confirmUrl(turn.chosen, turn)}>打开装配图</Link><Link className="mono" to={confirmUrl(turn.chosen, turn, "bom")}>BOM 第 {turn.chosen.pdf_page} 页</Link></div>
                   </div>
                 </div>}
               </div>

@@ -5,8 +5,11 @@ import { Link } from "react-router-dom";
 export const Principal = createContext("eng:demo");
 export const usePrincipal = () => useContext(Principal);
 
-export function LoadState({ loading, error, retry }: { loading?: boolean; error?: Error; retry?: () => void }) {
-  if (loading) return <div className="load-state"><Spin /><span>正在读取业务数据</span></div>;
+export function LoadState({ loading, refreshing, error, retry }: {
+  loading?: boolean; refreshing?: boolean; error?: Error; retry?: () => void;
+}) {
+  if (loading) return <div className="load-state" role="status"><Spin /><span>正在读取业务数据</span></div>;
+  if (refreshing) return <p className="meta" role="status">正在更新业务数据…</p>;
   if (error) return <Alert type="error" showIcon title={error.message}
     action={retry && <Button size="small" onClick={retry}>重试</Button>} />;
   return null;
