@@ -1,25 +1,5 @@
 # -*- coding: utf-8 -*-
-"""R03 graph: a maintenance case that survives process death.
-
-Rework (round 2) — what changed and why
---------------------------------------
-The first version kept the case INSIDE the graph state and never wrote to the
-application's Case store. The acceptance proved the consequences:
-
-  * process B resumed and the case id turned into CASE-DEMO, the version into
-    issue-B: the CLI re-sent defaults instead of inheriting the stored values.
-  * the checkpoint file held only checkpoints/writes tables -- no business rows.
-  * two concurrent submissions both reported "revision 2"; one was lost.
-  * a failed or budget-exhausted revision still carried the PREVIOUS revision's
-    check=passed and a candidate.
-  * engineering_check called evidence.full_bom() directly, bypassing call_tool().
-
-Now the graph is a THIN layer over the Case store:
-  * intake reads the case from the store, or creates it, and appends an
-    observation revision with a compare-and-set on the revision number.
-  * gather/check record their outcome onto the CURRENT revision only.
-  * every read goes through call_tool(), so failure and budget are uniform.
-"""
+"""Checkpointed maintenance workflow: intake, evidence, check, confirmation, draft."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -86,6 +66,8 @@ class CaseState(TypedDict, total=False):
     # before asking for the confirmation.
     requested_occurrence_id: Optional[str]
     request_quantity: Optional[float]
+    request_unit: Optional[str]
+    supersedes_request_id: Optional[str]
     quantity_supplied: bool
     operation_id: Optional[str]
     confirmation_revision: Optional[int]
@@ -235,7 +217,8 @@ def node_intake(state, store_path=None):
                # A position chosen for an EARLIER revision is not a choice for
                # this one. Cleared only when the caller did NOT supply one this
                # run -- see the merge below.
-               "confirmed": None, "confirmed_refs": []}
+               "confirmed": None, "confirmed_refs": [], "request": None, "inventory": None,
+               "retrieval_decision": None, "retrieval_status": None}
 
     principal = policy.resolve_principal(state.get("principal_id"))
     if "case:observe" not in principal["permissions"]:
@@ -520,19 +503,11 @@ def _gather(state, store):
             )
         effective_version = effective_version or asset_ctx.get("document_version_id")
         effective_configuration = effective_configuration or asset_ctx.get("configuration_id")
-    try:
-        payload, calls, ok = call_tool("search_candidates",
-                                       dict(state, budget_left=budget),
-                                       text=effective_query_text.strip(),
-                                       version=effective_version,
-                                       configuration=effective_configuration,
-                                       inherited=bool(state.get("requested_text_inherited")))
-    except Exception as exc:
-        out = {"budget_left": budget, "tool_failed": True, "status": "NEEDS_EVIDENCE",
-               "reasons": [{"code": "budget_exhausted", "detail": str(exc)[:160]}]}
-        out.update(cleared)
-        return _record(store, state, out, trace + [{"step": "gather",
-                                                    "verdict": "budget_exhausted"}])
+    payload, calls, ok = call_tool(
+        "search_candidates", dict(state, budget_left=budget),
+        text=effective_query_text.strip(), version=effective_version,
+        configuration=effective_configuration,
+        inherited=bool(state.get("requested_text_inherited")))
 
     if not ok:
         out = {"budget_left": budget, "tool_failed": True, "tool_calls": calls,
@@ -567,10 +542,7 @@ def _gather(state, store):
         return _record(store, state, out, trace + [{"step": "gather",
                                                     "verdict": status}])
 
-    refs = [{k: c.get(k) for k in ("part_number", "assembly_number", "bom_position",
-                                   "quantity", "occurrence_id", "evidence_id",
-                                   "pdf_page", "document_id", "pdf_sha256")}
-            for c in payload["candidates"]]
+    refs = payload["candidates"]
     out = {"candidate_refs": refs,
            "browsable_rows": len(listing),
            "requires_position_selection": len(listing) > 1,
@@ -602,15 +574,9 @@ def _record(store, state, out, trace):
         # Passing check=None unconditionally erased the engineering verdict that
         # node_check had just written, so the writer could no longer tell which
         # occurrence the revision had approved.
-        fields = {"status": out.get("status"), "reasons": out.get("reasons")}
-        if out.get("check") is not None:
-            fields["check"] = out.get("check")
-        if out.get("tool_calls") is not None:
-            fields["tool_calls"] = out.get("tool_calls")
-        if out.get("evidence_gate") is not None:
-            fields["evidence_gate"] = out.get("evidence_gate")
-        if out.get("asset_context") is not None:
-            fields["asset_context"] = out.get("asset_context")
+        fields = {key: out[key] for key in
+                  ("status", "reasons", "check", "tool_calls", "evidence_gate", "asset_context")
+                  if out.get(key) is not None}
         parsed = clarification_state.record_outcome(state, out)
         if parsed is not None:
             fields["parsed"] = parsed
@@ -647,18 +613,9 @@ def _check(state, store):
         occ = ref.get("occurrence_id")
         if not occ:
             continue
-        try:
-            payload, calls, ok = call_tool("get_evidence",
-                                           dict(state, budget_left=budget,
-                                                tool_calls=calls),
-                                           occurrence_id=occ, version=version)
-        except Exception as exc:
-            out = {"budget_left": budget, "tool_failed": True,
-                   "status": "NEEDS_EVIDENCE", "check": None, "evidence_gate": None,
-                   "tool_calls": calls,
-                   "reasons": [{"code": "budget_exhausted", "detail": str(exc)[:160]}]}
-            return _record(store, state, out, trace + [{"step": "check",
-                                                        "verdict": "budget_exhausted"}])
+        payload, calls, ok = call_tool(
+            "get_evidence", dict(state, budget_left=budget, tool_calls=calls),
+            occurrence_id=occ, version=version)
         if not ok:
             out = {"budget_left": budget, "tool_failed": True,
                    "status": "NEEDS_EVIDENCE", "check": None, "evidence_gate": None,
@@ -763,13 +720,7 @@ def _check(state, store):
 
 
 def _valid_quantity(value, unit=None):
-    """The unit-aware quantity rule, delegated to the request service.
-
-    This used to ask only "is it a finite positive number", which is why 0.5 件
-    survived the confirmation node and reached the draft. The rule now lives in
-    partresolver.request (one home, shared with every other write path); this
-    wrapper keeps the graph's (value, problem) shape.
-    """
+    """Return the validated quantity or the business refusal code."""
     from partresolver import request as request_mod
     try:
         return request_mod.validate_quantity(value, unit), None
@@ -788,7 +739,11 @@ def node_confirm(state, store_path=None):
       * exactly one occurrence must remain after selection,
       * the confirmation is stored ON the revision it belongs to.
     """
-    store = _store(store_path)
+    with closing(_store(store_path)) as store:
+        return _confirm(state, store)
+
+
+def _confirm(state, store):
     trace = list(state.get("trace") or [])
     calls = list(state.get("tool_calls") or [])
     budget = int(state.get("budget_left", 0)) - 1
@@ -968,9 +923,13 @@ def node_draft(state, store_path=None):
     R04-A/B: this is the only writer. Before it writes it re-reads the CURRENT
     revision from the store, so a stale in-memory revision cannot produce a draft.
     """
+    with closing(_store(store_path)) as store:
+        return _draft(state, store)
+
+
+def _draft(state, store):
     from partresolver import inventory, request as request_mod
 
-    store = _store(store_path)
     trace = list(state.get("trace") or [])
     budget = int(state.get("budget_left", 0)) - 1
     case_id = state.get("case_id")
@@ -1153,14 +1112,9 @@ class _ConfirmedGraph:
 
     def invoke(self, payload, config=None, **kwargs):
         marked = dict(payload)
-        marked["routed_intent"] = payload.get("routed_intent")
-        # A confirmation is only "supplied" when the caller provided the WHOLE
-        # thing: confirmer, position and quantity. Passing just confirmed_by used
-        # to let the node spend the previous revision's position and quantity.
-        # A confirmation is: who confirmed + how many. The position is only
-        # required when the pool is ambiguous, which the confirm node decides
-        # because only it has the candidate list. Requiring the position here
-        # rejected every legitimate single-candidate lookup.
+        for key in ("routed_intent", "request_unit", "operation_id", "supersedes_request_id"):
+            marked[key] = payload.get(key)
+        # The confirm node requires a position only for ambiguous candidates.
         supplied = (bool(payload.get("confirmed_by"))
                     and payload.get("request_quantity") is not None)
         marked["confirmation_supplied"] = supplied
@@ -1183,8 +1137,6 @@ class _ConfirmedGraph:
         marked["confirmation_fields"] = sorted(
             k for k in ("confirmed_by", "request_quantity", "selected_position")
             if payload.get(k) is not None)
-        if config is None:
-            return self._compiled.invoke(marked, **kwargs)
         return self._compiled.invoke(marked, config, **kwargs)
 
     def get_state(self, config):

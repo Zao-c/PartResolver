@@ -377,3 +377,49 @@ def _request_rows(store):
         if not present:
             return 0
         return db.execute("SELECT COUNT(*) FROM part_request").fetchone()[0]
+
+
+
+def test_checkpointed_draft_does_not_leak_into_later_turns(tmp_path):
+    from partresolver import case, request
+    from runtime import checkpoint, graph
+
+    store = tmp_path / "business.sqlite"
+    thread = "T05-CHECKPOINT"
+    config = {"configurable": {"thread_id": thread}}
+    payload = {
+        "thread_id": thread, "principal_id": "eng:demo",
+        "requested_text": "料号 %s 位号 100" % WASHER,
+        "requested_configuration": CONFIGURATION, "requested_version": "issue-B",
+        "budget_left": 8, "selected_position": "100",
+    }
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        with checkpoint.make_saver(tmp_path / "checkpoint.sqlite") as saver:
+            app = graph.build_graph(saver, store)
+            first = app.invoke(dict(payload, confirmed_by="eng:demo", request_quantity=1,
+                                    operation_id="first-order", request_unit="pcs"), config)
+            assert first["status"] == "REQUEST_DRAFTED", first.get("reasons")
+            first_id = first["request"]["request_id"]
+
+        # Reopen both graph and checkpoint to exercise real persisted state.
+        with checkpoint.make_saver(tmp_path / "checkpoint.sqlite") as saver:
+            app = graph.build_graph(saver, store)
+            browse = app.invoke(dict(payload, principal_id="tech:demo"), config)
+            assert browse.get("request") is None
+            assert browse.get("inventory") is None
+            assert _request_rows(store) == 1
+
+            second = app.invoke(dict(payload, confirmed_by="eng:demo", request_quantity=1,
+                                     supersedes_request_id=first_id), config)
+            assert second["status"] == "REQUEST_DRAFTED", second.get("reasons")
+            second_id = second["request"]["request_id"]
+            assert second_id != first_id
+
+    with closing(case.open_store(store)) as conn:
+        previous = request.read_back(conn, first_id)
+        current = request.read_back(conn, second_id)
+        assert previous["lines"][0]["unit"] == "pcs"
+        assert current["lines"][0]["unit"] == "件"
+        assert current["request"]["operation_id"] is None
+        assert current["request"]["supersedes_request_id"] == first_id
+        assert _request_rows(store) == 2
