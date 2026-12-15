@@ -1,16 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Alert, Button, Empty, Input, Pagination, Select, Table, Tag } from "antd";
 import { FilePdfOutlined, SearchOutlined, UploadOutlined } from "@ant-design/icons";
-import { Document, Page, pdfjs } from "react-pdf";
-import "react-pdf/dist/Page/TextLayer.css";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, useResource, type Catalogue, type Overview, type Row } from "./api";
 import { bomUrl, documentPath, documentUrl, parseErrors, states, uploadDocument, type DocumentDetail,
-  type ImportedVersion, type ParsedPage, type ParsedRow } from "./document-api";
+  type ImportedVersion, type ParsedRow } from "./document-api";
 import { LoadState, Title, usePrincipal } from "./shared";
 
-pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
-const pdfOptions = { isEvalSupported: false, enableXfa: false };
+const PdfViewer = lazy(() => import("./pdf-viewer"));
 const active = (item?: ImportedVersion) => item?.status === "queued" || item?.status === "running";
 const color = (status: ImportedVersion["status"]) => status === "failed" ? "red" : status === "succeeded" ? "gold" : "blue";
 const rowMatches = (row: ParsedRow, needle: string) =>
@@ -86,29 +83,6 @@ export function DocumentCenter() {
         <span><FilePdfOutlined /> {doc.document_id}</span><span className="version-chip">{doc.issue} · 授权单页</span>
       </Link>)}
     </section>
-  </div>;
-}
-
-function PdfViewer({ url, number, source, row }: { url: string; number: number; source?: ParsedPage; row?: ParsedRow }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(475);
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(220, Math.min(720, entry.contentRect.width))));
-    if (ref.current) observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, []);
-  const box = row?.pdf_page === number && source?.rotation === 0 ? row.row_bbox : undefined;
-  return <div className="import-preview" ref={ref}>
-    <Document file={url} options={pdfOptions} loading={<LoadState loading />} error={<Alert type="error" title="无法读取原 PDF，请重试。" />}>
-      <div className="import-paper">
-        <Page pageNumber={number} width={width} renderTextLayer renderAnnotationLayer={false}
-          loading={<LoadState loading />} error={<Alert type="error" title="此页无法渲染" />} />
-        {box && source && <svg className="import-box" viewBox={["0", "0", source.width, source.height].join(" ")}
-          aria-label="候选行原文框" preserveAspectRatio="none" data-testid="imported-bom-box">
-          <rect x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]} />
-        </svg>}
-      </div>
-    </Document>
   </div>;
 }
 
@@ -206,7 +180,9 @@ function ImportedDetail({ document, version, onBom = false }: { document: string
             <Button disabled={page === item.page_count} onClick={() => { setPage(page + 1); setSelection(undefined); setDroppedSelection(false); }}>下一页</Button>
             {activeSelected && <span className="meta mono">{source?.rotation ? "旋转页仅定位到原页" : "位号 " + activeSelected.position + " · 原文行框"}</span>}
           </div>
-          <PdfViewer key={version} url={"/api/" + path + "/pdf?" + new URLSearchParams({ principal })} number={page} source={source} row={activeSelected ?? undefined} />
+          <Suspense fallback={<LoadState loading />}>
+            <PdfViewer key={path} url={"/api/" + path + "/pdf?" + new URLSearchParams({ principal })} number={page} source={source} row={activeSelected ?? undefined} />
+          </Suspense>
           <details className="evidence-detail"><summary>版本指纹</summary><p className="mono">{item.sha256}</p></details>
         </section>
       </div>
