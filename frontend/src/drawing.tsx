@@ -79,15 +79,18 @@ function DraftAction({ row, citation, scope, enabled, prefill }: { row: Row; cit
   // typed path cannot create a request the click path could not.
   const [quantity, setQuantity] = useState(prefill && prefill > 0 ? String(prefill) : "1");
   const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [error, setError] = useState("");
   const valid = /^[1-9]\d{0,5}$/.test(quantity);
   const ready = enabled && citation && citesRow(citation, row);
   async function submit() {
-    if (!ready || !valid || saving) return;
+    if (!ready || !valid || submitting.current) return;
     const key = ["pr-draft", scope.principal, scope.configuration, scope.asset_id || "", row.occurrence_id, quantity].join(":");
     const operation = sessionStorage.getItem(key) || crypto.randomUUID();
     sessionStorage.setItem(key, operation);
-    setSaving(true); setError("");
+    submitting.current = true; setSaving(true); setError("");
     try {
       const result = await api<Draft>("product/case", {}, undefined, {
         text: (row.assembly_number ? "装配 " + row.assembly_number + " " : "") + "料号 " + row.part_number + " 位号 " + row.bom_position,
@@ -104,19 +107,19 @@ function DraftAction({ row, citation, scope, enabled, prefill }: { row: Row; cit
         }).join("、") || "未生成需求单，请检查证据与配置。");
       }
       sessionStorage.removeItem(key);
-      navigate("/requests/" + encodeURIComponent(result.request.request_id));
-    } catch (failure) { setError((failure as Error).message); }
-    finally { setSaving(false); }
+      if (mounted.current) navigate("/requests/" + encodeURIComponent(result.request.request_id));
+    } catch (failure) { if (mounted.current) setError((failure as Error).message); }
+    finally { submitting.current = false; if (mounted.current) setSaving(false); }
   }
   return <>
     <Button type="primary" block disabled={!ready} onClick={() => setOpen(true)}>生成备件申请</Button>
     {!enabled && <p className="meta">工程师身份方可确认申请。</p>}
     <Modal title="确认备件申请" open={open} onCancel={() => !saving && setOpen(false)} onOk={submit}
-      okText="确认生成待审批需求" cancelText="取消" confirmLoading={saving} okButtonProps={{ disabled: !valid }}>
+      okText="确认生成待审批需求" cancelText="取消" confirmLoading={saving} okButtonProps={{ disabled: !valid || !ready || saving }} cancelButtonProps={{ disabled: saving }}>
       <p className="mono">{row.part_number} · 位号 {row.bom_position} · BOM 第 {row.pdf_page} 页</p>
       <p>BOM 用量 {row.quantity ?? "未登记"}</p>
       <label htmlFor="draft-quantity">本次申请数量</label>
-      <Input id="draft-quantity" inputMode="numeric" value={quantity} onChange={(event) => setQuantity(event.target.value)} />
+      <Input id="draft-quantity" inputMode="numeric" disabled={saving} value={quantity} onChange={(event) => setQuantity(event.target.value)} />
       {error && <Alert type="error" title={error} />}
     </Modal>
   </>;
