@@ -362,7 +362,7 @@ def test_vision_array_content_degrades_instead_of_raising(tmp_path, monkeypatch)
     payload = {"choices": [{"message": {"content": [{"type": "text", "text": "x"}]}}],
                "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
     _vision_counter(monkeypatch, payload)
-    attempt = vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None)
+    attempt = vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None, source_status="authorized")
     assert attempt.outcome == "malformed_response"
     assert attempt.degraded is True
     assert "list" in attempt.fallback_reason

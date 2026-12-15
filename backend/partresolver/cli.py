@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 import uuid
 from contextlib import closing
@@ -624,36 +625,14 @@ class ThreadAmbiguous(RuntimeError):
 
 
 def _resolve_thread(args):
-    """The thread for this request.
-
-    When --thread is omitted and the store already holds exactly one case, that
-    case IS the context being continued. Falling back to a fixed default thread
-    silently switched a supplement onto an unrelated case.
-    """
     if args.thread:
         return args.thread
     from partresolver import case as case_mod
-    try:
-        conn = case_mod.open_store_readonly(args.store)
-    except Exception:
-        return "THREAD-R04"
-    try:
-        rows = conn.execute(
-            "SELECT thread_id FROM maintenance_case WHERE thread_id IS NOT NULL"
-            " ORDER BY updated_at DESC LIMIT 2").fetchall()
-    except Exception:
-        return "THREAD-R04"
-    finally:
-        conn.close()
-    if len(rows) == 1:
-        return rows[0]["thread_id"]
-    if len(rows) > 1:
-        # Several cases exist: guessing would attach this request to the wrong
-        # one. Callers must say which thread they mean.
-        raise ThreadAmbiguous(
-            "this store holds %d cases; pass --thread to choose one" % len(rows),
-            threads=[r["thread_id"] for r in rows])
-    return "THREAD-R04"
+    threads = case_mod.recent_threads(args.store)
+    if len(threads) > 1:
+        raise ThreadAmbiguous("this store holds multiple cases; pass --thread to choose one",
+                              threads=threads)
+    return threads[0] if threads else "THREAD-R04"
 
 
 def cmd_request(args) -> int:
@@ -661,20 +640,16 @@ def cmd_request(args) -> int:
     from runtime import graph as rgraph
     from partresolver import case as case_mod
 
-    # Resolve the thread ONCE and pass it to every inheritance helper.
-    # Calling _resolve_thread() in the payload while the helpers still read
-    # args.thread meant they looked up a thread that was None.
     try:
         thread = _resolve_thread(args)
+        context = case_mod.thread_context(args.store, thread)
     except ThreadAmbiguous as exc:
-        # Say what to do, not a traceback: the caller must pick a thread.
         print(json.dumps({"error": str(exc), "code": "thread_ambiguous",
                           "threads": exc.threads}, ensure_ascii=False))
         return 4
-    # Decide the text BEFORE building the payload. A case that exists but has no
-    # observation cannot supply a description; falling back to the demo washer
-    # text drafted an unrelated part, so it must be asked for explicitly.
-    context = case_mod.thread_context(args.store, thread)
+    except (case_mod.NotACaseStore, sqlite3.Error, OSError):
+        print(json.dumps({"error": "case store cannot be read", "code": "case_store_unavailable"}))
+        return 4
     inherited_text = (context or {}).get("text", "") if not args.text else ""
     resolved_text = args.text or inherited_text
     if not resolved_text:
@@ -727,7 +702,6 @@ def cmd_request(args) -> int:
     }
     if out.get("request") and out["request"].get("request_id"):
         from partresolver import request as request_mod
-        import sqlite3
         conn = request_mod.ensure(sqlite3.connect(args.store))
         try:
             result["readback"] = request_mod.read_back(

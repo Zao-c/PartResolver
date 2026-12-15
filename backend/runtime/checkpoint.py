@@ -20,23 +20,16 @@ def default_path():
 
 
 def available() -> dict:
-    out = {"langgraph": False, "sqlite_saver": False, "postgres_saver": False}
-    try:
-        import langgraph  # noqa: F401
-        out["langgraph"] = True
-    except Exception:
-        pass
-    try:
-        from langgraph.checkpoint.sqlite import SqliteSaver  # noqa: F401
-        out["sqlite_saver"] = True
-    except Exception:
-        pass
+    import langgraph  # noqa: F401
+    from langgraph.checkpoint.sqlite import SqliteSaver  # noqa: F401
+
     try:
         from langgraph.checkpoint.postgres import PostgresSaver  # noqa: F401
-        out["postgres_saver"] = True
-    except Exception:
-        pass
-    return out
+    except ImportError:
+        postgres = False
+    else:
+        postgres = True
+    return {"langgraph": True, "sqlite_saver": True, "postgres_saver": postgres}
 
 
 class NotACheckpoint(RuntimeError):
@@ -91,11 +84,11 @@ def make_saver(path=None, backend="sqlite"):
         if not dsn:
             raise RuntimeError("R03_PG_DSN is not set; PostgreSQL backend needs a DSN")
         return PostgresSaver.from_conn_string(dsn)
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
     if str(path) == ":memory:":
-        from langgraph.checkpoint.sqlite import SqliteSaver
         return SqliteSaver.from_conn_string(":memory:")
     target = (Path(path) if path else default_path()).resolve()
     validate_path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    from langgraph.checkpoint.sqlite import SqliteSaver
     return SqliteSaver.from_conn_string(str(target))

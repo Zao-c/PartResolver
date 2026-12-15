@@ -92,14 +92,14 @@ def check_wal_side_files():
 
 
 def check_optional_deps():
-    names = ["langgraph", "psycopg", "fitz", "pytest"]
+    names = ["langgraph", "langgraph.checkpoint.sqlite", "fitz", "psycopg", "pytest"]
     rows = []
     for name in names:
         try:
             mod = importlib.import_module(name)
             rows.append(_check("dep:" + name, PASS, getattr(mod, "__version__", "imported")))
         except Exception:
-            level = UNVERIFIED if name in ("langgraph", "psycopg") else FAIL
+            level = UNVERIFIED if name in ("psycopg", "pytest") else FAIL
             rows.append(_check("dep:" + name, level, "not importable on this interpreter"))
     return rows
 
@@ -111,7 +111,7 @@ def check_postgres():
     try:
         sock.connect((host, port))
         return _check("postgres_reachable", PASS, "%s:%d accepted a TCP connection" % (host, port))
-    except Exception:
+    except OSError:
         return _check("postgres_reachable", UNVERIFIED,
                       "no server on %s:%d; PostgreSQL-backed Case/persistence is OUT OF SCOPE for R01" % (host, port))
     finally:

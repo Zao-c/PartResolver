@@ -85,7 +85,9 @@ def test_document_only_store_keeps_pdf_bytes_and_job_count(tmp_path):
         before = conn.execute("SELECT sha256, page_count FROM document_import_version").fetchall()
         jobs_before = conn.execute("SELECT count(*) FROM document_parse_job").fetchone()[0]
 
+    assert case.recent_threads(store) == []
     _create_case(store)
+    assert case.recent_threads(store) == ["thr-1"]
 
     with sqlite3.connect(store) as conn:
         after = conn.execute("SELECT sha256, page_count FROM document_import_version").fetchall()

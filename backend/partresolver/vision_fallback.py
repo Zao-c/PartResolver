@@ -1,43 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Page-level visual fallback: pay for a model only where vectors cannot work.
-
-Why this module exists
-----------------------
-The catalogue PDFs are not one kind of page. A sampled sweep of the nine
-shipped Tetra Pak files found three physically different classes:
-
-  * ruled BOM sheets with a real text layer (fast, exact, free);
-  * pure raster scans -- 1176 of 1256 pages in TP-TBA19-EM-81569-0105 carry no
-    text layer at all, get_text() returns the empty string;
-  * "flattened" sheets whose lettering was converted to vector paths, e.g.
-    TP-A1-SPC-85603-0106 p400 prints 82 characters of header text over an
-    image covering 61% of the page, while p1 draws 89112 vector objects to
-    carry 64 characters.
-
-A pipeline that always runs PyMuPDF returns zero rows on the last two classes,
-and it returns them silently: an empty list is indistinguishable from "this
-page simply has no BOM". This module makes that difference observable. It
-detects the page mode first, leaves the vector chain untouched for clear pages,
-and only then downgrades to a visual/OCR engine -- recording which engine ran,
-what it cost, and why it ran.
-
-Non-negotiable honesty rule
----------------------------
-When no engine is usable (no credential, OCR package not installed) the result
-says so: engine="none", degraded=True, rows=[], and a fallback_reason naming
-the missing capability. This module never reports a page as "seen" by a model
-that was never called.
-
-Configuration
--------------
-Every threshold lives in PagePolicy. No numeric literal decides a route, so a
-different document family is re-tuned by passing a different policy instead of
-editing branches.
-"""
+"""Route PDF pages to local vector extraction or a configured visual model."""
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
 import os
 import re
@@ -45,25 +10,25 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from runtime import observability
+
 from . import config, sources
 
-# Markdown fence, spelled without a literal backtick so this source stays
-# copy-paste safe inside any quoting context.
-FENCE = chr(96) * 3
-
-# The engine registry is process-wide and additive: a caller may register a
-# local VLM without touching this module.
-_ENGINES = {}
-
+from .vision_payload import (
+    COLUMN_SYNONYMS as COLUMN_SYNONYMS,
+    FENCE as FENCE,
+    ROW_FIELDS as ROW_FIELDS,
+    _clamp_confidence,
+    normalize_rows,
+    normalize_table_rows,
+    parse_model_json,
+    repair_truncated_json as repair_truncated_json,
+)
 
 # ---------------------------------------------------------------------------
 # Policy: every threshold, model, dpi and timeout in one place.
 # ---------------------------------------------------------------------------
-# Statuses worth retrying. 402 is here deliberately: this provider answers 402
-# when it declines to serve a request under load, not only when the balance is
-# empty. A page marked "unavailable" for that reason silently drops out of the
-# A/B comparison while the account is funded.
-RETRYABLE_STATUS = frozenset({402, 429, 502, 503, 504})
+RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 
 
 @dataclass(frozen=True)
@@ -73,20 +38,8 @@ class VisionEngineConfig:
     model: str = "qwen/qwen2.5-vl-72b-instruct"
     base_url: str = "https://openrouter.ai/api/v1/chat/completions"
     timeout_s: float = 90.0
-    # Enough room for a full BOM page, and no more than the key will fund.
-    # OpenRouter pre-authorises the WORST-CASE cost of a request (image tokens
-    # plus this ceiling) and answers 402 weight_exceeds_budget when that
-    # estimate passes the available credit -- even when credit remains.
-    # Measured on this host with the table prompt plus a cropped table image:
-    # 1100+ is refused, 1000 is served. A dense table still fits inside 1000,
-    # and a truncated answer is repaired by parse_model_json rather than lost.
-    # Raise PR_VISION_MAX_TOKENS when the key carries a bigger budget.
     max_tokens: int = 1000
-    # Upstream rate limits a burst of page calls; retry before declaring failure.
-    # 402 stays retryable because the provider also returns it transiently under
-    # load (observed alongside genuine budget refusals). The durable fix for the
-    # budget variant is the max_tokens ceiling above, not a retry; a page that
-    # still fails here is reported as unavailable, never as an empty read.
+    # Retry only transient HTTP responses; the cap bounds each backoff.
     retries: int = 3
     retry_backoff_s: float = 4.0
     retry_max_backoff_s: float = 20.0
@@ -502,30 +455,8 @@ class EngineResult(object):
         }
 
 
-class Engine(object):
-    """Adapter contract. An engine either reads the page or says it cannot."""
-
-    name = "abstract"
-    kind = "abstract"
-
-    def available(self):
-        raise NotImplementedError
-
-    def unavailable_reason(self):
-        return None
-
-    def analyze(self, image_png, page_number, policy, table_mode=False,
-                crop_rect=None, source_status="pending"):
-        raise NotImplementedError
-
-
-class OpenRouterVLMEngine(Engine):
-    """qwen2.5-vl-72b through OpenRouter.
-
-    The local shell exports HTTP(S)_PROXY; httpx honours those variables and
-    then fails with InvalidURL against this endpoint. trust_env=False is part
-    of the engine contract here, not a tuning knob.
-    """
+class OpenRouterVLMEngine:
+    """OpenRouter visual-model transport."""
 
     kind = "vlm"
 
@@ -548,48 +479,11 @@ class OpenRouterVLMEngine(Engine):
     def available(self):
         return bool(self._api_key())
 
-    def unavailable_reason(self):
-        """Only report a missing credential when the credential is missing.
-
-        The earlier form returned this string unconditionally, which made the
-        engine permanently "unavailable" while available() said otherwise --
-        the fallback then reported no_engine_available on a usable host.
-        """
-        if self._api_key():
-            return None
-        return ("credential_missing: providers.%s.api_key not found"
-                % self.config.credentials_provider)
-
     def analyze(self, image_png, page_number, policy, table_mode=False,
-                crop_rect=None, source_status=None):
-        """Send one page image. ``source_status=None`` is LEGACY compatibility.
-
-        This engine is a transport adapter, not a policy layer. Production
-        paths must never rely on this None-means-approved branch:
-
-          * ``analyze_page`` (the page entry point) defaults to the strict
-            "pending", so a caller that states nothing is refused;
-          * ``analyze_document`` (the document entry point) resolves the real
-            ``permissions.model_processing`` value from the source registry and
-            passes it through; an unresolvable document becomes "unknown",
-            which the gate refuses;
-          * ``run_p2_vision_eval.py`` decides between "pending" and the
-            registry value from its ``--allow-remote-vision`` flag.
-
-        The None-means-approved branch exists only because two existing
-        transport tests drive this engine directly without a source status and
-        assert that a request really leaves:
-        ``test_model_routing_and_egress.py::test_approved_source_still_reaches_every_transport``
-        and ``::test_vision_array_content_degrades_instead_of_raising``.
-        Changing this default is a product decision about those tests, not a
-        hardening fix -- so it stays here, named, rather than being re-derived
-        by each future caller.
-        """
+                crop_rect=None, source_status="pending"):
+        """Send a page image only when its source permits model processing."""
         import httpx
 
-        if source_status is None:
-            # LEGACY ONLY. No production path reaches here with None.
-            source_status = "approved"
         allowed, reason = check_egress_allowed("vision", source_status)
         if not allowed:
             # Refused before the image is even encoded: zero bytes leave here.
@@ -598,7 +492,8 @@ class OpenRouterVLMEngine(Engine):
         key = self._api_key()
         if not key:
             return EngineResult(self.name, "unavailable",
-                                fallback_reason=self.unavailable_reason())
+                                fallback_reason="credential_missing: providers.%s.api_key not found"
+                                % self.config.credentials_provider)
 
         body = {
             "model": self.config.model,
@@ -612,49 +507,32 @@ class OpenRouterVLMEngine(Engine):
             ]}],
         }
         trust_env = not self.config.base_url.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        delay = self.config.retry_backoff_s
         try:
             with httpx.Client(trust_env=trust_env, timeout=self.config.timeout_s) as client:
-                response = client.post(
-                    self.config.base_url,
-                    headers={"Authorization": "Bearer " + key,
-                             "Content-Type": "application/json"},
-                    json=body,
-                )
-        except Exception as exc:  # a transport failure is an outcome, not a crash
+                for attempt in range(self.config.retries + 1):
+                    response = client.post(self.config.base_url, headers=headers, json=body)
+                    if response.status_code not in RETRYABLE_STATUS or attempt == self.config.retries:
+                        break
+                    wait = min(delay, self.config.retry_max_backoff_s)
+                    retry_after = response.headers.get("Retry-After")
+                    if retry_after and retry_after.isascii() and retry_after.isdecimal():
+                        if int(retry_after) > self.config.retry_max_backoff_s:
+                            break
+                        wait = max(wait, int(retry_after))
+                    time.sleep(wait)
+                    allowed, reason = check_egress_allowed("vision", source_status)
+                    if not allowed:
+                        return EngineResult(self.name, reason, fallback_reason="egress_refused: " + reason)
+                    delay = min(delay * 2, self.config.retry_max_backoff_s)
+        except httpx.RequestError as exc:
             return EngineResult(self.name, "transport_error",
-                                fallback_reason="%s: %s" % (type(exc).__name__, exc))
+                                fallback_reason=type(exc).__name__)
 
         if response.status_code != 200:
-            retryable = response.status_code in RETRYABLE_STATUS
-            if retryable and self.config.retries > 0:
-                attempt = 0
-                delay = self.config.retry_backoff_s
-                if response.status_code == 402:
-                    try:
-                        delay = max(delay, float(response.headers.get("Retry-After") or 0))
-                    except (TypeError, ValueError):
-                        delay = max(delay, self.config.retry_max_backoff_s)
-                while attempt < self.config.retries and retryable:
-                    time.sleep(delay)
-                    attempt += 1
-                    try:
-                        with httpx.Client(trust_env=trust_env,
-                                          timeout=self.config.timeout_s) as client:
-                            response = client.post(
-                                self.config.base_url,
-                                headers={"Authorization": "Bearer " + key,
-                                         "Content-Type": "application/json"},
-                                json=body,
-                            )
-                    except Exception as exc:
-                        return EngineResult(self.name, "transport_error",
-                                            fallback_reason="%s: %s" % (type(exc).__name__, exc))
-                    retryable = response.status_code in RETRYABLE_STATUS
-                    delay = min(delay * 2, self.config.retry_max_backoff_s)
-            if response.status_code != 200:
-                return EngineResult(self.name, "http_%d" % response.status_code,
-                                    fallback_reason="provider returned %d: %s"
-                                    % (response.status_code, response.text[:200]))
+            return EngineResult(self.name, "http_%d" % response.status_code,
+                                fallback_reason="provider returned %d" % response.status_code)
 
         try:
             payload = response.json()
@@ -688,13 +566,17 @@ class OpenRouterVLMEngine(Engine):
                                 tokens=tokens, cost_usd=float(cost),
                                 fallback_reason="model text was not parseable JSON")
 
-        if table_mode:
-            rows = normalize_table_rows(parsed, self.config.max_rows)
-        else:
-            rows = normalize_rows(parsed.get("rows") or [], self.config.max_rows)
+        raw_rows = parsed.get("rows", [])
+        if not isinstance(raw_rows, list) or (table_mode and not isinstance(parsed.get("columns", []), list)):
+            return EngineResult(self.name, "malformed_response", tokens=tokens, cost_usd=float(cost),
+                                fallback_reason="model rows and columns must be arrays")
+        rows = (normalize_table_rows(parsed, self.config.max_rows) if table_mode
+                else normalize_rows(raw_rows, self.config.max_rows))
+        repaired = parsed.get("_repaired") is True
 
         return EngineResult(
-            self.name, "ok",
+            self.name, "partial_response" if repaired else "ok",
+            fallback_reason="truncated_model_json" if repaired else None,
             rows=rows,
             text=str(parsed.get("page_text") or ""),
             confidence=_clamp_confidence(parsed.get("confidence")),
@@ -702,74 +584,9 @@ class OpenRouterVLMEngine(Engine):
         )
 
 
-class OcrEngine(Engine):
-    """Placeholder for a local OCR stack that this host does not ship.
-
-    pytesseract and docling are absent from the interpreter. Rather than
-    silently claiming a read, availability() probes the package and its
-    binary, and a missing stack becomes an explicit unavailable outcome
-    carrying the reason -- so the evaluator reports "fallback not available"
-    instead of a suspiciously empty success.
-    """
-
-    kind = "ocr"
-
-    def __init__(self, module_name, binary=None):
-        self.module_name = module_name
-        self.binary = binary
-        self.name = "ocr:" + module_name
-
-    def unavailable_reason(self):
-        if importlib.util.find_spec(self.module_name) is None:
-            return "ocr_unavailable: python package %r is not installed" % self.module_name
-        if self.binary:
-            from shutil import which
-
-            if which(self.binary) is None:
-                return "ocr_unavailable: binary %r not found on PATH" % self.binary
-        return None
-
-    def available(self):
-        return self.unavailable_reason() is None
-
-    def analyze(self, image_png, page_number, policy, table_mode=False,
-                crop_rect=None):
-        reason = self.unavailable_reason()
-        if reason:
-            return EngineResult(self.name, "unavailable", fallback_reason=reason)
-        # A real local OCR integration lands here. No page is ever claimed as
-        # read on a host where the stack is absent, which is the point.
-        return EngineResult(self.name, "unavailable",
-                            fallback_reason="ocr_unavailable: adapter has no extraction path")
-
-
-def register_engine(engine):
-    """Add an engine to the process-wide registry; returns it for chaining."""
-    _ENGINES[engine.name] = engine
-    return engine
-
-
-def get_engine(name):
-    return _ENGINES.get(name)
-
-
-def registered_engines():
-    return dict(_ENGINES)
-
-
 def default_engine_chain(policy=None):
-    """Ordered engines: the real VLM first, then the OCR placeholders."""
     policy = policy or PagePolicy()
-    return [
-        register_engine(OpenRouterVLMEngine(policy.engine)),
-        register_engine(OcrEngine("pytesseract", binary="tesseract")),
-        register_engine(OcrEngine("docling")),
-    ]
-
-
-def available_engines(chain=None):
-    chain = chain if chain is not None else default_engine_chain()
-    return [engine.name for engine in chain if engine.available()]
+    return [OpenRouterVLMEngine(policy.engine)]
 
 
 # ---------------------------------------------------------------------------
@@ -814,117 +631,6 @@ def build_prompt(page_number, max_rows):
     return (PROMPT_TEMPLATE
             .replace("<PAGE>", str(page_number))
             .replace("<MAX_ROWS>", str(max_rows)))
-
-
-_JSON_OBJECT = re.compile(r"\{.*\}", re.S)
-
-
-def parse_model_json(content):
-    """Tolerant JSON extraction: models wrap JSON in fences or in prose."""
-    if not content:
-        return None
-    text = content.strip()
-    if text.startswith(FENCE):
-        text = text[len(FENCE):]
-        if text.startswith("json"):
-            text = text[4:]
-        end = text.rfind(FENCE)
-        if end > 0:
-            text = text[:end]
-        text = text.strip()
-    candidates = [text]
-    match = _JSON_OBJECT.search(text)
-    if match:
-        candidates.append(match.group(0))
-    for candidate in candidates:
-        try:
-            parsed = json.loads(candidate)
-        except ValueError:
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-
-    # A model that runs out of tokens leaves the object unterminated. Salvaging
-    # the readable prefix keeps the rows it did emit, and the caller is told the
-    # payload was repaired rather than complete.
-    repaired = repair_truncated_json(candidates[0]) if candidates else None
-    if repaired is None:
-        return None
-    repaired["_repaired"] = True
-    return repaired
-
-
-def repair_truncated_json(text):
-    """Salvage the readable prefix of an object the model ran out of tokens in.
-
-    The previous version searched backwards for the last '}' and appended one.
-    Measured against four real truncation shapes it recovered none of them: a
-    cut almost always lands inside a row of "rows", after an '[' and before its
-    ']', so there is no trailing '}' to reuse -- rfind fell back to a '}' in an
-    earlier field and the rebuilt text was still invalid.
-
-    This walks once and remembers every point where the text is at a legal
-    element boundary (just after ',' or a closing bracket at depth >= 1),
-    keeping the bracket stack at that point. Then it tries those candidates
-    from the last one backwards, closing whatever was still open. First parse
-    that succeeds wins, so the rows before the tear are kept and the torn one
-    is dropped.
-    """
-    if not text or not text.startswith("{"):
-        return None
-
-    stack = []
-    candidates = []
-    in_string = False
-    escaped = False
-    for index, character in enumerate(text):
-        if in_string:
-            if escaped:
-                escaped = False
-            elif character == chr(92):
-                escaped = True
-            elif character == chr(34):
-                in_string = False
-            continue
-        if character == chr(34):
-            in_string = True
-        elif character in "{[":
-            stack.append(character)
-        elif character in "}]":
-            if stack:
-                stack.pop()
-            if stack:
-                candidates.append((index + 1, tuple(stack)))
-        elif character == "," and stack:
-            candidates.append((index, tuple(stack)))
-
-    if not stack:
-        return None
-
-    for cut, open_at_cut in reversed(candidates):
-        closing = "".join("]" if opener == "[" else "}" for opener in reversed(open_at_cut))
-        try:
-            parsed = json.loads(text[:cut] + closing)
-        except ValueError:
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return None
-
-
-ROW_FIELDS = ("position", "part_number", "quantity", "unit", "description", "page_no")
-
-
-def normalize_rows(raw_rows, max_rows):
-    """Coerce model rows into the fixed field set; drop objects with nothing."""
-    rows = []
-    for item in list(raw_rows)[:max_rows]:
-        if not isinstance(item, dict):
-            continue
-        row = {key: str(item.get(key) or "").strip() for key in ROW_FIELDS}
-        if any(row[key] for key in ROW_FIELDS):
-            rows.append(row)
-    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -1086,78 +792,6 @@ def looks_like_table_grid(metrics, policy):
 
 # A header names the column it controls. The mapping is the only place that
 # knows these words, so a new document family adds a synonym, not a branch.
-COLUMN_SYNONYMS = (
-    ("position", ("position", "pos", "pos.", "designation", "ref", "reference",
-                  "item", "位号")),
-    ("part_number", ("part number", "part no", "partno", "part", "material",
-                     "料号", "件号")),
-    ("quantity", ("qty", "quantity", "amount", "数量")),
-    ("unit", ("unit", "uom", "un", "单位")),
-    ("description", ("description", "designation text", "name", "描述", "名称")),
-    ("page_no", ("page", "page no", "sheet", "页码", "页")),
-)
-
-
-def _column_roles(columns):
-    """Map column index -> ROW_FIELD name, honouring the printed headers."""
-    roles = {}
-    for index, header in enumerate(columns):
-        text = str(header or "").strip().lower()
-        if not text:
-            continue
-        for field, synonyms in COLUMN_SYNONYMS:
-            if field in roles.values():
-                continue
-            if text in synonyms or any(text.startswith(s) for s in synonyms if len(s) > 2):
-                roles[index] = field
-                break
-    return roles
-
-
-def normalize_table_rows(payload, max_rows):
-    """Turn {columns, rows[[]]} into the same row dicts the BOM path returns.
-
-    A table whose headers match no known field (a POSITION SUMMARY prints three
-    columns called Sheet/Position/Sheet) still has to be reportable, so every
-    row keeps its raw cells in "cells" and a readable join in "text". Dropping
-    those rows because they lack a part number would hide exactly the content
-    the fallback was invoked to recover.
-    """
-    columns = [str(column or "").strip() for column in (payload.get("columns") or [])]
-    raw_rows = payload.get("rows") or []
-    roles = _column_roles(columns)
-
-    rows = []
-    for item in list(raw_rows)[:max_rows]:
-        if isinstance(item, dict):
-            cells = [str(item.get(column) or "").strip() for column in columns]
-            if not any(cells):
-                cells = [str(value or "").strip() for value in item.values()]
-        elif isinstance(item, (list, tuple)):
-            cells = [str(cell or "").strip() for cell in item]
-        else:
-            continue
-        if not any(cells):
-            continue
-        row = dict.fromkeys(ROW_FIELDS, "")
-        for index, field in roles.items():
-            if index < len(cells):
-                row[field] = cells[index]
-        row["cells"] = cells
-        row["text"] = " | ".join(cell for cell in cells if cell)
-        if row["text"] or any(row[field] for field in ROW_FIELDS):
-            rows.append(row)
-    return rows
-
-
-def _clamp_confidence(value):
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return max(0.0, min(1.0, number))
-
-
 def _data_url(image_png):
     return "data:image/png;base64," + base64.b64encode(image_png).decode("ascii")
 
@@ -1165,15 +799,6 @@ def _data_url(image_png):
 # ---------------------------------------------------------------------------
 # Runtime observation
 # ---------------------------------------------------------------------------
-def _observability():
-    """Import lazily so this module stays usable outside the backend package."""
-    try:
-        from runtime import observability
-    except ImportError:
-        return None
-    return observability
-
-
 def render_page_png(page, dpi, clip=None):
     """Rasterise one page, or one clip of it, for the visual engine.
 
@@ -1182,11 +807,8 @@ def render_page_png(page, dpi, clip=None):
     get_pixmap(dpi) alone, and adding an unused keyword broke that contract
     once already.
     """
-    observability = _observability()
-    if observability is not None:
-        with observability.stage("render_ms"):
-            return _pixmap_bytes(page, dpi, clip)
-    return _pixmap_bytes(page, dpi, clip)
+    with observability.stage("render_ms"):
+        return _pixmap_bytes(page, dpi, clip)
 
 
 def _pixmap_bytes(page, dpi, clip):
@@ -1204,34 +826,17 @@ def resolve_source_status_for_path(pdf_path, registry_path=None):
 
 
 def check_egress_allowed(channel, source_status=None):
-    """Delegate to the one outbound gate shared with text and ChatBI.
-
-    Imported lazily, like the observability helper, so this module still imports
-    on its own.
-
-    Public hardening: this used to answer ``(True, "runtime_unavailable")`` when
-    the runtime package could not be imported, which made the one condition under
-    which the safety module is missing also the one condition under which
-    everything is allowed. An unreachable gate now refuses, and so does any
-    unexpected error raised while loading it -- a gate that cannot be consulted
-    is not a gate that passed.
-    """
+    """Fail closed if the shared outbound gate is unavailable."""
     try:
         from runtime.model_routing import check_egress_allowed as gate
-    except Exception:  # ImportError, or any import-time failure: refuse.
-        return False, "runtime_unavailable"
-    try:
         return gate(channel, source_status)
-    except Exception:  # the gate itself failed; never turn that into consent
+    except Exception:
         return False, "runtime_unavailable"
 
 
 def _record_model_call(engine_name, outcome, tokens, cost):
-    observability = _observability()
-    if observability is None:
-        return
     usage = None
-    if outcome == "ok" and tokens.get("total"):
+    if tokens.get("total"):
         usage = {"prompt_tokens": tokens.get("prompt", 0),
                  "completion_tokens": tokens.get("completion", 0),
                  "estimated_cost_usd": cost,
@@ -1314,18 +919,22 @@ def vector_text_chars(page):
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
+def _analyze_engine(engine, image_png, page_number, policy, table_mode, crop_rect, source_status):
+    # Apply the shared egress decision before handing bytes to any remote adapter.
+    if engine.kind != "ocr":
+        allowed, reason = check_egress_allowed("vision", source_status)
+        if not allowed:
+            return EngineResult(engine.name, reason, fallback_reason="egress_refused: " + reason)
+
+    return engine.analyze(image_png, page_number, policy, table_mode=table_mode,
+                          crop_rect=crop_rect, source_status=source_status)
+
+
 def analyze_page(page, page_number, policy=None, chain=None, source_status="pending"):
-    """Analyze ONE page: measure, route, then run the cheapest valid path.
+    """Route a page and call configured engines using the single analyze contract.
 
-    A ``vector_fast`` page keeps the untouched PyMuPDF path: no render, no
-    network, zero cost. A ``vision_fallback`` page is rendered at the policy
-    dpi and handed to the first available engine; unavailable engines are
-    recorded with their reason instead of being skipped silently.
-
-    ``source_status`` defaults to the strictest value: a page handed to a model
-    is document content, and a caller that did not say what the registry allows
-    must not be read as having approved it. ``analyze_document`` resolves the
-    real permission for its PDF; a direct page caller states it explicitly.
+    Remote engines require a trusted source status; document callers resolve it
+    from the registry. Local OCR adapters may operate offline.
     """
     policy = policy or policy_from_env()
     chain = chain if chain is not None else default_engine_chain(policy)
@@ -1375,32 +984,8 @@ def analyze_page(page, page_number, policy=None, chain=None, source_status="pend
                       if crop_rect is not None else None)
     image_png = render_page_png(page, policy.render_dpi, clip=crop_rect)
     for engine in chain:
-        reason = engine.unavailable_reason()
-        if reason:
-            result["engine_attempts"].append(
-                {"engine": engine.name, "outcome": "unavailable", "reason": reason})
-            continue
-        try:
-            attempt = engine.analyze(image_png, page_number, policy,
-                                     table_mode=table_mode, crop_rect=crop_rect,
-                                     source_status=source_status)
-        except TypeError:
-            # Third-party adapters written against the original signatures
-            # still get a call -- but the source status must not be dropped on
-            # the floor while doing it. A legacy adapter cannot consult the
-            # gate, so the gate is applied HERE, before the image reaches it:
-            # an unapproved status refuses with zero bytes sent, and an approved
-            # one may use the narrowest signature the adapter accepts.
-            if source_status not in ("approved", "authorized"):
-                attempt = EngineResult(
-                    engine.name, "source_not_approved",
-                    fallback_reason="egress_refused: source_not_approved")
-            else:
-                try:
-                    attempt = engine.analyze(image_png, page_number, policy,
-                                             table_mode=table_mode, crop_rect=crop_rect)
-                except TypeError:
-                    attempt = engine.analyze(image_png, page_number, policy)
+        attempt = _analyze_engine(engine, image_png, page_number, policy,
+                                  table_mode, crop_rect, source_status)
         _record_model_call(attempt.engine, attempt.outcome, attempt.tokens,
                            attempt.cost_usd)
         result["engine_attempts"].append(
@@ -1413,11 +998,10 @@ def analyze_page(page, page_number, policy=None, chain=None, source_status="pend
         result["confidence"] = attempt.confidence
         result["tokens"] = attempt.tokens
         result["cost_usd"] = attempt.cost_usd
-        if attempt.outcome == "ok":
-            result["degraded"] = False
-            break
-        result["degraded"] = True
+        result["degraded"] = attempt.degraded
         result["fallback_reason"] = attempt.fallback_reason
+        if attempt.outcome in ("ok", "partial_response"):
+            break
 
     if result["engine"] == "pymupdf_vector":
         # No engine ever looked at this page. Leaving outcome at its "ok"
@@ -1433,20 +1017,18 @@ def analyze_page(page, page_number, policy=None, chain=None, source_status="pend
 
 
 def analyze_document(pdf_path, pages, policy=None, chain=None, source_status=None):
-    """Analyze 1-based pages of one PDF, returning per-page records.
+    """Analyze PDF pages using the registered permission as the upper bound.
 
-    ``source_status`` is resolved, not assumed. An explicit argument wins; a
-    caller that passes nothing gets the registry's own model_processing value
-    for this document, and an unresolvable document gets "unknown", which the
-    egress gate refuses. The old default of "approved" made every document
-    read look authorised whether or not anyone had said so.
+    An explicit status may restrict the registered permission for this run.
+    Only the registry can authorize a document for remote processing.
     """
     import fitz
 
     policy = policy or policy_from_env()
     chain = chain if chain is not None else default_engine_chain(policy)
-    if source_status is None:
-        source_status = resolve_source_status_for_path(pdf_path)
+    registered = resolve_source_status_for_path(pdf_path)
+    if source_status is None or registered not in ("approved", "authorized"):
+        source_status = registered
     results = []
     document = fitz.open(str(pdf_path))
     try:
