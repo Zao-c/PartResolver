@@ -132,3 +132,51 @@ assert not any(name.startswith("_pr_app_partresolver") for name in sys.modules)
                                 cwd=tmp_path, capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert "request" in result.stdout
+
+
+@pytest.mark.parametrize("kind", ["foreign", "corrupt"])
+def test_cli_refuses_unreadable_case_store_without_writing(tmp_path, capsys, kind):
+    store = tmp_path / "business.sqlite"
+    if kind == "foreign":
+        with closing(sqlite3.connect(store)) as conn:
+            conn.execute("CREATE TABLE unrelated (id INTEGER)")
+    else:
+        store.write_bytes(b"this is not a database")
+    before = store.read_bytes()
+    code, result = invoke(capsys, "request", "--store", store, "--text", "part 12345")
+    assert code == 4
+    assert result["code"] == "case_store_unavailable"
+    assert store.read_bytes() == before
+
+
+def test_cli_implicit_thread_uses_existing_case_or_requires_choice(tmp_path):
+    from partresolver import case
+
+    store = tmp_path / "business.sqlite"
+    args = SimpleNamespace(thread=None, store=store)
+    assert cli._resolve_thread(args) == "THREAD-R04"
+    assert not store.exists()
+    with closing(case.open_store(store)) as db:
+        assert cli._resolve_thread(args) == "THREAD-R04"
+        case.create_case(db, thread_id="actual-case")
+        assert cli._resolve_thread(args) == "actual-case"
+        case.create_case(db, thread_id="other-case")
+        with pytest.raises(cli.ThreadAmbiguous) as refusal:
+            cli._resolve_thread(args)
+        assert set(refusal.value.threads) == {"actual-case", "other-case"}
+
+
+def test_checkpoint_required_import_failures_are_visible(monkeypatch):
+    import builtins
+    from runtime import checkpoint
+
+    real_import = builtins.__import__
+
+    def broken_import(name, *args, **kwargs):
+        if name == "langgraph.checkpoint.sqlite":
+            raise RuntimeError("checkpoint implementation defect")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", broken_import)
+    with pytest.raises(RuntimeError, match="checkpoint implementation defect"):
+        checkpoint.available()

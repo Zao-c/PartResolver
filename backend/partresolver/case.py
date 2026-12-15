@@ -182,12 +182,6 @@ def _connect(path=None):
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), timeout=10.0)
     conn.row_factory = sqlite3.Row
-    # Write contention is a normal interleaving here: one transaction may hold
-    # the lock while another appends a revision. Wait briefly instead of failing.
-    try:
-        conn.execute("PRAGMA busy_timeout = 10000")
-    except sqlite3.Error:
-        pass
     conn.executescript(_SCHEMA)
     columns = {r[1] for r in conn.execute("PRAGMA table_info(maintenance_case)")}
     obs_columns = {r[1] for r in conn.execute("PRAGMA table_info(observation)")}
@@ -252,6 +246,20 @@ def requested_context(row):
         "version": row.get("pending_version") or row.get("bound_version") or row.get("requested_version"),
         "asset_id": row.get("asset_id"),
     }
+
+
+def recent_threads(path):
+    """Return up to two existing threads for implicit CLI selection."""
+    path = store_path(path)
+    validate_store_path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return []
+    with closing(open_store_readonly(path)) as conn:
+        if not table_exists(conn, "maintenance_case"):
+            return []
+        return [row["thread_id"] for row in conn.execute(
+            "SELECT thread_id FROM maintenance_case WHERE thread_id IS NOT NULL"
+            " ORDER BY updated_at DESC LIMIT 2")]
 
 
 def thread_context(path, thread_id):

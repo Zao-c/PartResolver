@@ -10,6 +10,8 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from runtime import observability
+
 from . import config, sources
 
 from .vision_payload import (
@@ -797,15 +799,6 @@ def _data_url(image_png):
 # ---------------------------------------------------------------------------
 # Runtime observation
 # ---------------------------------------------------------------------------
-def _observability():
-    """Import lazily so this module stays usable outside the backend package."""
-    try:
-        from runtime import observability
-    except ImportError:
-        return None
-    return observability
-
-
 def render_page_png(page, dpi, clip=None):
     """Rasterise one page, or one clip of it, for the visual engine.
 
@@ -814,11 +807,8 @@ def render_page_png(page, dpi, clip=None):
     get_pixmap(dpi) alone, and adding an unused keyword broke that contract
     once already.
     """
-    observability = _observability()
-    if observability is not None:
-        with observability.stage("render_ms"):
-            return _pixmap_bytes(page, dpi, clip)
-    return _pixmap_bytes(page, dpi, clip)
+    with observability.stage("render_ms"):
+        return _pixmap_bytes(page, dpi, clip)
 
 
 def _pixmap_bytes(page, dpi, clip):
@@ -845,9 +835,6 @@ def check_egress_allowed(channel, source_status=None):
 
 
 def _record_model_call(engine_name, outcome, tokens, cost):
-    observability = _observability()
-    if observability is None:
-        return
     usage = None
     if tokens.get("total"):
         usage = {"prompt_tokens": tokens.get("prompt", 0),
