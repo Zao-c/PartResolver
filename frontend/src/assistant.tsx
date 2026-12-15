@@ -85,7 +85,6 @@ export function Assistant() {
   // answers 200.
   const ready = readiness.readiness?.ok === true && !readiness.loading;
   const catalogueOk = Boolean(catalog.data?.configurations.includes(configuration));
-  const blocked = !readiness.loading && !ready;
   const catalogueMissing = Boolean(catalog.error) || (ready && !catalogueOk && !catalog.loading);
   const disabledSend = !ready || !catalogueOk;
   const canSearch = !disabledSend && !busy;
@@ -174,7 +173,7 @@ export function Assistant() {
       id: crypto.randomUUID(),
       text: text.trim(),
       scope,
-      quantity: parsedQty.quantity ?? picked?.turn.quantity ?? (applyContextual ? contextual?.quantity : undefined),
+      quantity: parsedQty.quantity ?? picked?.turn.quantity,
       ...(follow || applyContextual ? { chosen: contextual?.chosen } : {}),
       ...(parsedQty.invalid ? { error: "申请数量不合法（" + parsedQty.invalid + "）：整件备件请输入 1 至 999999 的正整数，不会自动取整。" } : {}),
     };

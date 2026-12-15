@@ -106,6 +106,7 @@ test("evidence selection cancels pending resolution when browser history changes
   try {
     await page.goto("/assistant");
     await page.getByRole("button", { name: /帮我查一下料号/ }).click();
+    await expect(page).toHaveURL(/\/assistant\/[^/]+$/);
     const session = page.url();
     const started = page.waitForRequest(request => new URL(request.url()).pathname === "/api/evidence");
     await page.getByRole("button", { name: "PART-1 · 位号 10" }).click();
