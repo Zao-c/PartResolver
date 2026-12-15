@@ -51,7 +51,9 @@ test("draft quantity belongs to the selected BOM row", async ({ page }) => {
   await page.goto("/drawings/ASM-1?version=issue-B&configuration=" + configuration + "&occurrence=OCC-1&draft=7");
   await page.getByRole("button", { name: "生成备件申请" }).click();
   await expect(page.getByLabel("本次申请数量")).toHaveValue("7");
-  await page.getByRole("button", { name: "取消", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "确认备件申请" });
+  await dialog.getByRole("button", { name: /^取\s*消$/ }).click();
+  await expect(dialog).toBeHidden();
   await page.getByTestId("bom-panel").getByRole("button", { name: "20", exact: true }).click();
   await expect(page).toHaveURL(/occurrence=OCC-2/);
   await expect(page).not.toHaveURL(/draft=/);
