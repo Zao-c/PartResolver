@@ -438,11 +438,7 @@ def resolve_constraints(text, document_version=None, configuration=None):
 
     cls = classify_identifiers(text, version)
     arg_config = str(configuration).strip() if configuration else None
-    # ONE claim extractor. Earlier rounds added extra loops here that re-added
-    # part-shaped tokens as configurations, bypassing the exclusion inside
-    # configurations_from_text(): "495765-0000 for configuration 630451-0200"
-    # ended up claiming the PART as an unknown configuration.
-    known_now = relations.configurations(version)
+    known_now = cls["known_configurations_in_version"]
     claims = configurations_from_text(text, known_now)
     for c in cls["configurations"]:
         if c in known_now and c not in claims:
@@ -450,9 +446,8 @@ def resolve_constraints(text, document_version=None, configuration=None):
     if arg_config and arg_config not in claims:
         claims.append(arg_config)
 
-    checks = [relations.version_for_configuration(c, version) for c in claims]
-    known = [c["configuration_id"] for c in checks if c["known"]]
-    unknown = [c["configuration_id"] for c in checks if not c["known"]]
+    known = [claim for claim in claims if claim in known_now]
+    unknown = [claim for claim in claims if claim not in known_now]
 
     accepted = known
     if arg_config and arg_config in known:

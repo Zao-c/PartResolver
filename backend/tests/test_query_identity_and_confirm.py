@@ -689,3 +689,57 @@ def test_candidate_version_survives_tool_and_workbench_projection(tmp_path, issu
         assert [tuple(row[key] for key in fields) for row in tool["candidates"]] == expected
         assert [tuple(row[key] for key in fields) for row in web["candidates"]] == expected
         assert all(row["document_version_id"] == evidence.resolve_version(issue) for row in web["candidates"])
+
+
+@pytest.mark.parametrize("configuration", [None, CONFIGURATION])
+def test_part_evidence_reads_only_the_requested_edition_with_bounded_queries(
+        tmp_path, monkeypatch, configuration):
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY) as path:
+        version = evidence.resolve_version("issue-B")
+        older = evidence.resolve_version("2003")
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(
+                "UPDATE bom_evidence_v SET occurrence_id=? WHERE document_version_id=? AND evidence_id=?",
+                ("OCCV:T05-issue-B-2", older, "EVV:T05-2003-2"))
+            db.commit()
+        statements = []
+        connect = evidence._connect
+
+        def traced_connect(db_path=None):
+            conn = connect(db_path)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        monkeypatch.setattr(evidence, "_connect", traced_connect)
+        result = evidence.part_evidence(SERVICE_LABEL, version, configuration)
+        assert result["occurrence_count"] == result["evidence_count"] == 2
+        assert {row["evidence_id"] for row in result["evidence"]} == {
+            "EVV:T05-issue-B-2", "EVV:T05-issue-B-3",
+        }
+        assert result["sha_mismatches"] == []
+        assert len([sql for sql in statements if sql.lstrip().upper().startswith("SELECT")]) == 3
+
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("UPDATE bom_evidence_v SET pdf_sha256='wrong' WHERE evidence_id=?",
+                       ("EVV:T05-issue-B-3",))
+            db.commit()
+        assert evidence.part_evidence(SERVICE_LABEL, version, configuration)["sha_mismatches"] == [
+            "EVV:T05-issue-B-3",
+        ]
+
+
+def test_configuration_constraints_reuse_classified_version_scope(tmp_path, monkeypatch):
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        queries = []
+        configurations = retrieve.relations.configurations
+
+        def counted(version, *args, **kwargs):
+            queries.append(version)
+            return configurations(version, *args, **kwargs)
+
+        monkeypatch.setattr(retrieve.relations, "configurations", counted)
+        result = retrieve.resolve_constraints(
+            "料号 %s 配置 %s" % (WASHER, CONFIGURATION), "issue-B", "888888-9999")
+        assert result["known_configurations"] == [CONFIGURATION]
+        assert result["unknown_configurations"] == ["888888-9999"]
+        assert queries == [evidence.resolve_version("issue-B")]
