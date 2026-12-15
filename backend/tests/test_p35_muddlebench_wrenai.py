@@ -177,7 +177,7 @@ def test_model_receives_scoped_repair_once_and_preserves_plan(tmp_path, monkeypa
     monkeypatch.setattr(chatbi.model_routing, "api_key", lambda: "unit-test-only")
     monkeypatch.setattr(chatbi, "urlopen", reply)
     with observability.request("POST", "/api/chatbi/query") as ledger:
-        result = chatbi.ChatBI(db, model_enabled=True).query(QUESTION, role="technician")
+        result = chatbi.ChatBI(db, model_enabled=True, source_status="authorized").query(QUESTION, role="technician")
         assert result["rows"] == baseline["rows"] and result["query_plan"]
         assert result["repair_attempt"]["refusal_code"] == first_error
         assert result["repair_attempt"]["applied"] is repair_succeeds
