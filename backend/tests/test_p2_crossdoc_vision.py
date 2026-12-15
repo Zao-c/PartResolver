@@ -498,3 +498,70 @@ def test_complete_json_is_not_marked_as_repaired():
 def test_unparseable_text_still_yields_none():
     assert vision.parse_model_json("not json at all") is None
     assert vision.parse_model_json("") is None
+
+
+def _coverage_workbook(rows, *, extra_sheet=False):
+    workbook = Workbook()
+    workbook.active.append(["Part number", "Description", "Qty"])
+    for row in rows:
+        workbook.active.append(row)
+    if extra_sheet:
+        workbook.create_sheet("Unmapped").append(["unknown", "heading"])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    return buffer.getvalue()
+
+
+def test_audit_coverage_complete_and_exact_limit(audit_catalogue):
+    data = _coverage_workbook([["1234567890", "Washer", 2]])
+    report = audit.audit_workbook(data, db_path=audit_catalogue, policy={"max_rows": 1})
+    assert report.coverage["status"] == "COMPLETE"
+    assert report.coverage["review_ready"] is True
+    assert report.rows_scanned == report.rows_audited == 1
+    assert report.to_dict()["coverage"] == report.coverage
+
+
+def test_audit_coverage_row_limit_counts_only_processed_rows(audit_catalogue):
+    data = _coverage_workbook([["1234567890", "Washer", 2]] * 3)
+    report = audit.audit_workbook(data, db_path=audit_catalogue, policy={"max_rows": 1})
+    assert report.coverage["status"] == "PARTIAL"
+    assert report.coverage["reasons"] == ["row_limit_reached"]
+    assert report.coverage["review_ready"] is False
+    assert report.rows_scanned == report.rows_audited == 1
+
+
+@pytest.mark.parametrize("rows, extra_sheet, expected, reason", [
+    ([], False, "INVALID", "no_auditable_rows"),
+    ([["TOTAL", "Washer", 2]], False, "INVALID", "skipped_rows"),
+    ([["1234567890", "Washer", 2]], True, "PARTIAL", "unmapped_sheets"),
+    ([["1234567890", "Washer", "=1+1"]], False, "PARTIAL", "uncached_formulas"),
+    ([["1234567890", "Washer", "unknown"]], False, "PARTIAL", "invalid_quantity"),
+])
+def test_audit_coverage_signals_input_gaps(audit_catalogue, rows, extra_sheet, expected, reason):
+    report = audit.audit_workbook(_coverage_workbook(rows, extra_sheet=extra_sheet), db_path=audit_catalogue)
+    assert report.coverage["status"] == expected
+    assert reason in report.coverage["reasons"]
+    assert report.coverage["review_ready"] is False
+
+
+def test_audit_resource_bounds_sparse_columns(audit_catalogue):
+    workbook = Workbook()
+    workbook.active["IW1"] = "outside column budget"
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    with pytest.raises(audit.AuditInputError) as caught:
+        audit.audit_workbook(buffer.getvalue(), db_path=audit_catalogue)
+    assert caught.value.code == "workbook_resource_limit"
+
+
+@pytest.mark.parametrize("policy", [
+    {"max_rows": 5001}, {"max_rows": True}, {"max_rows": 1.5}, {"header_scan_rows": "10"},
+    {"qty_tolerance_factor": float("nan")}, {"qty_absolute_slack": float("inf")},
+    {"typo_top_k": 0}, {"severity": []}, {"severity": {audit.PART_TYPO: "ignored"}},
+    {"require_digit_in_part_number": "false"}, {"current_lifecycle_states": "active"},
+])
+def test_audit_policy_invalid_values(policy):
+    with pytest.raises(ValueError):
+        audit.resolve_policy(policy)

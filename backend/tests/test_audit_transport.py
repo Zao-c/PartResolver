@@ -19,3 +19,24 @@ def test_audit_scope_identifies_effective_catalogue_without_paths(tmp_path):
     assert audit_api._audit_scope(tmp_path / "private.sqlite") == {
         "catalogue": "registered_override", "readonly": True,
     }
+
+
+def test_browser_cannot_override_server_audit_policy():
+    with pytest.raises(WorkbenchRefused) as caught:
+        audit_api._policy_from_body({"policy": {"qty_tolerance_factor": 999}})
+    assert caught.value.code == "policy_managed"
+    assert audit_api._policy_from_body({}) is None
+
+
+def test_workbook_archive_expansion_budget(tmp_path, monkeypatch):
+    from zipfile import ZipFile, ZIP_DEFLATED
+
+    from partresolver import audit_workbook_input as workbook_input
+
+    path = tmp_path / "oversized.xlsx"
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("xl/worksheets/sheet1.xml", "x" * 1024)
+    monkeypatch.setattr(workbook_input, "MAX_EXPANDED_BYTES", 100)
+    with pytest.raises(workbook_input.AuditInputError) as caught:
+        workbook_input.inspect_workbook(path)
+    assert caught.value.code == "workbook_resource_limit"

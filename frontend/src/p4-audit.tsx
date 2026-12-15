@@ -26,6 +26,32 @@ interface AuditReport {
   workbook: { name: string; sheets: { sheet: string }[] };
   summary: Record<(typeof metrics)[number][0] | "elapsed_ms", number>;
   issues: Finding[];
+  coverage: { status: "COMPLETE" | "PARTIAL" | "INVALID"; reasons: string[];
+    review_ready: boolean; rows_scanned: number; rows_audited: number; skipped_rows: number;
+    row_limit: number; sheets_examined: number; sheets_total: number };
+}
+
+const coverageReasons: Record<string, string> = {
+  row_limit_reached: "达到行数上限，请拆分工作簿后继续审查",
+  unmapped_sheets: "部分工作表需要确认表头",
+  skipped_rows: "部分记录需要核对料号或字段长度",
+  invalid_quantity: "部分数量需要人工校验",
+  uncached_formulas: "存在待计算的公式，请重新计算并保存 Excel",
+  no_auditable_rows: "请提供包含有效料号的采购记录",
+};
+
+function CoverageNotice({ coverage }: { coverage?: AuditReport["coverage"] }) {
+  if (!coverage) return <Alert type="warning" showIcon title="审查完整性待确认" />;
+  const complete = coverage.status === "COMPLETE";
+  return <Alert type={complete ? "success" : coverage.status === "INVALID" ? "error" : "warning"}
+    showIcon title={complete ? "完整审查" : coverage.status === "INVALID" ? "输入待修正" : "部分审查"}
+    description={<>
+      <p>已扫描 {coverage.rows_scanned} 行 · 已审查 {coverage.rows_audited} 行 ·
+        待核对 {coverage.skipped_rows} 行 · 已检查 {coverage.sheets_examined}/{coverage.sheets_total} 个工作表</p>
+      {coverage.reasons.length > 0 && <ul>{coverage.reasons.map(reason =>
+        <li key={reason}>{coverageReasons[reason] ?? reason}</li>)}</ul>}
+      {!coverage.review_ready && <p>请完成输入核对后重新生成完整审查报告。</p>}
+    </>} />;
 }
 
 function PdfEvidence({ finding }: { finding: Finding }) {
@@ -76,8 +102,9 @@ export function CrossDocumentAudit() {
       {request.error && <Alert type="error" title={request.error} />}
     </section>
     {report && <>
+      <CoverageNotice coverage={report.coverage} />
       <div className="p4-metrics" aria-label="审表汇总">
-        {metrics.map(([key, label]) => <dl className="surface" key={key}><dt>{label}</dt><dd>{report.summary[key]}</dd></dl>)}
+        {metrics.map(([key, label]) => <dl className="surface" key={key}><dt>{key === "total_rows" && report.coverage?.status !== "COMPLETE" ? "已扫描行数" : label}</dt><dd>{report.summary[key]}</dd></dl>)}
       </div>
       <section className="surface audit-comparison">
         <div className="panel-head">
@@ -102,7 +129,7 @@ export function CrossDocumentAudit() {
             <td><PdfEvidence finding={finding} /></td>
             <td>{finding.needs_human_review && <Tag color="gold">待人工复核</Tag>}</td>
           </tr>)}</tbody>
-        </table></div> : <p>后端未返回异常。</p>}
+        </table></div> : <p>{report.coverage?.status === "COMPLETE" ? "完整审查范围内未发现规则异常。" : "当前审查范围内暂无规则异常，请核对完整性提示。"}</p>}
       </section>
     </>}
   </div>;

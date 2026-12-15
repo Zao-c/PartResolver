@@ -98,24 +98,13 @@ def _resolve_db_path(raw):
 
 
 def _policy_from_body(body):
-    """Whitelist of policy overrides a browser may send.
-
-    Unknown keys are refused rather than silently ignored: a client that thinks
-    it disabled a rule and did not would trust a report it should not.
-    """
+    """Browser audits use the server-owned policy; CLI evaluations may inject rules."""
     raw = (body or {}).get("policy")
-    if raw is None:
+    if raw is None or (isinstance(raw, dict) and not raw):
         return None
     if not isinstance(raw, dict):
         raise WorkbenchRefused("bad_policy", "policy 必须是对象")
-    allowed = set(audit.DEFAULT_POLICY) - {"severity"}
-    unknown = set(raw) - allowed - {"severity"}
-    if unknown:
-        raise WorkbenchRefused("bad_policy", "不支持的 policy 字段: %s" % sorted(unknown))
-    try:
-        return audit.resolve_policy(raw)
-    except ValueError as exc:
-        raise WorkbenchRefused("bad_policy", str(exc))
+    raise WorkbenchRefused("policy_managed", "审表规则由服务端统一管理，请使用默认策略")
 
 
 def _principal_of(store, body):
@@ -190,6 +179,7 @@ def handle_excel_bom_audit(store, body, upload_bytes=None):
         "issues": payload["issues"],
         "review_queue": report.to_review_queue(),
         "diagnostics": payload["diagnostics"],
+        "coverage": payload["coverage"],
         "policy": payload["policy"],
         "scope": _audit_scope(db_path),
         "principal": principal,

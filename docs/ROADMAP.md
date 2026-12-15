@@ -12,3 +12,6 @@ The initial hardening change retains the existing SQLite transaction and evidenc
 | AI evaluation | Independent holdouts, tool parameter accuracy and false-acceptance rates | Per-category metrics and versioned results |
 
 Public browser CI selects synthetic ChatBI/RAG scenarios and a mocked audit UI lifecycle test. The licensed catalogue E2E remains an authorized-data acceptance step. A public-ready response is a storage readiness contract, rather than a claim of full catalogue readiness.
+
+
+Audit integrity baseline: bounded OOXML preflight, lazy row iteration, strict offline policy validation and server-owned browser rules. Reports carry explicit COMPLETE/PARTIAL/INVALID coverage and review readiness. Next: catalogue scope selection, immutable policy snapshots, formula/cell-level remediation, process-isolated parsing and persistent review projects.

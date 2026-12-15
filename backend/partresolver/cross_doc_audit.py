@@ -33,6 +33,7 @@ Design rules (the whole point)
 from __future__ import annotations
 
 import io
+import math
 import re
 import sqlite3
 import time
@@ -44,6 +45,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import config
+from . import audit_workbook_input as workbook_input
+from .audit_workbook_input import AuditInputError as AuditInputError
 
 # --------------------------------------------------------------- issue codes
 PART_NOT_FOUND = "PART_NOT_FOUND"
@@ -107,51 +110,56 @@ DEFAULT_POLICY = {
 
 
 def resolve_policy(policy=None):
-    """Merge an injected policy over DEFAULT_POLICY and validate it.
-
-    Returns a NEW dict; the caller's mapping is never mutated. Validation is
-    strict on purpose: a typo in a threshold would silently disable a rule and
-    turn a real defect into a clean report.
-    """
+    """Resolve an offline policy with strict types and finite bounded values."""
+    if policy is not None and not isinstance(policy, dict):
+        raise ValueError("audit policy must be a mapping")
     merged = dict(DEFAULT_POLICY)
     merged["severity"] = dict(DEFAULT_POLICY["severity"])
-    for key, value in dict(policy or {}).items():
+    severities = {"low", "medium", "high", "critical"}
+    for key, value in (policy or {}).items():
         if key not in merged:
             raise ValueError("unknown audit policy key: %r" % (key,))
         if key == "severity":
-            unknown = set(value) - set(ISSUE_CODES)
-            if unknown:
-                raise ValueError("unknown severity code(s): %r" % sorted(unknown))
+            if not isinstance(value, dict):
+                raise ValueError("severity must be a mapping")
+            if set(value) - set(ISSUE_CODES):
+                raise ValueError("unknown severity code")
+            if any(not isinstance(v, str) or v not in severities for v in value.values()):
+                raise ValueError("severity values must be low, medium, high or critical")
             merged["severity"].update(value)
-            continue
-        merged[key] = value
+        else:
+            merged[key] = value
+    for key in ("typo_requires_same_assembly", "category_conflict_is_mismatch",
+                "issue_outdated_escalates_on_change", "require_digit_in_part_number", "strip_raw_prefixes"):
+        if type(merged[key]) is not bool:
+            raise ValueError("%s must be a bool" % key)
     for key in ("typo_min_similarity", "description_min_similarity"):
         value = merged[key]
-        if not isinstance(value, (int, float)) or not 0.0 < float(value) <= 1.0:
-            raise ValueError("%s must be in (0, 1], got %r" % (key, value))
-    # A tri-state flag would let a typo silently disable the rule, so only a
-    # real bool is accepted here.
-    if not isinstance(merged["category_conflict_is_mismatch"], bool):
-        raise ValueError("category_conflict_is_mismatch must be a bool, got %r"
-                         % (merged["category_conflict_is_mismatch"],))
-    if int(merged["typo_top_k"]) < 1:
-        raise ValueError("typo_top_k must be >= 1")
-    length_difference = merged["typo_max_length_difference"]
-    if type(length_difference) is not int or length_difference < 0:
-        raise ValueError("typo_max_length_difference must be a nonnegative integer")
-    if float(merged["qty_tolerance_factor"]) < 1.0:
-        raise ValueError("qty_tolerance_factor must be >= 1.0")
-    if int(merged["max_rows"]) < 1:
-        raise ValueError("max_rows must be >= 1")
+        if type(value) not in (int, float) or not 0 < value <= 1:
+            raise ValueError("%s must be in (0, 1]" % key)
+    for key, lower, upper in (
+        ("typo_top_k", 1, 100), ("typo_max_length_difference", 0, 16),
+        ("header_scan_rows", 1, 100), ("max_rows", 1, workbook_input.MAX_AUDIT_ROWS),
+        ("max_upload_bytes", 1, workbook_input.MAX_ARCHIVE_BYTES),
+        ("trace_text_chars", 0, workbook_input.MAX_FIELD_CHARS),
+    ):
+        value = merged[key]
+        if type(value) is not int or not lower <= value <= upper:
+            raise ValueError("%s must be an integer in [%d, %d]" % (key, lower, upper))
+    for key, lower, upper in (("qty_tolerance_factor", 1, 1_000_000),
+                              ("qty_absolute_slack", 0, 1_000_000_000)):
+        value = merged[key]
+        if type(value) not in (int, float) or not lower <= value <= upper:
+            raise ValueError("%s must be a finite number in [%s, %s]" % (key, lower, upper))
+    states = merged["current_lifecycle_states"]
+    if not isinstance(states, (list, tuple)) or not states or any(
+            not isinstance(state, str) or not state.strip() for state in states):
+        raise ValueError("current_lifecycle_states must be a nonempty sequence of labels")
+    merged["current_lifecycle_states"] = tuple(states)
+    escalation = merged["issue_outdated_escalated_severity"]
+    if not isinstance(escalation, str) or escalation not in severities:
+        raise ValueError("issue_outdated_escalated_severity must be a valid severity")
     return merged
-
-
-class AuditInputError(ValueError):
-    """The workbook cannot be audited at all (unreadable, no part column)."""
-
-    def __init__(self, code, message):
-        super().__init__(message)
-        self.code = code
 
 
 # ------------------------------------------------------- text normalisation
@@ -859,6 +867,7 @@ class AuditReport:
     diagnostics: Dict[str, Any]
     policy: Dict[str, Any]
     elapsed_ms: float = 0.0
+    coverage: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self):
         return {
@@ -866,6 +875,7 @@ class AuditReport:
             "summary": dict(self.summary, elapsed_ms=round(self.elapsed_ms, 3)),
             "issues": [issue.to_dict() for issue in self.issues],
             "diagnostics": self.diagnostics,
+            "coverage": self.coverage,
             "policy": self.policy,
         }
 
@@ -1180,7 +1190,7 @@ class _Auditor:
         if requested is None:
             return None
         amount = _as_number(requested)
-        if amount is None:
+        if amount is None or not math.isfinite(amount) or amount < 0:
             self.diagnostics["qty_not_numeric"].append(
                 {"sheet": row["sheet"], "row": row["row"], "value": str(requested)})
             return None
@@ -1298,60 +1308,62 @@ def _format_number(value):
 
 
 # ------------------------------------------------------------ workbook read
-def _open_workbook(source):
-    """Path, bytes or binary stream -> openpyxl workbook (read_only, values only)."""
+def _open_workbook(source, policy):
+    """Preflight OOXML before invoking the workbook parser."""
     from openpyxl import load_workbook
+    from openpyxl.utils.exceptions import InvalidFileException
+    from zipfile import BadZipFile
 
+    stats = workbook_input.inspect_workbook(source, policy["max_upload_bytes"])
     if isinstance(source, (bytes, bytearray)):
-        stream = io.BytesIO(bytes(source))
-        return load_workbook(filename=stream, read_only=True, data_only=True)
-    if hasattr(source, "read"):
-        return load_workbook(filename=source, read_only=True, data_only=True)
-    path = Path(source)
-    if not path.is_file():
-        raise AuditInputError("workbook_not_found", "料表文件不存在: %s" % path)
-    if path.suffix.lower() not in (".xlsx", ".xlsm"):
-        raise AuditInputError("workbook_format", "仅支持 .xlsx/.xlsm，收到 %r" % path.suffix)
-    return load_workbook(filename=str(path), read_only=True, data_only=True)
+        source = io.BytesIO(source)
+    elif not hasattr(source, "read"):
+        source = str(source)
+    try:
+        workbook = load_workbook(filename=source, read_only=True, data_only=True, keep_links=False)
+    except (BadZipFile, InvalidFileException, OSError, ValueError, KeyError, TypeError) as exc:
+        raise AuditInputError("workbook_format", "工作簿无法解析，请重新保存为标准 Excel 文件") from exc
+    if len(workbook.worksheets) != stats["sheets"]:
+        workbook.close()
+        raise AuditInputError("workbook_format", "工作表结构与 OOXML 目录不一致")
+    return workbook, stats
 
 
 def read_rows(workbook, policy):
-    """Read every sheet -> (data rows, sheet descriptors).
+    """Return a lazy row iterator and descriptors populated as sheets are read.
 
-    The header row is discovered, not assumed: any row inside the first
-    header_scan_rows that maps a part_number column plus at least one other
-    column is the header. A sheet with no such row yields no data rows and is
-    reported in the descriptors instead of failing the whole workbook.
+    A single pass discovers headers and emits records. The consumer owns the
+    row budget; blank physical rows and cells are independently archive-bounded.
     """
-    rows = []
     sheets = []
-    for sheet in workbook.worksheets:
-        mapping, header_row, header_values = {}, None, ()
-        for offset, values in enumerate(sheet.iter_rows(max_row=int(policy["header_scan_rows"]),
-                                                        values_only=True), start=1):
-            candidate = map_columns(values)
-            if "part_number" in candidate and len(candidate) >= 2:
-                mapping, header_row, header_values = candidate, offset, values
-                break
-        if header_row is None:
-            sheets.append({"sheet": sheet.title, "header_row": None, "columns": {}})
-            continue
-        columns = {}
-        for name, index in mapping.items():
-            columns[name] = _as_text(header_values[index]) if index < len(header_values) else ""
-        sheets.append({"sheet": sheet.title, "header_row": header_row, "columns": columns})
-        for offset, values in enumerate(sheet.iter_rows(min_row=header_row + 1, values_only=True),
-                                        start=header_row + 1):
-            record = {}
-            for name in FIELD_ORDER:
-                index = mapping.get(name)
-                if index is not None and index < len(values):
-                    record[name] = _json_safe(values[index])
-            if not any(value not in (None, "") for value in record.values()):
-                continue
-            rows.append({"sheet": sheet.title, "row": offset, "values": record,
-                         "headers": columns})
-    return rows, sheets
+
+    def records():
+        for sheet in workbook.worksheets:
+            # The archive preflight checks actual coordinates; a stale dimension
+            # metadata field must not silently hide real rows.
+            sheet.reset_dimensions()
+            mapping = {}
+            columns = {}
+            header_row = None
+            for offset, values in enumerate(sheet.iter_rows(
+                    max_col=workbook_input.MAX_COLUMNS, values_only=True), start=1):
+                if header_row is None:
+                    if offset > policy["header_scan_rows"]:
+                        break
+                    candidate = map_columns(values)
+                    if "part_number" in candidate and len(candidate) >= 2:
+                        mapping, header_row = candidate, offset
+                        columns = {name: _as_text(values[index]) for name, index in mapping.items()}
+                        sheets.append({"sheet": sheet.title, "header_row": header_row, "columns": columns})
+                    continue
+                if not any(value not in (None, "") for value in values):
+                    continue
+                record = {name: _json_safe(values[mapping[name]]) for name in FIELD_ORDER if name in mapping}
+                yield {"sheet": sheet.title, "row": offset, "values": record, "headers": columns}
+            if header_row is None:
+                sheets.append({"sheet": sheet.title, "header_row": None, "columns": {}})
+
+    return records(), sheets
 
 
 def audit_workbook(source, db_path=None, policy=None, index=None):
@@ -1365,40 +1377,74 @@ def audit_workbook(source, db_path=None, policy=None, index=None):
     """
     started = time.perf_counter()
     resolved = resolve_policy(policy)
-    if index is None:
-        index = EvidenceIndex(db_path, resolved)
-        owns_index = True
-    else:
-        index.policy = resolved
-        owns_index = False
-    auditor = _Auditor(index, resolved)
-    auditor.diagnostics["current_version"] = (index.current or {}).get("document_version_id")
-    auditor.diagnostics["current_issue"] = (index.current or {}).get("issue")
-    workbook = _open_workbook(source)
+    workbook, input_stats = _open_workbook(source, resolved)
+    owns_index = index is None
     issues = []
     rows_scanned = 0
     rows_audited = 0
     sheets = []
     try:
+        if index is None:
+            index = EvidenceIndex(db_path, resolved)
+        else:
+            index.policy = resolved
+        auditor = _Auditor(index, resolved)
+        auditor.diagnostics["current_version"] = (index.current or {}).get("document_version_id")
+        auditor.diagnostics["current_issue"] = (index.current or {}).get("issue")
+        auditor.diagnostics["max_rows_hit"] = False
+        auditor.diagnostics["oversized_field_rows"] = []
+        auditor.diagnostics["formulas_without_cache"] = input_stats["formulas_without_cache"]
         data_rows, sheets = read_rows(workbook, resolved)
-        for row in data_rows:
-            rows_scanned += 1
-            if rows_scanned > int(resolved["max_rows"]):
-                auditor.diagnostics["max_rows_hit"] = True
-                break
-            found = auditor.audit_row(row)
-            if found:
-                issues.extend(found)
-            if row["values"].get("part_number"):
-                rows_audited += 1
+        try:
+            for row in data_rows:
+                if rows_scanned >= resolved["max_rows"]:
+                    auditor.diagnostics["max_rows_hit"] = True
+                    break
+                rows_scanned += 1
+                values = row["values"]
+                if any(len(str(v)) > workbook_input.MAX_FIELD_CHARS for v in values.values()
+                       if v is not None) or len(normalize_part(values.get("part_number"))) > workbook_input.MAX_PART_CHARS:
+                    auditor.diagnostics["oversized_field_rows"].append(
+                        {"sheet": row["sheet"], "row": row["row"]})
+                    continue
+                skipped_before = (auditor.diagnostics["rows_without_part_number"]
+                                  + auditor.diagnostics["rows_skipped_no_digit"])
+                issues.extend(auditor.audit_row(row))
+                skipped_after = (auditor.diagnostics["rows_without_part_number"]
+                                 + auditor.diagnostics["rows_skipped_no_digit"])
+                if skipped_before == skipped_after:
+                    rows_audited += 1
+        finally:
+            data_rows.close()
     finally:
-        if hasattr(workbook, "close"):
-            workbook.close()
-        if owns_index:
+        workbook.close()
+        if owns_index and index is not None:
             index.close()
     for entry in sheets:
         if entry["header_row"] is None:
             auditor.diagnostics["sheets_without_header"].append(entry["sheet"])
+    reasons = []
+    if auditor.diagnostics["max_rows_hit"]:
+        reasons.append("row_limit_reached")
+    if auditor.diagnostics["sheets_without_header"]:
+        reasons.append("unmapped_sheets")
+    if rows_scanned != rows_audited:
+        reasons.append("skipped_rows")
+    if auditor.diagnostics["qty_not_numeric"]:
+        reasons.append("invalid_quantity")
+    if input_stats["formulas_without_cache"]:
+        reasons.append("uncached_formulas")
+    if rows_audited == 0:
+        reasons.append("no_auditable_rows")
+    status = "INVALID" if rows_audited == 0 else ("PARTIAL" if reasons else "COMPLETE")
+    coverage = {
+        "status": status, "reasons": reasons,
+        "review_ready": status == "COMPLETE",
+        "rows_scanned": rows_scanned, "rows_audited": rows_audited,
+        "skipped_rows": rows_scanned - rows_audited,
+        "row_limit": resolved["max_rows"],
+        "sheets_examined": len(sheets), "sheets_total": input_stats["sheets"],
+    }
     by_code = {code: 0 for code in ISSUE_CODES}
     by_severity = {}
     for issue in issues:
@@ -1438,6 +1484,7 @@ def audit_workbook(source, db_path=None, policy=None, index=None):
         summary=summary,
         diagnostics=auditor.diagnostics,
         policy=dict(resolved, severity=dict(resolved["severity"])),
+        coverage=coverage,
     )
     report.elapsed_ms = _now_ms(started)
     return report
