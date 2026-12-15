@@ -161,7 +161,7 @@ class TestR01ADenialBlocksEveryRead(unittest.TestCase):
         sources.ActiveRegistry.clear()
 
     def test_denied_db_blocks_all_read_paths(self):
-        self._deny("DERIVED:W3-VERSIONS", "DOC:TP-A1-SPC-85603-0106:issue-B")
+        self._deny("DERIVED:W3-VERSIONS", "DOC:W3:issue-B")
         for fn in (lambda: evidence.version_rows(),
                    lambda: evidence.part_evidence("495765-0000", "issue-B"),
                    lambda: relations.configurations("issue-B"),

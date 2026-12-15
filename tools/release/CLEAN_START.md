@@ -4,7 +4,18 @@
 
 ## 1. 准备检出与依赖
 
-按[根 README](../../README.md#run-it)准备授权资料并运行 `tools/release/prepare_clean.py`。在生成的发布目录打开终端。
+按[根 README](../../README.md#快速体验)准备依赖。授权 PDF 可直接按 `backend/fixtures/source_registry.synthetic.json` 中的相对路径存放。若保留原文件名，在已忽略的 `data/private/w3_paths.json` 中将公开路径映射到仓库内相对路径。示例使用虚构文件名。
+
+```json
+{
+  "data/private/manuals/DOC-W3-issue-B.pdf": "data/private/site/current.pdf",
+  "data/private/manuals/DOC-W3-2003.pdf": "data/private/site/archive.pdf",
+  "data/private/manuals": "data/private/site",
+  "document_id": "DOC-W3"
+}
+```
+
+视觉评测清单的其他 PDF 可逐项映射。历史实验断言使用本地 `document_id`。映射不改变登记权限或 SHA-256。运行 `tools/release/prepare_clean.py` 后，在生成的发布目录打开终端。
 
 脚本使用当前 `HEAD` 的 Git 归档，新建不继承系统包的 `.venv`。逐项核对 wheel 的大小与 SHA-256，离线安装验收版本并运行 `pip check`。本机 wheel 集有 50 个文件，含 `packaging` 的两个版本，安装选择已验收的 25.0，共 49 个包。
 

@@ -278,7 +278,7 @@ def build():
     truth = {
         "workbook": XLSX_PATH.name,
         "generated_from": {
-            "database": str(cda.config.W3_VERSIONS_DB),
+            "database": cda.config.W3_VERSIONS_DB.relative_to(cda.config.ROOT).as_posix(),
             "current_version_id": index.current["document_version_id"],
             "current_issue": index.current["issue"],
             "part_pool_size": len(index.part_pool),

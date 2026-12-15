@@ -46,7 +46,7 @@ def check_assets():
         rows.append(_check("issue_b_pdf_sha256", FAIL,
                            "denied by the source gate: %s" % str(exc)[:80]))
     else:
-        in_match = sources.check_integrity(registry, "DOC:TP-A1-SPC-85603-0106:issue-B")
+        in_match = sources.check_integrity(registry, "DOC:W3:issue-B")
         status = PASS if in_match.get("match") else FAIL
         rows.append(_check("issue_b_pdf_sha256", status,
                            "registry hash matches file" if in_match.get("match") else str(in_match),
@@ -56,7 +56,7 @@ def check_assets():
                        str(config.W3_VERSIONS_DB)))
     rows.append(_check("d003_catalogue_present", PASS if config.D003_DB.is_file() else FAIL,
                        str(config.D003_DB)))
-    p2003 = config.ROOT / "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf"
+    p2003 = config.W3_PDF_2003
     rows.append(_check("2003_pdf_present", PASS if p2003.is_file() else UNVERIFIED, str(p2003)))
     return rows
 

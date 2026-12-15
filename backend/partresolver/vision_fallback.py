@@ -359,7 +359,7 @@ def _rule_dense_ruled_table(m, p):
     """A ruled grid the text layer cannot serve.
 
     The first version of this rule fired on character count alone, and the
-    measured consequence was a regression: TP-A1-SPC-85603-0106 p35 is a
+    measured consequence was a regression: DOC-W3 p35 is a
     perfectly good BOM page -- 12 part numbers on 94/70 rules -- but it prints
     fewer than 600 characters, so the router demoted it to the model and the
     row count fell from 21 to 9. A big table is not a broken table.

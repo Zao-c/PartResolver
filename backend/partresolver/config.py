@@ -12,6 +12,7 @@ protected SQLite file; immutable=1 is the cheapest structural defence.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -24,7 +25,22 @@ LEGACY_APP_DIR = ROOT / "experiments" / "maintenance_agent"
 # --- legacy, FROZEN assets. Never written by this application. -------------
 W3_DATA = ROOT / "experiments" / "w3_document_versioning" / "data"
 W3_VERSIONS_DB = W3_DATA / "w3_versions.sqlite"
-W3_PDF_ISSUE_B = W3_DATA / "testdocs" / "TP-A1-SPC-85603-0106-issue-B.pdf"
+# The ignored local map holds local identifiers and paths, never permissions or checksums.
+_PRIVATE_MAP = ROOT / "data/private/w3_paths.json"
+PRIVATE_PATHS = json.loads(_PRIVATE_MAP.read_text(encoding="utf-8")) if _PRIVATE_MAP.is_file() else {}
+W3_DOCUMENT_ID = PRIVATE_PATHS.get("document_id", "DOC-W3")
+
+
+def manual_path(alias: str) -> Path:
+    relative = Path(PRIVATE_PATHS.get(alias, alias))
+    path = ROOT / relative
+    if relative.anchor or ".." in relative.parts or not path.resolve().is_relative_to(ROOT):
+        raise ValueError("Manual path outside repository")
+    return path
+
+
+W3_PDF_ISSUE_B = manual_path("data/private/manuals/DOC-W3-issue-B.pdf")
+W3_PDF_2003 = manual_path("data/private/manuals/DOC-W3-2003.pdf")
 W6_ROOT = APP_DIR / "compat"
 D003_DB = ROOT / "experiments" / "d_003" / "artifacts" / "d003_joint.sqlite"
 

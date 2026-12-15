@@ -378,7 +378,7 @@ def evidence_version_pdf(version=None):
     sha = evidence.version_sha(resolved)
     candidates = [
         (_config.W3_PDF_ISSUE_B, "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0"),
-        (_config.ROOT / "data" / "private" / "tetrapak" / "raw" / "TP-A1-SPC-85603-0106.pdf",
+        (_config.W3_PDF_2003,
          "5360c5c1f26c80c2ad57d800e5ceb21b5cdd2893648bd80726dc320e0eea0831"),
     ]
     if sha:
@@ -438,7 +438,7 @@ def render_page(version=None, page=None, dpi=150, principal_id="tech:demo"):
         "pdf_sha256": sha,
         "expected_pdf_sha256": expected_sha,
         "sha_matches": sha == expected_sha,
-        "source_id": "DOC:TP-A1-SPC-85603-0106",
+        "source_id": "DOC:W3",
     }
 
 

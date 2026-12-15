@@ -156,7 +156,7 @@ def cmd_anchors(args) -> int:
 
 def cmd_case(args) -> int:
     registry = sources.load_registry()
-    sources.require(registry, "DOC:TP-A1-SPC-85603-0106:issue-B", "read_local")
+    sources.require(registry, "DOC:W3:issue-B", "read_local")
 
     data = evidence.part_evidence(P01["expected"]["part_number"], "issue-B", "630451-0200")
     occ = next((o for o in data["occurrences"] if o["bom_pos"] == P01["expected"]["bom_position"]), None)

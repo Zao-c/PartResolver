@@ -24,7 +24,7 @@ from partresolver import config, evidence
 from partresolver.drawing_cache import DrawingCache
 
 PDFS = {
-    evidence.V2003: config.ROOT / "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+    evidence.V2003: config.W3_PDF_2003,
     evidence.VISSUEB: config.W3_PDF_ISSUE_B,
 }
 

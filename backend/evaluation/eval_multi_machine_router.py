@@ -21,7 +21,7 @@ KINDS = (
     "vector_text", "engineering_drawing", "raster_scan", "complex_table",
     "flattened_vector", "sparse_text", "heavy_raster",
 )
-CORPUS = config.ROOT / "data/private/tetrapak/raw"
+CORPUS = config.manual_path("data/private/manuals")
 MANUAL_NAME = re.compile(r"TP-(A1-TCA65|A1|A3FLEX|TBA19)-(EM|SPC)-[\d-]+\.pdf")
 EXPECTED = Counter({
     ("A1", "EM"): 2, ("A1", "SPC"): 2, ("A1-TCA65", "SPC"): 1,

@@ -1,10 +1,28 @@
-"""SQLite must read the same filesystem path that passed source authorization."""
+"""Local reads must use the same filesystem path that passed source authorization."""
 import sqlite3
 from contextlib import closing
 
 import pytest
 
 from partresolver import config, sources
+
+
+def test_private_manual_location_preserves_permissions(monkeypatch):
+    alias = "data/private/manuals/DOC-W3-issue-B.pdf"
+    local = "data/private/site/edition.pdf"
+    monkeypatch.setattr(config, "PRIVATE_PATHS", {alias: local})
+    registry = sources.load_registry()
+    assert sources.source_id_for_path(config.ROOT / local, registry) == "DOC:W3:issue-B"
+    assert sources.source_id_for_path(config.ROOT / alias, registry) is None
+    assert sources.entry(registry, "DOC:W3:issue-B")["permissions"]["model_processing"] == "pending"
+    with pytest.raises(sources.SourceNotAuthorized):
+        sources.require(registry, "DOC:W3:issue-B", "model_processing")
+
+
+def test_private_manual_path_cannot_escape_repository(monkeypatch):
+    monkeypatch.setattr(config, "PRIVATE_PATHS", {"manual": "../outside.pdf"})
+    with pytest.raises(ValueError, match="outside repository"):
+        config.manual_path("manual")
 
 
 def _create_database(path, marker):

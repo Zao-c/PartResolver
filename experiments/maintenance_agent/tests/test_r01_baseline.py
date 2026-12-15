@@ -42,10 +42,10 @@ class TestAuthorizationGate(unittest.TestCase):
 
     def test_industrial_pdf_not_cleared_for_model_processing(self):
         with self.assertRaises(sources.SourceNotAuthorized):
-            sources.require(self.registry, "DOC:TP-A1-SPC-85603-0106:issue-B", "model_processing")
+            sources.require(self.registry, "DOC:W3:issue-B", "model_processing")
 
     def test_issue_b_hash_matches_registry(self):
-        got = sources.check_integrity(self.registry, "DOC:TP-A1-SPC-85603-0106:issue-B")
+        got = sources.check_integrity(self.registry, "DOC:W3:issue-B")
         self.assertTrue(got["match"], got)
         self.assertEqual(got["actual"], ISSUE_B_SHA)
 
@@ -74,8 +74,8 @@ class TestEvidencePath(unittest.TestCase):
     def test_document_id_is_resolved(self):
         """The legacy tool returned provenance.document_id=null; the adapter must not."""
         data = evidence.part_evidence("495765-0000", "issue-B")
-        self.assertEqual(data["document_id"], "TP-A1-SPC-85603-0106")
-        self.assertEqual(data["provenance"]["document_id"], "TP-A1-SPC-85603-0106")
+        self.assertEqual(data["document_id"], config.W3_DOCUMENT_ID)
+        self.assertEqual(data["provenance"]["document_id"], config.W3_DOCUMENT_ID)
 
     def test_f01_three_positions_are_ambiguous(self):
         data = evidence.part_evidence("359241-0228", "issue-B", "630451-0200")

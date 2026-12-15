@@ -28,7 +28,12 @@ def load_registry(path=None) -> dict:
     p = Path(path) if path else REGISTRY_PATH
     if not p.is_file():
         raise FileNotFoundError("source registry missing: %s" % p)
-    return json.loads(p.read_text(encoding="utf-8-sig"))
+    registry = json.loads(p.read_text(encoding="utf-8-sig"))
+    if p == REGISTRY_PATH:
+        for item in registry["entries"]:
+            if item.get("kind") == "industrial_manual_pdf":
+                item["path"] = config.manual_path(item["path"]).relative_to(config.ROOT).as_posix()
+    return registry
 
 
 def entry(registry: dict, source_id: str) -> dict:

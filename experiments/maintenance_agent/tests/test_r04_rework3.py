@@ -25,7 +25,7 @@ BASE_LINE = dict(part_number="495765-0000", bom_position="100",
                  request_quantity=1, unit="件", unit_source="engineer_confirmed",
                  occurrence_id="OCCV:14a9a04489879fe06e0d",
                  evidence_id="EVV:062a85ca63e33785ed8c",
-                 document_id="TP-A1-SPC-85603-0106", document_version_id="issue-B",
+                 document_id="DOC-W3", document_version_id="issue-B",
                  pdf_page=481, pdf_sha256=SHA, evidence_digest="REALDIGEST",
                  confirmed_by="eng:demo")
 

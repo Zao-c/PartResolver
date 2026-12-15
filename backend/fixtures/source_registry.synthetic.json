@@ -53,10 +53,10 @@
       }
     },
     {
-      "source_id": "DOC:TP-A1-SPC-85603-0106:issue-B",
+      "source_id": "DOC:W3:issue-B",
       "kind": "industrial_manual_pdf",
       "title": "A1 spare parts catalogue, issue-B (experimental edition)",
-      "path": "experiments/w3_document_versioning/data/testdocs/TP-A1-SPC-85603-0106-issue-B.pdf",
+      "path": "data/private/manuals/DOC-W3-issue-B.pdf",
       "sha256": "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0",
       "synthetic": false,
       "permissions": {
@@ -70,10 +70,10 @@
       "notes": "Real industrial material under the owner's read/quote authorization. R09 (2026-11-23): the owner explicitly authorised public_demo for the R09 browser workbench and its screenshots ('批准 这些手册图纸我都授权'). Model processing remains pending, so no page text is sent to any remote model. Redistribution stays denied."
     },
     {
-      "source_id": "DOC:TP-A1-SPC-85603-0106:2003",
+      "source_id": "DOC:W3:2003",
       "kind": "industrial_manual_pdf",
       "title": "A1 spare parts catalogue, 2003 historical edition (replay anchor)",
-      "path": "data/private/tetrapak/raw/TP-A1-SPC-85603-0106.pdf",
+      "path": "data/private/manuals/DOC-W3-2003.pdf",
       "sha256": "5360c5c1f26c80c2ad57d800e5ceb21b5cdd2893648bd80726dc320e0eea0831",
       "synthetic": false,
       "permissions": {

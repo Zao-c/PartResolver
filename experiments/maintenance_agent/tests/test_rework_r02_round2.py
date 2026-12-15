@@ -38,7 +38,7 @@ class TestR01ASourcesEverywhere(unittest.TestCase):
 
     def test_selfcheck_does_not_hash_a_denied_pdf(self):
         """ACCEPTANCE: doctor still hashed the denied PDF."""
-        _deny("DERIVED:W3-VERSIONS", "DOC:TP-A1-SPC-85603-0106:issue-B")
+        _deny("DERIVED:W3-VERSIONS", "DOC:W3:issue-B")
         with patch.object(sources, "sha256_file", return_value="probe") as hashed:
             selfcheck.check_assets()
             touched = [str(c.args[0]) for c in hashed.call_args_list]

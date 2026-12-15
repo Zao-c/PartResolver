@@ -47,7 +47,7 @@ PART_NUMBER_RE = re.compile(r"^[A-Z]?\d+-\d{4}$")
 KNOWN_PDFS = (
     ("W3_PDF_ISSUE_B",
      "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0"),
-    ("ROOT_2003_PDF",
+    ("W3_PDF_2003",
      "5360c5c1f26c80c2ad57d800e5ceb21b5cdd2893648bd80726dc320e0eea0831"),
 )
 
@@ -55,13 +55,10 @@ KNOWN_PDFS = (
 def _pdf_for_version(version: str, db_path=None) -> Path:
     """Pick the PDF whose recorded SHA matches this document version."""
     sha = evidence.version_sha(version, db_path)
-    root = evidence.config.ROOT
     for attr, known_sha in KNOWN_PDFS:
         if known_sha != sha:
             continue
-        if attr == "W3_PDF_ISSUE_B":
-            return Path(evidence.config.W3_PDF_ISSUE_B)
-        return root / "data" / "private" / "tetrapak" / "raw" / "TP-A1-SPC-85603-0106.pdf"
+        return Path(getattr(evidence.config, attr))
     raise ValueError("no local PDF is recorded for document version %r" % version)
 
 # Column bands, in unrotated PDF points, measured on the issue-B BOM sheet.

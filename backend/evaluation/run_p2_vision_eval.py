@@ -51,9 +51,9 @@ def load_manifest(path=None):
 def resolve_pdf(sample):
     """Resolve a manifest entry against the repo root, never the process CWD."""
     path = Path(sample["pdf"])
-    if not path.is_absolute():
-        path = config.ROOT / path
-    return path
+    if path.as_posix().startswith("data/private/manuals/"):
+        return config.manual_path(path.as_posix())
+    return config.ROOT / path
 
 
 def vector_arm(page):

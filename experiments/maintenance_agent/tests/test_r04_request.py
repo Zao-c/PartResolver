@@ -12,7 +12,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 
-from partresolver import audit, case, inventory, request  # noqa: E402
+from partresolver import config, audit, case, inventory, request  # noqa: E402
 from runtime import graph  # noqa: E402
 
 OPTS = dict(principal_id="eng:demo", requested_configuration="630451-0200",
@@ -79,7 +79,7 @@ class TestP01Draft(_Base):
         self.assertEqual(line["pdf_page"], 481)
         self.assertTrue(line["evidence_id"].startswith("EVV:"))
         self.assertTrue(line["occurrence_id"].startswith("OCCV:"))
-        self.assertEqual(line["document_id"], "TP-A1-SPC-85603-0106")
+        self.assertEqual(line["document_id"], config.W3_DOCUMENT_ID)
         self.assertTrue(line["pdf_sha256"])
 
     def test_quantities_and_units_keep_their_own_sources(self):

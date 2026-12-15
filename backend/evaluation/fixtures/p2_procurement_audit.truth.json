@@ -1,7 +1,7 @@
 {
   "workbook": "p2_procurement_audit.xlsx",
   "generated_from": {
-    "database": "D:\\work\\AI-Development\\PartResolver\\experiments\\w3_document_versioning\\data\\w3_versions.sqlite",
+    "database": "experiments/w3_document_versioning/data/w3_versions.sqlite",
     "current_version_id": "DV:34102060932f22cc3714",
     "current_issue": "issue-B",
     "part_pool_size": 2623

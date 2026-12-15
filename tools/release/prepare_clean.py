@@ -22,8 +22,8 @@ from partresolver import sources  # noqa: E402
 
 
 ASSET_IDS = (
-    "DOC:TP-A1-SPC-85603-0106:2003",
-    "DOC:TP-A1-SPC-85603-0106:issue-B",
+    "DOC:W3:2003",
+    "DOC:W3:issue-B",
     "DERIVED:W3-VERSIONS",
     "DERIVED:D003-CATALOGUE",
     "EVAL:W5-GOLD-36",
@@ -66,6 +66,7 @@ def install_wheels(wheels):
 def verified_assets(asset_root=ROOT):
     asset_root = asset_root.resolve()
     registry = sources.load_registry()
+    public = json.loads(sources.REGISTRY_PATH.read_text(encoding="utf-8-sig"))
     for source_id in ASSET_IDS:
         item = sources.require(registry, source_id, "read_local")
         relative = Path(item["path"])
@@ -81,7 +82,7 @@ def verified_assets(asset_root=ROOT):
         expected = item.get("sha256") or item.get("sha256_prefix")
         if expected and not actual.startswith(expected.lower()):
             raise ValueError("Asset checksum differs from source registry: " + source_id)
-        yield relative, actual
+        yield Path(sources.entry(public, source_id)["path"]), (relative, actual)
 
 
 def prepare(destination, python, wheel_dir, wheel_manifest, asset_root=ROOT):
@@ -93,10 +94,10 @@ def prepare(destination, python, wheel_dir, wheel_manifest, asset_root=ROOT):
         revision = tree.comment.decode("ascii")
         destination.mkdir(parents=True)
         tree.extractall(destination)
-    for relative, expected in assets.items():
+    for relative, (original, expected) in assets.items():
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(asset_root / relative, target)
+        shutil.copyfile(asset_root / original, target)
         if digest(target) != expected:
             raise ValueError("Asset changed while copying: " + str(relative))
 
@@ -119,7 +120,7 @@ def prepare(destination, python, wheel_dir, wheel_manifest, asset_root=ROOT):
         "wheel_count": len(wheels),
         "installed_wheel_count": len(selected),
         "wheel_manifest_sha256": digest(wheel_manifest),
-        "assets": {relative.as_posix(): checksum for relative, checksum in assets.items()},
+        "assets": {relative.as_posix(): checksum for relative, (_, checksum) in assets.items()},
     }
 
 

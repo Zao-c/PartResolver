@@ -38,6 +38,8 @@ BASE = "http://127.0.0.1:%d" % PORT
 sys.path.insert(0, str(APP))
 sys.path.insert(0, str(APP.parent))
 
+from partresolver import config  # noqa: E402
+
 DELIVERY = ("outbox_event", "work_order", "dispatch_receipt", "submission_review_task")
 DRAFT = ("part_request", "part_request_line", "revision_confirmation", "audit_event")
 
@@ -494,7 +496,7 @@ def test_stale_version_evidence_is_refused(server):
     # answer is resolved against one edition, which is the point.
     current_version = body["result"]["document_version_id"]
     assert current_version, "issue-B 检索必须解析出版次 ID"
-    assert cand["document_id"] == "TP-A1-SPC-85603-0106"
+    assert cand["document_id"] == config.W3_DOCUMENT_ID
 
     # The 2003 edition must resolve to a DIFFERENT version identity and a
     # different byte identity. Reusing issue-B's ids would mean the "version"

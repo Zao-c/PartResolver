@@ -112,7 +112,7 @@ class TestNoFabricatedEvidence(_Base):
                 "unit_source": "engineer_confirmed",
                 "occurrence_id": "OCCV:14a9a04489879fe06e0d",
                 "evidence_id": "EVV:062a85ca63e33785ed8c",
-                "document_id": "TP-A1-SPC-85603-0106",
+                "document_id": "DOC-W3",
                 "document_version_id": "issue-B", "pdf_page": 481,
                 "pdf_sha256": "a0055ae8faea2fba422ee9b195d2305eaef2646fcaf6563bad1a6457a39940c0",
                 "evidence_digest": "REALDIGEST",

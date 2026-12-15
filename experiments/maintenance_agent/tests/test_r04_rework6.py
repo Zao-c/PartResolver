@@ -49,7 +49,7 @@ class _Base(unittest.TestCase):
                     request_quantity=1, unit="件", unit_source="engineer_confirmed",
                     occurrence_id=P01_OCC,
                     evidence_id="EVV:062a85ca63e33785ed8c",
-                    document_id="TP-A1-SPC-85603-0106",
+                    document_id="DOC-W3",
                     document_version_id="issue-B", pdf_page=481,
                     pdf_sha256=SHA, evidence_digest="P01DIGEST",
                     confirmed_by="eng:demo")
@@ -159,7 +159,7 @@ class TestLegacyRevisionCannotMintDrafts(unittest.TestCase):
                         request_quantity=1, unit="件", unit_source="engineer_confirmed",
                         occurrence_id=P01_OCC,
                         evidence_id="EVV:062a85ca63e33785ed8c",
-                        document_id="TP-A1-SPC-85603-0106",
+                        document_id="DOC-W3",
                         document_version_id="issue-B", pdf_page=481,
                         pdf_sha256=SHA, evidence_digest="D1",
                         confirmed_by="eng:demo")

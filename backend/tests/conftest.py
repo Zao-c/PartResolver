@@ -27,7 +27,7 @@ def missing_corpus():
     """Return the licensed assets that are absent on this machine."""
     required = {
         "w3_versions.sqlite": config.W3_VERSIONS_DB,
-        "TP-A1-SPC-85603-0106-issue-B.pdf": config.W3_PDF_ISSUE_B,
+        "DOC-W3-issue-B.pdf": config.W3_PDF_ISSUE_B,
     }
     return [name for name, path in required.items() if not path.is_file()]
 

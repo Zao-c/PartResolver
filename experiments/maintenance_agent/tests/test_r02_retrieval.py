@@ -17,7 +17,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
 
-from partresolver import evidence, relations, replay, retrieve  # noqa: E402
+from partresolver import config, evidence, relations, replay, retrieve  # noqa: E402
 
 
 class TestRelationGraph(unittest.TestCase):
@@ -92,7 +92,7 @@ class TestRetrievalDiscipline(unittest.TestCase):
         self.assertEqual(r["status"], "answer")
         self.assertEqual(len(r["candidates"]), 1)
         self.assertEqual(r["candidates"][0]["pdf_page"], 481)
-        self.assertEqual(r["candidates"][0]["document_id"], "TP-A1-SPC-85603-0106")
+        self.assertEqual(r["candidates"][0]["document_id"], config.W3_DOCUMENT_ID)
 
     def test_multi_position_part_is_not_silently_chosen(self):
         r = retrieve.search("359241-0228 在 630451-0200 配置里", "issue-B")
