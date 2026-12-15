@@ -32,6 +32,7 @@ the facade therefore replaces the very object ``server`` calls.
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 
@@ -374,12 +375,7 @@ def drawing_page(assembly_number, version=None, principal_id="tech:demo",
     require_permission(principal_id, "case:observe")
     pdf = evidence_version_pdf(version)
     located = evidence.locate_drawing_page(assembly_number, version, pdf_path=pdf)
-    record = None
-    if occurrence_id:
-        try:
-            record = bom.record_by_occurrence(occurrence_id, version)
-        except Exception:
-            record = None
+    record = bom.record_by_occurrence(occurrence_id, version) if occurrence_id else None
     if record and record.get("assembly_number") != located.get("assembly_number"):
         record = None
     hotspots = drawing_hotspots.lookup(located, record, pdf, sources.require_path)
@@ -417,8 +413,7 @@ def leader_preview(occurrence_id, version=None, principal_id="tech:demo",
     record, so the occurrence is already bound. The server-side rules are not
     duplicated here -- permission, source gating, the annotation pin and the
     W3 version check all live in ``partresolver.leader_preview``. This wrapper
-    only adds the workbench permission check and guarantees the caller never
-    gets an exception instead of an answer.
+    adds the workbench permission check and reports unavailable source data.
     """
     require_permission(principal_id, "case:observe")
     # The overlay is drawn ON the original sheet, so it must pass the same
@@ -440,10 +435,10 @@ def leader_preview(occurrence_id, version=None, principal_id="tech:demo",
     try:
         return leader_preview_mod.preview(
             occurrence_id=occurrence_id, version=version)
-    except Exception as exc:  # the UI must get a reason, not a stack trace
+    except (OSError, sqlite3.Error, ValueError) as exc:
         return {
             "status": "refused",
-            "reason": "preview_error: %s" % str(exc)[:200],
+            "reason": "preview_error: %s" % type(exc).__name__,
             "leader": None,
             "bbox": None,
             "overlay_is": "candidate",

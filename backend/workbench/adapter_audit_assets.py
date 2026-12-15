@@ -283,9 +283,8 @@ def _position_options_for_text(text, configuration=None, version=None):
     if not text:
         return []
     try:
-        from partresolver import retrieve as _retrieve
-        raw = _retrieve.search(text, version, configuration)
-    except Exception:
+        raw = retrieve.search(text, version, configuration)
+    except (OSError, sqlite3.Error, ValueError):
         return []
     return _position_options({"positions": raw.get("positions") or [],
                               "constraints": raw.get("constraints") or {}})
@@ -360,7 +359,7 @@ def case_state(store_path, case_id, principal_id="auditor:demo"):
                 item["asset_context"] = asset_context.resolve_asset_context(
                     conn, item.get("asset_id"), version=item.get("bound_version") or item.get("requested_version")
                 )
-            except Exception:
+            except (OSError, sqlite3.Error, ValueError):
                 item["asset_context"] = None
         else:
             item["asset_context"] = None

@@ -2,6 +2,7 @@
 """Checkpointed maintenance workflow: intake, evidence, check, confirmation, draft."""
 from __future__ import annotations
 
+import sqlite3
 from contextlib import closing
 from typing import Any, Dict, List, Optional, TypedDict
 
@@ -169,7 +170,7 @@ def call_tool(name, state, **arguments):
         calls.append({"tool": name, "arguments": arguments, "ok": True,
                       "payload_keys": sorted(payload.keys())[:12]})
         return payload, calls, True
-    except Exception as exc:
+    except (OSError, sqlite3.Error, ValueError) as exc:
         calls.append({"tool": name, "arguments": arguments, "ok": False,
                       "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])})
         return None, calls, False

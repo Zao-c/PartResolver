@@ -144,14 +144,9 @@ def configurations_from_text(text, known_configs):
     # A token is only "already a part" if it EXISTS as a part in this version.
     # zh only says "not a configuration", which also covers unknown-prefix config
     # numbers -- excluding those here is what made 888888-9999 answerable.
-    parts = set()
-    try:
-        got, _cfg, _dim, _q = _zh_extract(raw, sorted(known_configs))
-        for candidate in got:
-            if relations.resolve_identifier(candidate, None).get("part_rows"):
-                parts.add(str(candidate))
-    except Exception:
-        parts = set()
+    got, _cfg, _dim, _q = _zh_extract(raw, sorted(known_configs))
+    parts = {str(candidate) for candidate in got
+             if relations.resolve_identifier(candidate, None).get("part_rows")}
     for m in re.finditer(r"(?<![0-9-])([0-9]{6}-[0-9]{4})(?![0-9-])", raw):
         token = m.group(1)
         if token in parts:

@@ -634,3 +634,37 @@ def test_precheck_exposes_internal_programming_error(monkeypatch):
     with pytest.raises(TypeError, match="internal retrieval implementation defect"):
         adapters._predict_confirmed_occurrence("料号 495765-0000", None, CONFIGURATION,
                                                "100", "eng:demo")
+
+
+def test_configuration_claims_propagate_catalogue_failure(tmp_path, monkeypatch):
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        text = "料号 %s 配置 %s" % (WASHER, CONFIGURATION)
+        assert retrieve.configurations_from_text(text, [CONFIGURATION]) == [CONFIGURATION]
+
+        def broken(*args, **kwargs):
+            raise TypeError("identifier resolution defect")
+
+        monkeypatch.setattr(retrieve.relations, "resolve_identifier", broken)
+        with pytest.raises(TypeError, match="identifier resolution defect"):
+            retrieve.configurations_from_text(text, [CONFIGURATION])
+
+
+def test_workflow_tool_distinguishes_data_unavailability_from_programming_error(monkeypatch):
+    from runtime import graph
+
+    def unavailable(**kwargs):
+        raise sqlite3.OperationalError("catalogue unavailable")
+
+    monkeypatch.setitem(graph.TOOLS, "search_candidates", unavailable)
+    state = {"budget_left": 5}
+    result, calls, ok = graph.call_tool("search_candidates", state)
+    assert result is None and not ok
+    assert calls[0]["tool"] == "search_candidates"
+    assert not calls[0]["ok"]
+
+    def broken(**kwargs):
+        raise TypeError("retrieval implementation defect")
+
+    monkeypatch.setitem(graph.TOOLS, "search_candidates", broken)
+    with pytest.raises(TypeError, match="retrieval implementation defect"):
+        graph.call_tool("search_candidates", state)
