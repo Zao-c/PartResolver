@@ -30,11 +30,9 @@ import pytest
 from openpyxl import Workbook
 
 from partresolver import cross_doc_audit as audit
-from partresolver import sources
 
 
 CATALOGUE_PART = "1515495-0100"
-CURRENT_VERSION = "version-2"
 # Shared tail tokens: they make the two descriptions look alike (Dice >= 0.55)
 # while carrying no part-category meaning of their own.
 TAIL = "15X32X9 MM PA BLUE"
@@ -45,44 +43,14 @@ def _desc(noun, tail=TAIL):
 
 
 @pytest.fixture
-def catalogue(tmp_path, monkeypatch):
-    """A one-part catalogue whose description each test chooses."""
-    path = tmp_path / "catalogue.sqlite"
-
+def catalogue(audit_catalogue):
     def build(description):
-        path.unlink(missing_ok=True)
-        monkeypatch.setattr(sources.ActiveRegistry, "_override", {"entries": [{
-            "source_id": "SYN:PR-ALG-01",
-            "path": str(path),
-            "permissions": {"read_local": "authorized"},
-        }]})
-        db = sqlite3.connect(path)
-        try:
-            db.executescript("""
-                CREATE TABLE source_document_version (
-                    document_version_id, document_id, issue, lifecycle_state, superseded_by,
-                    source_filename, page_count, source_bytes
-                );
-                INSERT INTO source_document_version VALUES
-                    ('version-2', 'catalogue', 'B', 'active', NULL, 'catalogue.pdf', 1, 1000);
-                CREATE TABLE bom_occurrence_v (
-                    occurrence_id, part_number, part_number_raw, description, assembly_number,
-                    bom_pos, quantity, unit, pdf_page, printed_page, document_version_id,
-                    configuration_id
-                );
-                CREATE TABLE bom_evidence_v (
-                    occurrence_id, document_version_id, evidence_id, pdf_sha256,
-                    text_raw, evidence_kind, printed_page, row_ordinal
-                );
-            """)
+        with sqlite3.connect(audit_catalogue) as db:
             db.execute(
-                "INSERT INTO bom_occurrence_v VALUES "
-                "('line-1', ?, ?, ?, 'A100', '10', 2, 'pc', 1, '1', ?, 'base')",
-                (CATALOGUE_PART, CATALOGUE_PART, description, CURRENT_VERSION))
-            db.commit()
-        finally:
-            db.close()
-        return path
+                "UPDATE bom_occurrence_v SET part_number=?, part_number_raw=?, description=?",
+                (CATALOGUE_PART, CATALOGUE_PART, description),
+            )
+        return audit_catalogue
 
     return build
 
