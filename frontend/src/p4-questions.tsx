@@ -44,19 +44,12 @@ interface RagResult {
   citations: Citation[];
 }
 
-/*
- * 结果区绑定的「提交时快照」：这份回答到底是哪个问题、在哪种执行模式下拿到的。
- * formText 记录提交那一刻输入框里的草稿原文，用来区分「提交后改稿」与「提交动作自身写回草稿」。
- */
-interface ChatSnapshot {
-  submittedQuestion: string;
-  submittedDryRun: boolean;
-  formText: string;
-}
-
+// Results retain the question and mode that produced them.
 interface RagSnapshot {
   submittedQuestion: string;
-  formText: string;
+}
+interface ChatSnapshot extends RagSnapshot {
+  submittedDryRun: boolean;
 }
 
 function ChatOutput({ result }: { result: ChatResult }) {
@@ -116,28 +109,23 @@ function ChatPanel() {
   const [dryRun, setDryRun] = useState(false);
   const resultRef = useRef<HTMLDivElement>(null);
 
-  // 新结果落地后把结果区滚到视口顶部：正式执行时业务结果因此落在首屏（UX-05）。
   useEffect(() => {
-    if (!request.resultSeq) return;
-    resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
-  }, [request.resultSeq]);
+    if (request.data) resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [request.data]);
 
   function query(text: string, preview: boolean) {
     const body = text.trim();
     if (!body) return;
-    const fromExample = question.trim().length === 0;
-    // 示例按钮在空输入框上提交：把问题写回草稿，否则结果一出现就会被误判为「已修改未提交」。
-    if (fromExample) setQuestion(body);
+    if (!question.trim()) setQuestion(body);
     setDryRun(preview);
     void request.submit({ question: body, dry_run: preview }, {
       submittedQuestion: body,
       submittedDryRun: preview,
-      formText: fromExample ? body : text,
     });
   }
 
   const snapshot = request.snapshot;
-  const draftEdited = Boolean(snapshot && question !== snapshot.formText);
+  const draftEdited = Boolean(snapshot && question.trim() !== snapshot.submittedQuestion);
   const modeEdited = Boolean(snapshot && dryRun !== snapshot.submittedDryRun);
 
   return <section className="surface chatbi-panel">
@@ -160,11 +148,12 @@ function ChatPanel() {
     </form>
     {request.loading && <p role="status">正在处理问数…</p>}
     {request.error && <Alert type="error" title={request.error} />}
-    {request.data && snapshot && <div className="p4-result-region" ref={resultRef} data-request-seq={request.resultSeq}>
+    {request.data && snapshot && <div className="p4-result-region" ref={resultRef}>
       <div className="p4-result-head">
         <p className="p4-result-origin">回答对应问题：<strong>{snapshot.submittedQuestion}</strong>
           <span className="p4-mode-chip">{snapshot.submittedDryRun ? "仅预检" : "正式执行"}</span></p>
-        {(draftEdited || modeEdited) && <p className="p4-stale-bar" role="status">
+        {!request.current ? <p className="p4-stale-bar" role="status">当前请求{request.loading ? "处理中" : "失败"}，下方为上次成功结果</p>
+        : (draftEdited || modeEdited) && <p className="p4-stale-bar" role="status">
           当前输入或模式已修改（尚未提交），下方为上一条查询结果
           {modeEdited && !draftEdited && <span className="p4-stale-hint">（本次仅切换了执行模式）</span>}
         </p>}
@@ -180,20 +169,18 @@ function RagPanel() {
   const resultRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!request.resultSeq) return;
-    resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
-  }, [request.resultSeq]);
+    if (request.data) resultRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [request.data]);
 
   function ask(text: string) {
     const body = text.trim();
     if (!body) return;
-    const fromExample = question.trim().length === 0;
-    if (fromExample) setQuestion(body);
-    void request.submit({ question: body }, { submittedQuestion: body, formText: fromExample ? body : text });
+    if (!question.trim()) setQuestion(body);
+    void request.submit({ question: body }, { submittedQuestion: body });
   }
 
   const snapshot = request.snapshot;
-  const draftEdited = Boolean(snapshot && question !== snapshot.formText);
+  const draftEdited = Boolean(snapshot && question.trim() !== snapshot.submittedQuestion);
   // 引用只认「作答」状态：拒答/依据不足一律渲染 0 条，不残留上一条的引用。
   const citations = request.data && request.data.status === "answered" ? request.data.citations.filter(Boolean) : [];
 
@@ -214,11 +201,12 @@ function RagPanel() {
     </form>
     {request.loading && <p role="status">正在查找选型依据…</p>}
     {request.error && <Alert type="error" title={request.error} />}
-    {request.data && snapshot && <div className="p4-result-region" ref={resultRef} data-request-seq={request.resultSeq}>
+    {request.data && snapshot && <div className="p4-result-region" ref={resultRef}>
       <div className="p4-result-head">
         <p className="p4-result-origin">回答对应问题：<strong>{snapshot.submittedQuestion}</strong>
           <span className="p4-mode-chip">{request.data.status === "answered" ? "作答" : "依据不足"}</span></p>
-        {draftEdited && <p className="p4-stale-bar" role="status">当前输入已修改（尚未提交），下方为上一条选型答复</p>}
+        {!request.current ? <p className="p4-stale-bar" role="status">当前请求{request.loading ? "处理中" : "失败"}，下方为上次成功结果</p>
+          : draftEdited && <p className="p4-stale-bar" role="status">当前输入已修改（尚未提交），下方为上一条选型答复</p>}
       </div>
       <div aria-label="选型响应" className="p4-output">
         <Alert type={request.data.status === "answered" ? "success" : "warning"}

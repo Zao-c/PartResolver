@@ -12,6 +12,7 @@ because the refusal status (400 vs 413) is produced by the request path, not by
 """
 import json
 import sys
+from email.message import Message
 from http.client import HTTPConnection
 from threading import Thread
 
@@ -88,8 +89,9 @@ def test_body_exactly_at_the_ceiling_is_not_refused_as_too_large(workbench):
     filler = "a" * (MAX_JSON_BODY_BYTES - len('{"query":""}'))
     raw = ('{"query":"%s"}' % filler).encode("utf-8")
     assert len(raw) == MAX_JSON_BODY_BYTES
-    status, _ = _post(workbench, "/api/search", raw)
-    assert status != 413
+    status, payload = _post(workbench, "/api/search", raw)
+    assert status == 400
+    assert json.loads(payload)["code"] == "not_found"
 
 
 @pytest.mark.parametrize("bad_length", ["abc", "-5", "", "1e9", "0x10"])
@@ -115,7 +117,8 @@ def test_non_canonical_content_length_is_refused_at_the_handler(raw_length):
         _body = server_module.Handler._body
 
         def __init__(self, length):
-            self.headers = {"Content-Length": length}
+            self.headers = Message()
+            self.headers["Content-Length"] = length
             self.close_connection = False
 
     with pytest.raises(WorkbenchRefused) as caught:
@@ -135,7 +138,8 @@ def test_body_ceiling_applies_without_an_explicit_max_bytes():
         _body = server_module.Handler._body
 
         def __init__(self, length):
-            self.headers = {"Content-Length": str(length)}
+            self.headers = Message()
+            self.headers["Content-Length"] = str(length)
             self.close_connection = False
 
     handler = Handler(MAX_JSON_BODY_BYTES + 1)
@@ -153,7 +157,8 @@ def test_explicit_max_bytes_can_only_tighten_the_global_ceiling():
         _body = server_module.Handler._body
 
         def __init__(self, length):
-            self.headers = {"Content-Length": str(length)}
+            self.headers = Message()
+            self.headers["Content-Length"] = str(length)
             self.close_connection = False
 
     # 16 KiB endpoint limit: a 20 KiB body is refused even though it is far
@@ -232,3 +237,50 @@ def test_refusal_response_keeps_generic_400_for_refusals_without_a_status():
     status, body = refusal_response(explicit)
     assert status == 413
     assert "status" not in body
+
+
+
+@pytest.mark.parametrize("path, extra_headers, expected_status, expected_code", [
+    ("/api/case", [("Content-Length", "2")], 400, "invalid_length"),
+    ("/api/case", [("Transfer-Encoding", "chunked")], 400, "invalid_length"),
+    ("/api/audit/excel-bom", [("Content-Length", "2")], 400, "invalid_body_length"),
+    ("/api/chatbi/query", [("Transfer-Encoding", "chunked")], 400, "invalid_length"),
+])
+def test_ambiguous_framing_closes_the_connection(workbench, path, extra_headers, expected_status, expected_code):
+    connection = HTTPConnection(*workbench, timeout=5)
+    try:
+        connection.putrequest("POST", path)
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", "2")
+        for name, value in extra_headers:
+            connection.putheader(name, value)
+        connection.endheaders(b"{}")
+        response = connection.getresponse()
+        assert response.status == expected_status
+        assert response.getheader("Connection") == "close"
+        assert json.loads(response.read())["code"] == expected_code
+
+        # The client can reconnect and use the service normally.
+        connection.request("GET", "/api/health")
+        response = connection.getresponse()
+        assert response.status == 200 and json.loads(response.read())["ok"]
+    finally:
+        connection.close()
+
+
+def test_truncated_json_body_is_refused(workbench):
+    import socket
+
+    connection = HTTPConnection(*workbench, timeout=5)
+    try:
+        connection.putrequest("POST", "/api/case")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", "10")
+        connection.endheaders(b"{}")
+        connection.sock.shutdown(socket.SHUT_WR)
+        response = connection.getresponse()
+        assert response.status == 400
+        assert response.getheader("Connection") == "close"
+        assert json.loads(response.read())["code"] == "invalid_body_length"
+    finally:
+        connection.close()

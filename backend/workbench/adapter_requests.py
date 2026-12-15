@@ -29,7 +29,6 @@ must re-export this exact function object.
 """
 from __future__ import annotations
 
-import json
 from contextlib import closing
 from pathlib import Path
 
@@ -50,144 +49,20 @@ from .adapter_audit_assets import (  # noqa: F401  (WorkbenchRefused is re-expor
 from .adapter_retrieval import _search_deterministic
 
 
-def _inherited_text(store_path, thread):
-    """The case's own latest observation text, for a supplement run.
-
-    Mirrors cli._inherited_text so the workbench and the accepted CLI cannot
-    disagree about what "just add the position" means.
-    """
-    if not thread:
-        return ""
-    path = Path(store_path)
-    if not path.is_file():
-        return ""
-    try:
-        conn = case.open_store_readonly(path)
-    except Exception:
-        return ""
-    try:
-        row = case.case_by_thread(conn, thread)
-        if row is None:
-            return ""
-        latest = case.latest_observation(conn, row["case_id"])
-        return (latest or {}).get("text_raw") or ""
-    except Exception:
-        return ""
-    finally:
-        conn.close()
-
-
-def _store_case_version(store_path, thread):
-    """The version the CASE ITSELF is bound to, read-only; None when unknown.
-
-    This mirrors graph._intake_observation's inheritance order
-    (bound_version -> pending_version -> requested_version) so the adapter can
-    resolve the edition the business layer will ACTUALLY run against instead of
-    guessing its own default.
-    """
-    if not thread:
-        return None
-    path = Path(store_path)
-    if not path.is_file():
-        return None
-    try:
-        conn = case.open_store_readonly(path)
-    except Exception:
-        return None
-    try:
-        row = case.case_by_thread(conn, thread)
-        if row is None:
-            return None
-        return (row["bound_version"] or row["pending_version"]
-                or row["requested_version"])
-    except Exception:
-        return None
-    finally:
-        conn.close()
-
-
-def _store_case_asset(store_path, thread):
-    if not thread:
-        return None
-    path = Path(store_path)
-    if not path.is_file():
-        return None
-    try:
-        conn = case.open_store_readonly(path)
-    except Exception:
-        return None
-    try:
-        row = case.case_by_thread(conn, thread)
-        if row is None:
-            return None
-        return row.get("asset_id")
-    except Exception:
-        return None
-    finally:
-        conn.close()
-
-
-def _store_case_configuration(store_path, thread):
-    """The configuration the CASE is bound to, read-only; None when unknown.
-
-    Same inheritance order as graph._intake_observation (bound_configuration ->
-    pending_configuration -> requested_configuration), so the adapter can predict
-    with the configuration the graph will ACTUALLY run with.
-    """
-    if not thread:
-        return None
-    path = Path(store_path)
-    if not path.is_file():
-        return None
-    try:
-        conn = case.open_store_readonly(path)
-    except Exception:
-        return None
-    try:
-        row = case.case_by_thread(conn, thread)
-        if row is None:
-            return None
-        return (row["bound_configuration"] or row["pending_configuration"]
-                or row["requested_configuration"])
-    except Exception:
-        return None
-    finally:
-        conn.close()
-
-
-def _resolve_run_version(store_path, thread, *, version, document_version_id):
-    """Resolve the edition ONCE, BEFORE any evidence decision.
-
-    R09 reacceptance3 P0 (the same defect twice, in two places): version
-    resolution used to happen at the POINT OF USE. Every use that said
-    "document_version_id or version" therefore invented the DEFAULT edition
-    (2003) whenever a resume inherited the version from the case, while the
-    graph inherited the case's real edition (issue-B). The two paths then
-    disagreed -- accepting a fully cancelled pair of fields and refusing a
-    correct one. One placeholder is resolved here and every later check,
-    including the graph payload, consumes THAT value.
-
-    Returns (version_text, version_id).
-    """
-    candidate = version
-    if candidate in (None, ""):
-        candidate = _store_case_version(store_path, thread)
+def _resolve_run_version(*, version, document_version_id, inherited_version=None):
+    """Resolve the requested edition once, before checking a citation."""
+    candidate = version or inherited_version
     try:
         version_id = evidence.resolve_version(candidate)
+        stated = evidence.resolve_version(document_version_id) if document_version_id else version_id
     except ValueError as exc:
-        raise WorkbenchRefused("unknown_document_version", str(exc),
-                               version=candidate) from exc
-    if document_version_id not in (None, ""):
-        stated = evidence.resolve_version(document_version_id)
-        if str(stated) != str(version_id):
-            # The caller's two statements disagree: the run is against one
-            # edition, the citation claims another.
-            raise WorkbenchRefused(
-                "citation_version_conflict",
-                "提交的证据版次与本次办理的版次不一致，拒绝出单",
-                run_version=version_id, citation_version=stated,
-                occurrence_id=None)
-    return (candidate if candidate not in (None, "") else version_id), version_id
+        raise WorkbenchRefused("unknown_document_version", str(exc), version=candidate) from exc
+    if str(stated) != str(version_id):
+        raise WorkbenchRefused(
+            "citation_version_conflict",
+            "提交的证据版次与本次办理的版次不一致，拒绝出单",
+            run_version=version_id, citation_version=stated, occurrence_id=None)
+    return candidate or version_id, version_id
 
 
 def _assert_citation_belongs(store_path, case_id, revision, *, version,
@@ -251,8 +126,7 @@ def _assert_citation_belongs(store_path, case_id, revision, *, version,
                                "提交的证据身份与声明版次不一致",
                                problems=problems)
 
-    # Whether THIS revision approved the occurrence is checked AFTER the graph
-    # runs (the revision does not exist yet at submit time). See run_request.
+    # The request service checks revision membership inside the draft transaction.
     return record
 
 
@@ -304,9 +178,10 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
     # prediction and the real confirmation looked at different queries -- and the
     # confirmation then picked a different row with nobody comparing it.
     # There is now ONE text for prediction and execution.
+    context = case.thread_context(store_path, thread) or {}
     inherited = False
     if not text:
-        text = _inherited_text(str(store_path), thread)
+        text = context.get("text", "")
         inherited = bool(text)
 
     # Resolve the edition ONCE, before ANY evidence decision or graph run.
@@ -320,16 +195,16 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
     if not (clarification_version_supplied or confirmed_by or occurrence_id or evidence_id or inherited):
         version = retrieve.version_from_text(text)
     version, run_version_id = _resolve_run_version(
-        store_path, thread, version=version,
-        document_version_id=document_version_id)
+        version=version, document_version_id=document_version_id,
+        inherited_version=context.get("version"))
 
     # R09 reacceptance5: the CONFIGURATION needed the same treatment. On a resume
     # that omitted it, the adapter's prediction ran with configuration=None while
     # the graph inherited the case's 630451-0200 -- two different contexts, and the
     # prediction ("which row will be confirmed?") was answering a question nobody
     # was about to ask. One value is resolved here and used by both.
-    configuration = configuration or _store_case_configuration(store_path, thread)
-    stored_asset = _store_case_asset(store_path, thread)
+    configuration = configuration or context.get("configuration")
+    stored_asset = context.get("asset_id")
     if stored_asset and asset_id and str(stored_asset) != str(asset_id):
         raise WorkbenchRefused(
             "case_asset_mismatch",
@@ -429,52 +304,17 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
         # The occurrence the caller already read and selected. Handing it to the
         # graph means the confirmation is about THAT row, not about whichever row
         # retrieval happens to land on for the position.
-        "occurrence_id": occurrence_id,
+        "occurrence_id": citation["occurrence_id"] if citation else occurrence_id,
+        "expected_citation": {key: citation[key] for key in
+                              ("occurrence_id", "evidence_id", "document_version_id")} if citation else None,
         "supersedes_request_id": supersedes_request_id,
     }
     out = rgraph.build_graph(None, str(store_path)).invoke(payload)
 
-    # --- post-write verification (this is what bug #1 was really about) ------
-    # A draft must not be written from evidence the caller did NOT submit. If the
-    # caller supplied a citation, the stored line has to BE that citation; if the
-    # graph resolved a different occurrence, the draft is refused and rolled back
-    # by deleting the rows it just created.
-    written = out.get("request") or {}
-    request_id = written.get("request_id")
-    produced = (out.get("readback") or {}).get("lines") or []
-
-    # Did the revision that just ran actually approve the occurrence the caller
-    # submitted? If not, the draft cites evidence the engineering check never
-    # looked at -- refuse and roll back.
-    if occurrence_id and request_id and out.get("case_id"):
-        approved = _approved_occurrences(store_path, out.get("case_id"),
-                                         out.get("applied_revision"))
-        if approved and str(occurrence_id) not in {str(x) for x in approved}:
-            _discard_draft(store_path, request_id)
-            raise WorkbenchRefused(
-                "citation_not_approved_by_this_revision",
-                "提交的证据不在本次修订的工程核验范围内，草稿已撤回",
-                submitted_occurrence=occurrence_id, approved=sorted(approved),
-                request_id=request_id)
-    if occurrence_id and request_id and produced:
-        stored = produced[0]
-        if str(stored.get("occurrence_id")) != str(occurrence_id):
-            _discard_draft(store_path, request_id)
-            raise WorkbenchRefused(
-                "server_citation_diverged",
-                "服务端解析出的证据与提交的证据不一致，草稿已撤回",
-                submitted_occurrence=occurrence_id,
-                server_occurrence=stored.get("occurrence_id"),
-                request_id=request_id)
-        claimed_version = run_version_id
-        if str(stored.get("document_version_id")) != str(claimed_version):
-            _discard_draft(store_path, request_id)
-            raise WorkbenchRefused(
-                "server_version_diverged",
-                "服务端写出的版次与提交的版次不一致，草稿已撤回",
-                submitted_version=run_version_id,
-                server_version=stored.get("document_version_id"),
-                request_id=request_id)
+    for reason in out.get("reasons") or []:
+        if reason.get("code") in ("server_citation_diverged", "server_version_diverged"):
+            raise WorkbenchRefused(reason["code"], "实际申请证据与提交的证据不一致",
+                                   **reason.get("detail", {}))
 
     result = {
         "case_id": out.get("case_id"),
@@ -500,88 +340,6 @@ def run_request(store_path, *, text, thread, principal_id, confirmed_by=None,
             result["readback"] = request_mod.read_back(
                 conn, out["request"]["request_id"])
     return result
-
-
-def _approved_occurrences(store_path, case_id, revision):
-    """The occurrences the engineering check approved for one revision.
-
-    The draft cites occurrence X; the revision's engineering check approved the
-    set S. If X is not in S, the draft is citing evidence this revision never
-    verified -- the exact defect the acceptance found with cross-edition submits.
-    """
-    if not case_id:
-        return None
-    try:
-        with closing(open_store_readonly(store_path)) as conn:
-            # R09 reacceptance4: this used to ask for a column named "check",
-            # while the schema (case.py:67) and every other reader (case.py:346,
-            # request.py:189) use "check_json". The query raised, the except
-            # swallowed it, and the answer was always None -- which every caller
-            # read as "cannot prove, do not assert". The post-write verification
-            # this function exists for has therefore never actually run.
-            row = conn.execute(
-                'SELECT "check_json" AS check_json FROM observation'
-                " WHERE case_id=? AND revision=?",
-                (case_id, revision)).fetchone()
-    except Exception:
-        return None
-    if row is None or not row["check_json"]:
-        return None
-    try:
-        verdict = (json.loads(row["check_json"])
-                   if isinstance(row["check_json"], str) else row["check_json"])
-        if not isinstance(verdict, dict):
-            return None
-        return set(verdict.get("occurrence_ids") or [])
-    except (ValueError, TypeError):
-        return None
-
-
-def _discard_draft(store_path, request_id):
-    """Remove a draft the server just wrote from the WRONG evidence.
-
-    Deleting is the honest rollback here: leaving the row would mean "we refused
-    you" while the order still exists, which is exactly the inconsistency the
-    acceptance found. The audit event explains it.
-    """
-    try:
-        with closing(case.open_store(store_path)) as conn:
-            with conn:
-                row = conn.execute("SELECT case_id, case_revision FROM part_request"
-                                   " WHERE request_id=?", (request_id,)).fetchone()
-                if row is None:
-                    return False
-                case_id, revision = row["case_id"], row["case_revision"]
-                # revision_confirmation is keyed by case_id+revision, NOT by
-                # request_id. Deleting by a non-existent column raised, the bare
-                # except swallowed it, and the shared transaction rolled back
-                # every delete -- so the wrong-evidence draft survived.
-                conn.execute("DELETE FROM part_request_line WHERE request_id=?", (request_id,))
-                conn.execute("DELETE FROM revision_confirmation"
-                             " WHERE case_id=? AND revision=?",
-                             (case_id, revision))
-                conn.execute("DELETE FROM part_request WHERE request_id=?", (request_id,))
-                columns = {r[1] for r in conn.execute("PRAGMA table_info(audit_event)")}
-                payload = json.dumps({"reason": "citation_diverged"}, ensure_ascii=False)
-                stamp = __import__("datetime").datetime.utcnow().isoformat(timespec="seconds")
-                if "revision" in columns:
-                    conn.execute(
-                        "INSERT INTO audit_event (event_id, case_id, request_id, revision,"
-                        " event_kind, payload, created_at) VALUES (?,?,?,?,?,?,?)",
-                        ("AUD:" + request_id[-12:] + ":rollback", case_id, request_id,
-                         revision, "draft_rolled_back", payload, stamp))
-                else:
-                    conn.execute(
-                        "INSERT INTO audit_event (event_id, case_id, request_id,"
-                        " event_kind, payload, created_at) VALUES (?,?,?,?,?,?)",
-                        ("AUD:" + request_id[-12:] + ":rollback", case_id, request_id,
-                         "draft_rolled_back", payload, stamp))
-            left = conn.execute("SELECT COUNT(*) FROM part_request WHERE request_id=?",
-                                (request_id,)).fetchone()[0]
-            return left == 0
-    except Exception:
-        # Rollback is best-effort; the refusal still stands.
-        return False
 
 
 def approve(store_path, request_id, principal_id, version=None):

@@ -67,7 +67,10 @@ test("runs ChatBI examples, enforces scope and shows execution-only preflight", 
   await expect(page.getByRole("region", { name: "原始 SQL" })).toBeVisible();
   await expect(page.getByRole("region", { name: "原始 SQL" })).toContainText(aggregate.original_sql);
   await expect(page.getByText(aggregate.metric_definitions.installed_total, { exact: true })).toBeVisible();
+  await page.getByLabel("问数问题").fill("我自己的未提交问题");
   const joined = await query("BOM 关联库存");
+  await expect(page.getByLabel("问数问题")).toHaveValue("我自己的未提交问题");
+  await expect(page.getByText("当前输入或模式已修改（尚未提交），下方为上一条查询结果")).toBeVisible();
   expect(joined.rewritten_sql).toContain("JOIN");
   // React may preserve the expanded details across successful queries.
   if (!(await diagnostics.evaluate((element: HTMLDetailsElement) => element.open))) {
@@ -94,6 +97,14 @@ test("runs ChatBI examples, enforces scope and shows execution-only preflight", 
   const free = await query("提交问数");
   expect(free.rows).toHaveLength(1);
   await expect(page.getByRole("table", { name: "问数结果" })).toContainText("ASM-10");
+  await expect(page.getByText(/当前输入或模式已修改/)).toHaveCount(0);
+  await page.route(/\/api\/chatbi\/query(?:\?|$)/, route => route.fulfill({
+    status: 503, json: { ok: false, error: "问数服务暂时不可用" },
+  }));
+  await page.getByRole("button", { name: "提交问数" }).click();
+  await expect(page.getByText("问数服务暂时不可用")).toBeVisible();
+  await expect(page.getByText("当前请求失败，下方为上次成功结果")).toBeVisible();
+  await expect(page.getByRole("table", { name: "问数结果" })).toContainText("ASM-10");
 });
 
 test("shows grounded PDF and spreadsheet quotes and clears evidence on refusal", async ({ page }) => {
@@ -103,7 +114,10 @@ test("shows grounded PDF and spreadsheet quotes and clears evidence on refusal",
   const compliant = await ask("合规型号");
   expect(compliant.answer).toContain("型号 A");
   await expect(page.getByRole("article").filter({ hasText: "selection_sheet.xlsx" }).first()).toContainText(/第 \d+ 行/);
+  await page.getByLabel("选型问题").fill("尚未提交的选型问题");
   const rejected = await ask("不合规原因");
+  await expect(page.getByLabel("选型问题")).toHaveValue("尚未提交的选型问题");
+  await expect(page.getByText("当前输入已修改（尚未提交），下方为上一条选型答复")).toBeVisible();
   expect(rejected.answer).toContain("IP54");
   const citation = rejected.citations.find((item: { page?: number }) => item.page);
   const card = page.getByRole("article").filter({ hasText: citation.doc_name }).filter({ hasText: citation.exact_quote }).first();

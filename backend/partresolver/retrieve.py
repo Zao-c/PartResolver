@@ -28,12 +28,12 @@ _W6_READY = False
 
 
 def _ensure_w6():
-    """Put the FROZEN W6 retriever on sys.path, once.
+    """Put the vendored W6 retriever on sys.path, once.
 
     These two entries are deliberately NOT removed by the packaging cleanup
     (TASK-14 / TASK-15): they do not point at this application's own packages.
 
-      * ``config.W6_ROOT`` is ``backend/compat`` -- the vendored, unmodified W6
+      * ``config.W6_ROOT`` is ``backend/compat`` -- the vendored W6
         sources (``w6.retriever``), which are plain directories rather than
         installed packages;
       * ``config.ROOT`` is the repository root, where the frozen experiment
@@ -53,57 +53,10 @@ def _ensure_w6():
 
 
 def w6():
-    """The W6 retriever, forced onto a read-only snapshot.
-
-    R01-A (round 3): W6's VersionIndex opens sqlite3.connect(db_path) on a PLAIN
-    path. Reusing it directly meant the bridge still made an ordinary connection,
-    so a permission denial was only enforced on OUR paths. The frozen W6 sources
-    are not edited; instead get_index() is wrapped so every index it builds uses
-    the guarded read-only URI.
-    """
+    """Load the vendored retriever; it owns its read-only connections."""
     _ensure_w6()
     from w6 import retriever
-    _patch_connect_once()
-    _force_readonly_index(retriever)
     return retriever
-
-
-_READONLY_WRAPPED = set()
-_CONNECT_PATCHED = [False]
-
-
-def _patch_connect_once():
-    """Teach sqlite3.connect to accept file: URIs without uri=True.
-
-    W6's VersionIndex calls sqlite3.connect(self.db_path) with no uri flag, so a
-    "file:...?mode=ro&immutable=1" string would be treated as a filename. We do not
-    edit W6; we make connect() recognise a URI when it sees one.
-    """
-    if _CONNECT_PATCHED[0]:
-        return
-    import sqlite3
-    original = sqlite3.connect
-
-    def connect(database, *args, **kwargs):
-        if isinstance(database, str) and database.startswith("file:"):
-            kwargs["uri"] = True
-        return original(database, *args, **kwargs)
-
-    sqlite3.connect = connect
-    _CONNECT_PATCHED[0] = True
-
-
-def _force_readonly_index(retriever):
-    if id(retriever) in _READONLY_WRAPPED:
-        return
-    original = retriever.get_index
-
-    def get_index(document_version_id=retriever.DEFAULT_VERSION, db_path=None):
-        return original(document_version_id,
-                        db_path=db_path or config.guarded_uri(config.W3_VERSIONS_DB))
-
-    retriever.get_index = get_index
-    _READONLY_WRAPPED.add(id(retriever))
 
 
 def trace_step(name, **payload):

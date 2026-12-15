@@ -28,7 +28,7 @@ def load_registry(path=None) -> dict:
     p = Path(path) if path else REGISTRY_PATH
     if not p.is_file():
         raise FileNotFoundError("source registry missing: %s" % p)
-    return json.loads(p.read_text(encoding="utf-8"))
+    return json.loads(p.read_text(encoding="utf-8-sig"))
 
 
 def entry(registry: dict, source_id: str) -> dict:
@@ -188,6 +188,21 @@ def source_id_for_path(path, registry=None) -> str:
         if candidate == p:
             return item["source_id"]
     return None
+
+
+def model_processing_status(source_id=None, registry_path=None, *, path=None):
+    """Resolve model permission from the same registry and path identity as local reads."""
+    try:
+        registry = ActiveRegistry.get() if registry_path is None else load_registry(registry_path)
+        if path is not None:
+            source_id = source_id_for_path(path, registry)
+        if not isinstance(source_id, str) or not source_id:
+            return "unknown"
+        status = entry(registry, source_id).get("permissions", {}).get("model_processing")
+        return status if isinstance(status, str) and status else "unknown"
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        # An unreadable registry or invalid path cannot establish outbound permission.
+        return "unknown"
 
 
 def require_path(path, permission: str = "read_local", purpose: str = "read") -> dict:

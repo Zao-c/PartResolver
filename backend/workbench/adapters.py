@@ -93,15 +93,9 @@ from .adapter_retrieval import (  # noqa: F401  (facade re-export)
     product_bom,
 )
 from .adapter_requests import (  # noqa: F401  (facade re-export)
-    _inherited_text,
-    _store_case_version,
-    _store_case_asset,
-    _store_case_configuration,
     _resolve_run_version,
     _assert_citation_belongs,
     run_request,
-    _approved_occurrences,
-    _discard_draft,
     approve,
     submit,
     reconcile,

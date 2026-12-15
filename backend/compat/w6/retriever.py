@@ -15,6 +15,9 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
+from pathlib import Path
+
+from partresolver import config as app_config, sources
 
 from w6 import business, zh
 from w6.index import VersionIndex, rank_candidates
@@ -30,9 +33,12 @@ _CACHE = {}
 
 
 def get_index(document_version_id=DEFAULT_VERSION, db_path=None):
-    key = (document_version_id, db_path or "")
+    path = Path(db_path or app_config.W3_VERSIONS_DB).resolve()
+    key = (document_version_id, path)
     if key not in _CACHE:
-        _CACHE[key] = VersionIndex(document_version_id, db_path=db_path)
+        _CACHE[key] = VersionIndex(document_version_id, db_path=path)
+    else:
+        sources.require_path(path, "read_local", "cached_w6_index")
     return _CACHE[key]
 
 
@@ -70,7 +76,7 @@ def _drawing_page(index, assembly_number):
     """The drawing page is the bom_page_v row for the assembly, the BOM row is
     the occurrence's own page.  Keeping these two apart is a business rule: the
     W5 drawing stratum exists because they are different pages."""
-    conn = sqlite3.connect(index.db_path)
+    conn = index.connect()
     conn.row_factory = sqlite3.Row
     rows = [dict(r) for r in conn.execute(
         "SELECT pdf_page, printed_page, assembly_number, drawing_reference"
@@ -373,7 +379,7 @@ def _w5_raw(index, text, limit, t0):
     like = "%" + q + "%"
     hits = []
     if q:
-        conn = sqlite3.connect(index.db_path)
+        conn = index.connect()
         conn.row_factory = sqlite3.Row
         rows = [dict(r) for r in conn.execute(
             "SELECT occurrence_id, part_number, assembly_number, bom_pos, quantity, unit,"

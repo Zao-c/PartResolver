@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import LEGACY_APP_DIR
+from .sqlutil import table_exists
 
 STATES = (
     "CASE_CREATED",
@@ -243,6 +244,35 @@ def case_by_thread(conn, thread_id):
     return dict(row) if row else None
 
 
+def requested_context(row):
+    """An outstanding claim is the requested scope, distinct from the trusted binding."""
+    row = row or {}
+    return {
+        "configuration": row.get("pending_configuration") or row.get("bound_configuration") or row.get("requested_configuration"),
+        "version": row.get("pending_version") or row.get("bound_version") or row.get("requested_version"),
+        "asset_id": row.get("asset_id"),
+    }
+
+
+def thread_context(path, thread_id):
+    """Read one case and its latest text without creating a store."""
+    path = store_path(path)
+    if not thread_id or not path.exists() or path.stat().st_size == 0:
+        return None
+    with closing(open_store_readonly(path)) as conn:
+        if not table_exists(conn, "maintenance_case"):
+            validate_store_path(path)
+            return None
+        conn.execute("BEGIN")
+        row = case_by_thread(conn, thread_id)
+        if row is None:
+            return None
+        latest = conn.execute(
+            "SELECT text_raw FROM observation WHERE case_id=? ORDER BY revision DESC LIMIT 1",
+            (row["case_id"],)).fetchone()
+        return dict(requested_context(row), text=latest["text_raw"] if latest else "")
+
+
 def claim_origin(conn, case_id, origin):
     """Bind a legacy Case to a fresh checkpoint once."""
     conn.execute("UPDATE maintenance_case SET case_origin=? WHERE case_id=? AND case_origin IS NULL",
@@ -265,12 +295,14 @@ def set_binding(conn, case_id, bound_configuration=None, bound_version=None,
                 asset_id=None, bound_asset_digest=None, *, revision=None):
     conn.execute("UPDATE maintenance_case SET bound_configuration=COALESCE(?, bound_configuration),"
                  " bound_version=COALESCE(?, bound_version),"
+                 " pending_configuration=CASE WHEN ? IS NOT NULL THEN NULL ELSE pending_configuration END,"
+                 " pending_version=CASE WHEN ? IS NOT NULL THEN NULL ELSE pending_version END,"
                  " asset_id=COALESCE(?, asset_id),"
                  " bound_asset_digest=COALESCE(?, bound_asset_digest),"
                  " updated_at=? WHERE case_id=? "
                  "AND (? IS NULL OR case_revision=?)",
-                 (bound_configuration, bound_version, asset_id, bound_asset_digest,
-                  _now(), case_id, revision, revision))
+                 (bound_configuration, bound_version, bound_configuration, bound_version,
+                  asset_id, bound_asset_digest, _now(), case_id, revision, revision))
     conn.commit()
     return get_case(conn, case_id)
 

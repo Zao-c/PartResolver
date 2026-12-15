@@ -27,7 +27,7 @@ import sys
 
 import pytest
 
-from partresolver import vision_fallback
+from partresolver import sources, vision_fallback
 from runtime import model_routing
 
 
@@ -297,22 +297,52 @@ def test_resolve_source_status_never_raises_on_a_broken_registry(tmp_path):
     assert vision_fallback.resolve_source_status("X", noentries) == "unknown"
 
 
-def test_resolve_source_status_for_path_matches_by_basename(tmp_path):
+def test_model_permission_is_bound_to_the_registered_full_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources.config, "ROOT", tmp_path)
     registry = tmp_path / "registry.json"
     registry.write_text(json.dumps({"entries": [
-        {"source_id": "DOC", "path": "data/private/raw/TP-A1-85603.pdf",
-         "permissions": {"model_processing": "pending"}},
-        {"source_id": "SYN", "path": "backend/fixtures/spec.pdf",
+        {"source_id": "SYN", "path": "approved/spec.pdf",
          "permissions": {"model_processing": "authorized"}},
+        {"source_id": "DOC", "path": "private/spec.pdf",
+         "permissions": {"model_processing": "pending"}},
     ]}), encoding="utf-8")
-    # An absolute path from a completely different root must still resolve.
-    assert vision_fallback.resolve_source_status_for_path(
-        "/elsewhere/entirely/TP-A1-85603.pdf", registry) == "pending"
-    assert vision_fallback.resolve_source_status_for_path(
-        tmp_path / "spec.pdf", registry) == "authorized"
-    assert vision_fallback.resolve_source_status_for_path(
-        tmp_path / "unknown.pdf", registry) == "unknown"
-    assert vision_fallback.resolve_source_status_for_path(None, registry) == "unknown"
+    for path, expected in [
+        (tmp_path / "approved/spec.pdf", "authorized"),
+        (tmp_path / "private/spec.pdf", "pending"),
+        (tmp_path / "unregistered/spec.pdf", "unknown"),
+        (None, "unknown"),
+    ]:
+        assert vision_fallback.resolve_source_status_for_path(path, registry) == expected
+
+
+def test_same_named_pdf_cannot_inherit_model_permission(tmp_path, monkeypatch):
+    import fitz
+
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch)
+    approved = tmp_path / "approved" / "spec.pdf"
+    unknown = tmp_path / "unregistered" / "spec.pdf"
+    for path in (approved, unknown):
+        path.parent.mkdir()
+        with fitz.open() as document:
+            document.new_page(width=144, height=144)
+            document.save(str(path))
+    registry = {"entries": [{
+        "source_id": "SYN", "path": str(approved),
+        "permissions": {"read_local": "authorized", "model_processing": "authorized"},
+    }]}
+    monkeypatch.setattr(sources.ActiveRegistry, "_override", registry)
+
+    result = vision_fallback.analyze_document(
+        unknown, [1], chain=[vision_fallback.OpenRouterVLMEngine()])[0]
+    assert result["outcome"] == "source_not_approved"
+    assert _sent_bytes(spy) == 0
+
+    result = vision_fallback.analyze_document(
+        approved, [1], chain=[vision_fallback.OpenRouterVLMEngine()])[0]
+    assert result["outcome"] == "ok"
+    assert len(spy) == 1
+    assert _sent_bytes(spy) > 0
 
 
 # ---------------------------------------------------------------------------

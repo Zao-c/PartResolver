@@ -21,6 +21,9 @@ import os
 import sqlite3
 import time
 from collections import Counter, OrderedDict
+from pathlib import Path
+
+from partresolver import config
 
 from w6 import zh
 
@@ -43,9 +46,10 @@ class VersionIndex:
 
     def __init__(self, document_version_id, db_path=None, extra_filter="1=1", extra_args=()):
         self.document_version_id = document_version_id
-        self.db_path = db_path or DB_PATH
+        self.source_path = Path(db_path or config.W3_VERSIONS_DB).resolve()
+        self.db_path = config.guarded_uri(self.source_path)
         t0 = time.perf_counter()
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, uri=True)
         conn.row_factory = sqlite3.Row
         if document_version_id == "ALL":
             # Unscoped pool: used ONLY by arm B to measure what the version
@@ -89,6 +93,10 @@ class VersionIndex:
         for c in self.counts:
             self.df.update(c.keys())
         self.build_ms = (time.perf_counter() - t0) * 1000.0
+
+    def connect(self):
+        """Recheck source authorization before opening another read-only connection."""
+        return sqlite3.connect(config.guarded_uri(self.source_path), uri=True)
 
     # ------------------------------------------------------------- scoring
     def score(self, terms, idx, k1=1.5, b=0.75):

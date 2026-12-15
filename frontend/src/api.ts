@@ -151,3 +151,10 @@ export function isCitable(row: Row) {
   return Boolean(row.document_id && row.document_version_id && row.occurrence_id && row.evidence_id
     && row.pdf_page > 0 && row.pdf_sha256 && row.version_sha === row.pdf_sha256);
 }
+
+// A valid citation must also belong to the selected row.
+export function citesRow(citation: Row, row: Row) {
+  return isCitable(citation) && (["occurrence_id", "evidence_id", "document_id",
+    "document_version_id", "part_number", "bom_position", "pdf_page"] as const)
+    .every(key => citation[key] === row[key]);
+}

@@ -377,3 +377,211 @@ def _request_rows(store):
         if not present:
             return 0
         return db.execute("SELECT COUNT(*) FROM part_request").fetchone()[0]
+
+
+
+def test_checkpointed_draft_does_not_leak_into_later_turns(tmp_path):
+    from partresolver import case, request
+    from runtime import checkpoint, graph
+
+    store = tmp_path / "business.sqlite"
+    thread = "T05-CHECKPOINT"
+    config = {"configurable": {"thread_id": thread}}
+    payload = {
+        "thread_id": thread, "principal_id": "eng:demo",
+        "requested_text": "料号 %s 位号 100" % WASHER,
+        "requested_configuration": CONFIGURATION, "requested_version": "issue-B",
+        "budget_left": 8, "selected_position": "100",
+    }
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        with checkpoint.make_saver(tmp_path / "checkpoint.sqlite") as saver:
+            app = graph.build_graph(saver, store)
+            first = app.invoke(dict(payload, confirmed_by="eng:demo", request_quantity=1,
+                                    operation_id="first-order", request_unit="pcs"), config)
+            assert first["status"] == "REQUEST_DRAFTED", first.get("reasons")
+            first_id = first["request"]["request_id"]
+
+        # Reopen both graph and checkpoint to exercise real persisted state.
+        with checkpoint.make_saver(tmp_path / "checkpoint.sqlite") as saver:
+            app = graph.build_graph(saver, store)
+            browse = app.invoke(dict(payload, principal_id="tech:demo"), config)
+            assert browse.get("request") is None
+            assert browse.get("inventory") is None
+            assert _request_rows(store) == 1
+
+            second = app.invoke(dict(payload, confirmed_by="eng:demo", request_quantity=1,
+                                     supersedes_request_id=first_id), config)
+            assert second["status"] == "REQUEST_DRAFTED", second.get("reasons")
+            second_id = second["request"]["request_id"]
+            assert second_id != first_id
+
+    with closing(case.open_store(store)) as conn:
+        previous = request.read_back(conn, first_id)
+        current = request.read_back(conn, second_id)
+        assert previous["lines"][0]["unit"] == "pcs"
+        assert current["lines"][0]["unit"] == "件"
+        assert current["request"]["operation_id"] is None
+        assert current["request"]["supersedes_request_id"] == first_id
+        assert _request_rows(store) == 2
+
+
+@pytest.mark.parametrize("changed_field, changed_value, refusal", [
+    ("occurrence_id", "OCCV:other", "server_citation_diverged"),
+    ("evidence_id", "EVV:other", "server_citation_diverged"),
+    ("document_version_id", "DV:other", "server_version_diverged"),
+    (None, None, None),
+])
+def test_submitted_citation_is_bound_before_any_draft_commit(tmp_path, changed_field, changed_value, refusal):
+    from partresolver import bom, case, request
+    from runtime import graph
+
+    store = tmp_path / "business.sqlite"
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        occurrence = "OCCV:T05-issue-B-1"
+        row = bom.record_by_occurrence(occurrence, "issue-B")
+        submitted = {key: row[key] for key in ("occurrence_id", "evidence_id", "document_version_id")}
+        if changed_field:
+            submitted[changed_field] = changed_value
+        result = graph.build_graph(None, store).invoke({
+            "thread_id": "T05-ATOMIC", "principal_id": "eng:demo",
+            "requested_text": "料号 %s 位号 100" % WASHER,
+            "requested_configuration": CONFIGURATION, "requested_version": "issue-B",
+            "budget_left": 8, "selected_position": "100",
+            "confirmed_by": "eng:demo", "request_quantity": 1,
+            "occurrence_id": occurrence, "expected_citation": submitted,
+            "operation_id": "atomic-test",
+        })
+        with closing(case.open_store(store)) as db:
+            if refusal:
+                assert result["status"] == "NEEDS_EVIDENCE", result.get("reasons")
+                assert result["reasons"][0]["code"] == refusal
+                assert result.get("request") is None
+                for table in ("part_request", "part_request_line", "inventory_reservation"):
+                    assert db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0] == 0
+                assert db.execute("SELECT COUNT(*) FROM audit_event WHERE event_kind='request_drafted'").fetchone()[0] == 0
+            else:
+                assert result["status"] == "REQUEST_DRAFTED", result.get("reasons")
+                request_id = result["request"]["request_id"]
+                line = request.read_back(db, request_id)["lines"][0]
+                assert {key: line[key] for key in submitted} == submitted
+                assert db.execute("SELECT COUNT(*) FROM inventory_reservation WHERE request_id=?",
+                                  (request_id,)).fetchone()[0] == 1
+
+
+def test_evidence_only_submission_binds_the_resolved_occurrence(tmp_path):
+    from partresolver import bom
+
+    store = tmp_path / "business.sqlite"
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        row = bom.record_by_occurrence("OCCV:T05-issue-B-1", "issue-B")
+        result = adapters.run_request(
+            store, thread="T05-EVIDENCE-ONLY", principal_id="eng:demo", confirmed_by="eng:demo",
+            text="料号 %s 位号 100" % WASHER, configuration=CONFIGURATION, version="issue-B",
+            position="100", quantity=1, evidence_id=row["evidence_id"],
+            document_version_id=row["document_version_id"])
+        assert result["status"] == "REQUEST_DRAFTED", result.get("reasons")
+        line = result["readback"]["lines"][0]
+        assert line["occurrence_id"] == row["occurrence_id"]
+        assert line["evidence_id"] == row["evidence_id"]
+
+
+def test_w6_uses_local_readonly_connections_and_rechecks_cached_permission(tmp_path):
+    original_connect = sqlite3.connect
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY) as path:
+        engine = retrieve.w6()
+        version = evidence.resolve_version("issue-B")
+        before = hashlib.sha256(path.read_bytes()).hexdigest()
+
+        index = engine.get_index(version)
+        assert index.exact_part(WASHER)[0]["occurrence_id"] == "OCCV:T05-issue-B-1"
+        assert engine.get_index(version, db_path=path) is index
+        assert sqlite3.connect is original_connect
+        with closing(index.connect()) as conn:
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                conn.execute("DELETE FROM bom_occurrence_v")
+        legacy = engine.retrieve(WASHER, version, mode="w5_raw")
+        assert legacy["candidates"][0]["occurrence_id"] == "OCCV:T05-issue-B-1"
+        assert engine._drawing_page(index, SLOT_ASSEMBLY)[0]["pdf_page"] == 1
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+        for suffix in ("-wal", "-shm", "-journal"):
+            assert not Path(str(path) + suffix).exists()
+
+        # Revoking the source applies even when the index is already cached.
+        registry = sources.ActiveRegistry.get()
+        denied = {**registry, "entries": [
+            {**item, "permissions": {"read_local": "denied"}}
+            if item["source_id"] == "T05-SYNTHETIC-PROJECTION" else item
+            for item in registry["entries"]
+        ]}
+        with patch.object(sources.ActiveRegistry, "_override", denied):
+            with pytest.raises(sources.SourceNotAuthorized):
+                engine.get_index(version)
+            with pytest.raises(sources.SourceNotAuthorized):
+                index.connect()
+            with pytest.raises(sources.SourceNotAuthorized):
+                engine.VersionIndex(version, db_path=path)
+
+        missing = tmp_path / "unregistered.sqlite"
+        with pytest.raises(sources.SourceNotAuthorized):
+            engine.get_index(version, db_path=missing)
+        assert not missing.exists()
+
+    # Normal writable business connections retain standard SQLite behavior.
+    with closing(sqlite3.connect(tmp_path / "business.sqlite")) as conn:
+        conn.execute("CREATE TABLE business (id INTEGER)")
+        conn.execute("INSERT INTO business VALUES (1)")
+        assert conn.execute("SELECT id FROM business").fetchone() == (1,)
+    assert sqlite3.connect is original_connect
+
+
+@pytest.mark.parametrize("entry", ["cli", "web", "graph"])
+def test_pending_scope_is_inherited_until_engineer_resolves_it(tmp_path, capsys, entry):
+    from partresolver import case, cli
+    from runtime import graph
+
+    store = tmp_path / "business.sqlite"
+    thread = "T05-PENDING"
+    text = "料号 %s 位号 100" % WASHER
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        with closing(case.open_store(store)) as db:
+            cid = case.create_case(db, owner_principal="eng:demo", thread_id=thread)
+            case.add_observation(db, cid, "eng:demo", text)
+            case.set_binding(db, cid, bound_configuration=CONFIGURATION, bound_version="issue-B")
+            case.set_pending_binding(db, cid, requested_version="2003")
+
+        if entry == "cli":
+            assert cli.main(["request", "--store", str(store), "--thread", thread,
+                             "--principal", "tech:demo"]) == 0
+            import json
+            result = json.loads(capsys.readouterr().out)
+            reasons = result["reasons"]
+        elif entry == "web":
+            result = adapters.run_request(store, text="", thread=thread, principal_id="tech:demo")
+            reasons = [r["code"] for r in result["reasons"]]
+        else:
+            result = graph.build_graph(None, store).invoke({
+                "thread_id": thread, "principal_id": "tech:demo", "requested_text": text,
+                "budget_left": 8,
+            })
+            reasons = [r["code"] for r in result["reasons"]]
+        assert result["status"] == "NEEDS_EVIDENCE", result
+        assert "binding_requires_engineer" in reasons
+        assert _request_rows(store) == 0
+
+        with closing(case.open_store(store)) as db:
+            row = case.get_case(db, cid)
+            assert row["bound_version"] == "issue-B"
+            assert row["pending_version"] == "2003"
+
+        # An engineer can explicitly retain the trusted edition and resolve the claim.
+        resolved = graph.build_graph(None, store).invoke({
+            "thread_id": thread, "principal_id": "eng:demo", "requested_text": text,
+            "requested_version": "issue-B", "requested_configuration": CONFIGURATION,
+            "budget_left": 8,
+        })
+        assert resolved["status"] == "REVIEW_PENDING", resolved.get("reasons")
+        with closing(case.open_store(store)) as db:
+            row = case.get_case(db, cid)
+            assert row["bound_version"] == "issue-B"
+            assert row["pending_version"] is None
+        assert case.thread_context(store, thread)["version"] == "issue-B"
