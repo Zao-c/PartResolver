@@ -205,45 +205,45 @@ def _forbid_model(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("scenario", [
-    "exact_slot",       # explicit "装配 X 位号 Y"
-    "part_no",          # "料号 P 位号 Y"
-    "browse_then_slot",  # plain part lookup, then the selected position
-    "ambiguous_part",   # a part at several positions (still a pre-check)
+@pytest.mark.parametrize("text, position, expected", [
+    ("装配 %s 位号 100" % SLOT_ASSEMBLY, "100", "OCCV:T05-issue-B-1"),
+    ("料号 %s 位号 100" % WASHER, "100", "OCCV:T05-issue-B-1"),
+    ("查 %s" % SERVICE_LABEL, "A022.1", "OCCV:T05-issue-B-2"),
+    ("查 %s" % SERVICE_LABEL, None, None),
 ])
-def test_confirmation_prechecks_never_call_the_model(tmp_path, monkeypatch, scenario):
-    """AC-2: every confirmation pre-check performs ZERO model calls."""
+def test_confirmation_prechecks_never_call_the_model(tmp_path, monkeypatch, text, position, expected):
     calls = _forbid_model(monkeypatch)
     with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
-        if scenario == "exact_slot":
-            adapters._search_deterministic("装配 %s 位号 100" % SLOT_ASSEMBLY,
-                                           CONFIGURATION)
-        elif scenario == "part_no":
-            adapters._search_deterministic("料号 %s 位号 100" % WASHER, CONFIGURATION)
-        elif scenario == "browse_then_slot":
-            adapters._search_deterministic("查 %s" % SERVICE_LABEL, CONFIGURATION)
-            adapters._search_deterministic(
-                "%s 位号 A022.1" % SERVICE_LABEL, CONFIGURATION, position="A022.1")
+        verdict, value = adapters._predict_confirmed_occurrence(
+            text, "issue-B", CONFIGURATION, position, "eng:demo")
+        if expected:
+            assert (verdict, value) == ("ok", expected)
         else:
-            adapters._search_deterministic("查 %s" % SERVICE_LABEL, CONFIGURATION)
-
-        # The prediction helper is what run_request() uses to decide whether the
-        # submitted row is the row retrieval will confirm. It must be model-free.
-        verdict, value = adapters._predict_confirmed_occurrence(
-            "装配 %s 位号 100" % SLOT_ASSEMBLY, None, CONFIGURATION, "100", "tech:demo")
+            assert verdict == "unpredictable"
     assert calls == []
-    assert verdict == "ok" and value
 
 
-def test_confirmation_and_draft_are_consistent_for_the_slot(tmp_path):
-    """The pre-check's predicted occurrence is the occurrence the draft confirms."""
+def test_confirmation_and_draft_are_consistent_for_the_slot(tmp_path, monkeypatch):
+    from partresolver import bom
+
+    calls = _forbid_model(monkeypatch)
+    store = tmp_path / "business.sqlite"
     with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
-        verdict, value = adapters._predict_confirmed_occurrence(
-            "装配 %s 位号 100" % SLOT_ASSEMBLY, None, CONFIGURATION, "100", "tech:demo")
-        assert verdict == "ok"
-        candidates = adapters._search_deterministic(
-            "装配 %s 位号 100" % SLOT_ASSEMBLY, CONFIGURATION)["candidates"]
-        assert [c["occurrence_id"] for c in candidates] == [value]
+        row = bom.record_by_occurrence("OCCV:T05-issue-B-1", "issue-B")
+        result = adapters.run_request(
+            store, thread="T05-SLOT", principal_id="eng:demo", confirmed_by="eng:demo",
+            text="装配 %s 位号 100" % SLOT_ASSEMBLY, configuration=CONFIGURATION,
+            version="issue-B", position="100", quantity=1,
+            occurrence_id=row["occurrence_id"], evidence_id=row["evidence_id"],
+            document_version_id=row["document_version_id"])
+        assert result["status"] == "REQUEST_DRAFTED", result["reasons"]
+        line, = result["readback"]["lines"]
+        assert line["occurrence_id"] == row["occurrence_id"]
+        assert line["evidence_id"] == row["evidence_id"]
+        assert line["document_version_id"] == row["document_version_id"]
+        assert line["request_quantity"] == 1
+        assert _request_rows(store) == 1
+    assert calls == []
 
 
 def test_browse_entry_point_may_still_ask_the_model_but_is_not_a_precheck(tmp_path,

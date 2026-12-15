@@ -2,76 +2,34 @@
 """Exercise source authorization and outbound transport behavior."""
 import io
 import json
-import sys
-
+import httpx
 import pytest
 
 from partresolver import sources, vision_fallback
 from runtime import model_routing
 
 
-# ---------------------------------------------------------------------------
-# Transport spies: count calls AND bytes, so "zero bytes" is a measurement.
-# ---------------------------------------------------------------------------
-class _Response(object):
-    status_code = 200
-    headers = {}
-
-    def __init__(self, payload):
-        self.payload = payload
-
-    def json(self):
-        return self.payload
-
-    @property
-    def text(self):
-        return json.dumps(self.payload)
-
-
-class _Client(object):
-    def __init__(self, payload, spy):
-        self.payload = payload
-        self.spy = spy
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exception):
-        return False
-
-    def post(self, url, headers=None, json=None):
-        body = json if json is not None else {}
-        # A data URL embeds the encoded page image; its length is the bytes that
-        # would have left this host. Counting it is the point of the measurement.
-        raw = globals()["json"].dumps(body).encode("utf-8")
-        self.spy.append({"url": url, "bytes": len(raw), "body": body})
-        return _Response(self.payload)
-
-
-class _Httpx(object):
-    """Stand-in for the httpx module: records every outbound attempt."""
-
-    def __init__(self, spy, payload=None):
-        self.spy = spy
-        self.payload = payload or {
-            "choices": [{"message": {"content": __import__("json").dumps({"rows": []})}}],
-            "usage": {"prompt_tokens": 5, "completion_tokens": 1},
-        }
-
-    def Client(self, **kwargs):
-        return _Client(self.payload, self.spy)
-
-
 def _vision_spy(monkeypatch, payload=None):
-    """Install the counting httpx double; return the call log."""
-    spy = []
-    monkeypatch.setitem(sys.modules, "httpx", _Httpx(spy, payload))
+    """Record actual serialized HTTP requests at the transport boundary."""
+    requests = []
+    response = payload if payload is not None else {
+        "choices": [{"message": {"content": '{"rows":[]}'}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+    }
+    real_client = httpx.Client
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=response)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs:
+                        real_client(transport=httpx.MockTransport(handler), **kwargs))
     monkeypatch.setenv("PR_VISION_API_KEY", "unit-test-only")
-    return spy
+    return requests
 
 
-def _sent_bytes(spy):
-    return sum(call["bytes"] for call in spy)
+def _sent_bytes(requests):
+    return sum(len(request.content) for request in requests)
 
 
 def _online(monkeypatch):
@@ -172,36 +130,27 @@ def test_refused_vision_call_sends_zero_bytes(monkeypatch, channel_status):
         b"\x89PNG-page-bytes", 1, None, source_status=channel_status)
     assert attempt.outcome == "source_not_approved"
     assert attempt.degraded is True
-    assert spy == [], "no remote client may be opened"
+    assert spy == []
     assert _sent_bytes(spy) == 0
     assert attempt.tokens["total"] == 0, "a refused call consumes no tokens"
 
 
-def test_approved_vision_call_does_leave_this_host(monkeypatch):
-    """The gate must not be vacuously closed: approval still transports."""
+@pytest.mark.parametrize("status", ["approved", "authorized"])
+def test_approved_vision_call_serializes_the_page(monkeypatch, status):
+    import base64
+
     _online(monkeypatch)
     spy = _vision_spy(monkeypatch)
+    image = b"\x89PNG-page-bytes"
     attempt = vision_fallback.OpenRouterVLMEngine().analyze(
-        b"\x89PNG-page-bytes", 1, None, source_status="approved")
+        image, 1, None, source_status=status)
     assert attempt.outcome == "ok"
-    assert len(spy) == 1
-    assert _sent_bytes(spy) > 0
-    assert "data:image/png;base64," in json.dumps(spy[0]["body"])
+    request, = spy
+    assert request.method == "POST"
+    assert request.headers["Authorization"] == "Bearer unit-test-only"
+    assert "data:image/png;base64," + base64.b64encode(image).decode() in request.content.decode()
 
 
-def test_authorized_vision_call_also_transports(monkeypatch):
-    """The registry's own spelling ("authorized") is a real approval."""
-    _online(monkeypatch)
-    spy = _vision_spy(monkeypatch)
-    attempt = vision_fallback.OpenRouterVLMEngine().analyze(
-        b"\x89PNG-page-bytes", 1, None, source_status="authorized")
-    assert attempt.outcome == "ok"
-    assert len(spy) == 1
-
-
-# ---------------------------------------------------------------------------
-# 3. The gate cannot be switched off by making it unreachable.
-# ---------------------------------------------------------------------------
 @pytest.mark.parametrize("error", [ImportError, RuntimeError])
 def test_vision_gate_fails_closed_when_runtime_import_fails(monkeypatch, error):
     import builtins
@@ -209,33 +158,17 @@ def test_vision_gate_fails_closed_when_runtime_import_fails(monkeypatch, error):
     real_import = builtins.__import__
 
     def deny_runtime(name, *args, **kwargs):
-        if name == "runtime.model_routing" or name.startswith("runtime.model_routing"):
+        if name == "runtime.model_routing":
             raise error("runtime unavailable")
         return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", deny_runtime)
-    assert vision_fallback.check_egress_allowed("vision", "approved") == (
-        False, "runtime_unavailable")
-
-
-def test_missing_gate_blocks_the_engine_end_to_end(monkeypatch):
-    """With the runtime unreachable, no page image reaches the wire either."""
-    import builtins
-
-    real_import = builtins.__import__
-
-    def deny_runtime(name, *args, **kwargs):
-        if name == "runtime.model_routing" or name.startswith("runtime.model_routing"):
-            raise ImportError("runtime is not importable in this test")
-        return real_import(name, *args, **kwargs)
-
+    _online(monkeypatch)
     spy = _vision_spy(monkeypatch)
     monkeypatch.setattr(builtins, "__import__", deny_runtime)
     attempt = vision_fallback.OpenRouterVLMEngine().analyze(
-        b"\x89PNG-page-bytes", 1, None, source_status="approved")
+        b"png", 1, None, source_status="authorized")
     assert attempt.outcome == "runtime_unavailable"
     assert spy == []
-    assert _sent_bytes(spy) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -375,60 +308,25 @@ def test_analyze_page_still_transports_when_approved(monkeypatch):
     assert len(spy) == 1
 
 
-def test_analyze_document_resolves_the_registry_instead_of_assuming_approval(tmp_path, monkeypatch):
-    """The document path asks the registry; it no longer defaults to approved."""
-    _online(monkeypatch)
+@pytest.mark.parametrize("caller_status", [None, "authorized"])
+def test_denied_registry_document_sends_no_bytes(tmp_path, monkeypatch, caller_status):
     import fitz
 
-    pdf = tmp_path / "some-doc.pdf"
-    document = fitz.open()
-    document.new_page(width=612, height=792)
-    document.save(str(pdf))
-    document.close()
-
-    seen = {}
-
-    def fake_analyze_page(page, page_number, policy=None, chain=None, source_status="pending"):
-        seen["source_status"] = source_status
-        return {"page": page_number, "outcome": "source_not_approved", "degraded": True,
-                "extracted_rows": [], "extracted_text": "", "confidence": None,
-                "tokens": {"prompt": 0, "completion": 0, "total": 0}, "cost_usd": 0.0,
-                "fallback_reason": "egress_refused", "route_mode": "vision_fallback",
-                "engine_attempts": [], "engine": "none", "page_kind": "raster_scan",
-                "route_reason": "test", "latency_ms": 0.0, "metrics": {},
-                "extraction_mode": "bom"}
-
-    monkeypatch.setattr(vision_fallback, "analyze_page", fake_analyze_page)
-    monkeypatch.setattr(vision_fallback, "resolve_source_status_for_path",
-                        lambda path, registry_path=None: "denied")
-
-    vision_fallback.analyze_document(pdf, [1], chain=[])
-    assert seen["source_status"] == "denied", "the registry value must be forwarded"
-
-
-def test_analyze_document_caller_cannot_upgrade_registry_status(tmp_path, monkeypatch):
-    """A caller may restrict the registry permission, not elevate it."""
     _online(monkeypatch)
-    import fitz
-
-    pdf = tmp_path / "other-doc.pdf"
-    document = fitz.open()
-    document.new_page(width=612, height=792)
-    document.save(str(pdf))
-    document.close()
-
-    seen = {}
-
-    def fake_analyze_page(page, page_number, policy=None, chain=None, source_status="pending"):
-        seen["source_status"] = source_status
-        return {}
-
-    monkeypatch.setattr(vision_fallback, "analyze_page", fake_analyze_page)
-    monkeypatch.setattr(vision_fallback, "resolve_source_status_for_path",
-                        lambda path, registry_path=None: "denied")
-
-    vision_fallback.analyze_document(pdf, [1], chain=[], source_status="authorized")
-    assert seen["source_status"] == "denied"
+    spy = _vision_spy(monkeypatch)
+    pdf = tmp_path / "denied.pdf"
+    with fitz.open() as document:
+        document.new_page(width=144, height=144)
+        document.save(str(pdf))
+    monkeypatch.setattr(sources.ActiveRegistry, "_override", {"entries": [{
+        "source_id": "DOC", "path": str(pdf),
+        "permissions": {"read_local": "authorized", "model_processing": "denied"},
+    }]})
+    result, = vision_fallback.analyze_document(pdf, [1], source_status=caller_status)
+    assert result["outcome"] == "source_not_approved"
+    assert result["degraded"] is True
+    assert result["extracted_rows"] == []
+    assert spy == []
 
 
 @pytest.mark.parametrize("source_status, offline, expected, calls", [
