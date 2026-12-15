@@ -106,7 +106,7 @@ jobs:
             sleep 1
           done
           curl --fail --silent http://127.0.0.1:8765/api/ready
-          npm --prefix frontend run test:e2e -- p4-audit-chatbi-rag.spec.ts public-audit-state.spec.ts synthetic-audit.spec.ts public-evidence-state.spec.ts public-navigation-state.spec.ts --grep "document polling|audit navigation|runs ChatBI examples|shows grounded PDF|audit result belongs|audits original synthetic|evidence selection|draft quantity belongs"
+          npm --prefix frontend run test:e2e -- p4-audit-chatbi-rag.spec.ts public-audit-state.spec.ts synthetic-audit.spec.ts public-evidence-state.spec.ts public-navigation-state.spec.ts public-request-recovery.spec.ts --grep "request action recovery|document polling|audit navigation|runs ChatBI examples|shows grounded PDF|audit result belongs|audits original synthetic|evidence selection|draft quantity belongs"
       - name: Upload browser failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4

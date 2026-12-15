@@ -16,7 +16,8 @@ const CLOSABLE = ["DRAFT", "APPROVED"];
 const people: Record<string, string> = { "eng:demo": "工程师", "tech:demo": "维修技师", "auditor:demo": "审计员" };
 // One place for the four confirmation dialogs, so their wording cannot drift
 // apart from the action each one performs.
-const MODAL_COPY: Record<string, { title: string; ok: string; hint: string }> = {
+type RequestAction = "approve" | "submit" | "withdraw" | "reject";
+const MODAL_COPY: Record<RequestAction, { title: string; ok: string; hint: string }> = {
   approve: { title: "确认审批", ok: "确认通过", hint: "请确认当前需求行、申请数量和资料证据。" },
   submit: { title: "确认模拟提报", ok: "确认提报", hint: "提交后将在本机演示库生成工单和回执。" },
   withdraw: { title: "确认撤回申请", ok: "确认撤回", hint: "撤回后该申请转为终态，从待办队列移除，且不能再审批或投递。" },
@@ -83,22 +84,37 @@ export function RequestPage({ identity }: { identity?: Identity }) {
 
 function RequestById({ requestId, principal, identity }: { requestId: string; principal: string; identity?: Identity }) {
   const result = useResource<RequestDetail>("product/requests/" + encodeURIComponent(requestId), { principal });
-  const [action, setAction] = useState<"approve" | "submit" | "withdraw" | "reject">();
+  const [action, setAction] = useState<RequestAction>();
+  const [reviewedAction, setReviewedAction] = useState<RequestAction>();
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const detail = result.data;
   const owner = detail?.request.requested_by === principal;
-  // Withdrawing is the requester's own act; rejecting needs the engineer's
-  // approval authority. Both are terminal, so both demand a real reason.
+  const status = detail?.request.status || "";
+  const canReview = Boolean(identity?.permissions.includes("check:approve"));
+  const canSubmit = Boolean(identity?.permissions.includes("request:submit"));
+  const allowed: Record<RequestAction, boolean> = {
+    approve: status === "DRAFT" && canReview,
+    submit: status === "APPROVED" && owner && canSubmit,
+    withdraw: owner && CLOSABLE.includes(status) && (canSubmit || Boolean(identity?.permissions.includes("case:observe"))),
+    reject: CLOSABLE.includes(status) && canReview,
+  };
   const needsReason = action === "withdraw" || action === "reject";
-  const permission = action === "approve" || action === "reject" ? "check:approve" : "request:submit";
-  const mayAct = action === "withdraw" ? owner || identity?.permissions.includes("request:submit")
-    : identity?.permissions.includes(permission);
-  const ready = Boolean(action && mayAct && (!needsReason || reason.trim()));
+  const ready = Boolean(action && allowed[action] && !result.loading && !error && !saving && (!needsReason || reason.trim()));
+  function openAction(next: RequestAction) {
+    if (busy.current || !allowed[next]) return;
+    setReviewedAction(undefined); setAction(next); setReason(""); setError("");
+  }
+  function checkLatest() {
+    if (busy.current) return;
+    if (action && error) setReviewedAction(action);
+    setAction(undefined); setReason(""); setError("");
+    result.retry();
+  }
   async function perform() {
-    if (!ready || busy.current) return;
+    if (!action || !ready || busy.current) return;
     busy.current = true; setSaving(true); setError("");
     try {
       const key = "pr-submit:" + principal + ":" + requestId;
@@ -108,7 +124,7 @@ function RequestById({ requestId, principal, identity }: { requestId: string; pr
         request_id: requestId, principal_id: principal, action, operation_id: operation,
         ...(needsReason ? { reason: reason.trim() } : {}),
       });
-      setAction(undefined); setReason(""); result.retry();
+      setAction(undefined); setReason(""); setReviewedAction(undefined); result.retry();
     } catch (failure) {
       setError((failure as Error).message);
     } finally { busy.current = false; setSaving(false); }
@@ -116,10 +132,13 @@ function RequestById({ requestId, principal, identity }: { requestId: string; pr
   return <div className="page business-page">
     <Title name="需求申请" description="核对原页证据、申请数量和处理进度。"><Link to="/work-orders">返回申请队列</Link></Title>
     <LoadState {...result} />
+    {reviewedAction && <Alert type="info" showIcon
+      title={detail ? "已核对最新申请状态：" + (statuses[status]?.[0] || status) : "正在核对本次操作的最新状态"}
+      description={detail ? "请根据当前状态及工单回执判断操作结果，再选择后续操作。" : "请等待业务数据读取完成；读取失败时使用重试入口。"} />}
     {detail && <>
       <RequestLines detail={detail} canObserve={Boolean(identity?.permissions.includes("case:observe"))} />
       <section className="surface business-panel">
-        <div className="panel-head"><h2>审批与提报</h2><Tag color="blue">模拟投递</Tag></div>
+        <div className="panel-head"><h2>审批与提报</h2><div><Tag color="blue">模拟投递</Tag><Button size="small" disabled={saving || Boolean(action)} onClick={checkLatest}>刷新状态</Button></div></div>
         <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
           { key: "requester", label: "申请人", children: people[detail.request.requested_by] || detail.request.requested_by },
           { key: "approval", label: "审批", children: detail.approval
@@ -140,31 +159,28 @@ function RequestById({ requestId, principal, identity }: { requestId: string; pr
             children: <Link to={requestUrl(detail.request.supersedes_request_id)}>{detail.request.supersedes_request_id}</Link>,
           }] : []),
         ]} />
-        {detail.request.status === "DRAFT" && identity?.permissions.includes("check:approve") &&
-          <Button type="primary" onClick={() => { setAction("approve"); setError(""); }}>审批通过</Button>}
-        {owner && detail.request.status === "APPROVED" && identity?.permissions.includes("request:submit") &&
-          <Button type="primary" onClick={() => { setAction("submit"); setError(""); }}>模拟提报</Button>}
-        {/* A request that is still open may be taken back by its owner, or
-            refused by an engineer. Both leave the pending queue immediately. */}
-        {owner && CLOSABLE.includes(detail.request.status) &&
-          <Button onClick={() => { setAction("withdraw"); setReason(""); setError(""); }}>撤回申请</Button>}
-        {CLOSABLE.includes(detail.request.status) && identity?.permissions.includes("check:approve") &&
-          <Button danger onClick={() => { setAction("reject"); setReason(""); setError(""); }}>驳回申请</Button>}
+        {allowed.approve && <Button type="primary" disabled={saving || Boolean(action)} onClick={() => openAction("approve")}>审批通过</Button>}
+        {allowed.submit && <Button type="primary" disabled={saving || Boolean(action)} onClick={() => openAction("submit")}>模拟提报</Button>}
+        {allowed.withdraw && <Button disabled={saving || Boolean(action)} onClick={() => openAction("withdraw")}>撤回申请</Button>}
+        {allowed.reject && <Button danger disabled={saving || Boolean(action)} onClick={() => openAction("reject")}>驳回申请</Button>}
         {detail.delivery && <Link to={orderUrl(detail.delivery.work_order_id)}>查看工单回执</Link>}
       </section>
     </>}
     <Modal open={Boolean(action)} title={MODAL_COPY[action || "approve"].title}
       okText={MODAL_COPY[action || "approve"].ok} cancelText="取消" confirmLoading={saving}
-      okButtonProps={{ danger: action === "reject", disabled: Boolean(needsReason && !reason.trim()) }}
-      onCancel={() => { if (!busy.current) { setAction(undefined); setReason(""); setError(""); result.retry(); } }} onOk={perform}>
+      okButtonProps={{ danger: action === "reject", disabled: !ready }}
+      cancelButtonProps={{ disabled: saving }}
+      onCancel={() => { if (!busy.current) { if (error) checkLatest(); else { setAction(undefined); setReason(""); } } }} onOk={perform}>
       <p>{MODAL_COPY[action || "approve"].hint}</p>
       {needsReason && <label className="business-alert" htmlFor="decision-reason">
         {action === "withdraw" ? "撤回原因" : "驳回原因"}（必填）
-        <Input.TextArea id="decision-reason" rows={3} maxLength={500} value={reason}
+        <Input.TextArea id="decision-reason" rows={3} maxLength={500} disabled={saving || Boolean(error)} value={reason}
           placeholder={action === "withdraw" ? "例如：数量填错，改为 2 件重新提交" : "例如：证据不足，请补充版次核对"}
           onChange={event => setReason(event.target.value)} />
       </label>}
-      {error && <Alert className="business-alert" type="error" title={error} />}
+      {error && <Alert className="business-alert" type="error" title={error}
+        description="请先读取服务端最新申请状态，再决定后续操作。"
+        action={<Button size="small" onClick={checkLatest}>核对最新状态</Button>} />}
     </Modal>
   </div>;
 }
