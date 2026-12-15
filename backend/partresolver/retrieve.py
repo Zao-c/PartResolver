@@ -241,6 +241,21 @@ def without_position_claims(text):
     return POSITION_CLAIM.sub(" ", text).strip()
 
 
+def confirmation_query(text, position, inherited=False):
+    """Apply a fresh selected position to the current request text."""
+    text = without_position_claims(text) if inherited else text
+    if position is not None and str(position).upper() not in positions_from_text(text):
+        text = ("%s Pos %s" % (text, position)).strip()
+    return text, positions_from_text(text)
+
+
+def candidates_at_position(candidates, position):
+    if position is None:
+        return candidates
+    return [row for row in candidates
+            if str(row.get("bom_position")).strip().upper() == str(position).strip().upper()]
+
+
 def without_positions(text, allowed):
     """Drop keyword-prefixed AND bare positions that are real positions.
 

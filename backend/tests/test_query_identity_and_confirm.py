@@ -585,3 +585,52 @@ def test_pending_scope_is_inherited_until_engineer_resolves_it(tmp_path, capsys,
             assert row["bound_version"] == "issue-B"
             assert row["pending_version"] is None
         assert case.thread_context(store, thread)["version"] == "issue-B"
+
+
+def test_confirmation_query_distinguishes_fresh_and_inherited_positions():
+    text = "料号 359241-0228 位号 A023.1"
+    fresh, claims = retrieve.confirmation_query(text, "A022.1")
+    assert claims == ["A022.1", "A023.1"]
+    inherited, claims = retrieve.confirmation_query(text, "A022.1", inherited=True)
+    assert claims == ["A022.1"]
+    assert "A023.1" not in inherited
+    assert "359241-0228" in fresh and "359241-0228" in inherited
+
+
+def test_confirm_requires_claimed_occurrence_and_selected_position_to_agree(tmp_path):
+    from partresolver import case
+    from runtime import graph
+
+    store = tmp_path / "business.sqlite"
+    with closing(case.open_store(store)) as db:
+        cid = case.create_case(db, thread_id="T05-CONTRADICTORY")
+        revision = case.add_observation(db, cid, "eng:demo", "service label")["revision"]
+        state = {
+            "case_id": cid, "obs_revision": revision, "confirmation_revision": revision,
+            "principal_id": "eng:demo", "confirmed_by": "eng:demo",
+            "confirmation_fields": ["confirmed_by", "request_quantity", "selected_position"],
+            "request_quantity": 1, "budget_left": 5,
+            "selected_position": "A022.1", "requested_occurrence_id": "OCCV:other",
+            "candidate_refs": [
+                {"occurrence_id": "OCCV:chosen", "bom_position": "A022.1"},
+                {"occurrence_id": "OCCV:other", "bom_position": "A023.1"},
+            ],
+        }
+        result = graph.node_confirm(state, store)
+        assert result["status"] == "NEEDS_EVIDENCE"
+        assert result["reasons"][0]["code"] == "selected_position_not_found"
+        assert result["confirmed"] is None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='revision_confirmation'").fetchone():
+            assert db.execute("SELECT COUNT(*) FROM revision_confirmation").fetchone()[0] == 0
+
+
+def test_precheck_exposes_internal_programming_error(monkeypatch):
+    from workbench import adapter_requests
+
+    def broken(*args, **kwargs):
+        raise TypeError("internal retrieval implementation defect")
+
+    monkeypatch.setattr(adapter_requests, "_search_deterministic", broken)
+    with pytest.raises(TypeError, match="internal retrieval implementation defect"):
+        adapters._predict_confirmed_occurrence("料号 495765-0000", None, CONFIGURATION,
+                                               "100", "eng:demo")

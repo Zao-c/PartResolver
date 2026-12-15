@@ -473,24 +473,14 @@ def _gather(state, store):
                 revision=state.get("obs_revision") or state.get("applied_revision"),
             )
 
-    # A position supplied by the engineer is part of the REQUEST, so it must
-    # reach retrieval; otherwise R02 keeps seeing an ambiguous query.
-    query_text = raw_text
-    if state.get("requested_text_inherited"):
-        query_text = retrieve.without_position_claims(query_text)
-    positions = retrieve.positions_from_text(query_text)
+    selected = state.get("selected_position")
+    query_text, positions = retrieve.confirmation_query(
+        raw_text, selected, inherited=state.get("requested_text_inherited"))
     if len(positions) > 1:
         out = dict(cleared, status="NEEDS_EVIDENCE", budget_left=budget,
                    reasons=[{"code": "multiple_positions_requested", "positions": positions}])
         return _record(store, state, out, trace + [{"step": "gather",
                                                     "verdict": "position_conflict"}])
-    selected = state.get("selected_position")
-    if selected and str(selected).upper() not in positions:
-        query_text = ("%s Pos %s" % (query_text, selected)).strip()
-    # ARC-01: ONE normalisation for the execution path too. The workbench
-    # pre-check and this node used to derive their query text independently, so
-    # an explicit "装配 X 位号 Y" was answered before the draft and refused
-    # during it. Both now call retrieve.normalize_structured_query().
     structured = retrieve.normalize_structured_query(
         query_text, version=state.get("requested_version"),
         configuration=state.get("requested_configuration"),
@@ -869,10 +859,8 @@ def _confirm(state, store):
                                  "candidates": [r.get("occurrence_id") for r in refs]}])
             return _record(store, state, out,
                            trace + [{"step": "confirm", "verdict": "claimed_absent"}])
-        match = claimed
-    else:
-        match = [r for r in refs
-                 if selected is None or str(r.get("bom_position")) == str(selected)]
+        refs = claimed
+    match = retrieve.candidates_at_position(refs, selected)
     if not match:
         out = dict(store_state, status="NEEDS_EVIDENCE",
                    reasons=[{"code": "selected_position_not_found",

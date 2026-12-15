@@ -397,44 +397,23 @@ def reconcile(store_path, principal_id="eng:demo"):
 def _predict_confirmed_occurrence(text, version, configuration, position, principal_id,
                                   inherited=False, asset_id=None, store_path=None,
                                   assembly=None):
-    """Which occurrence WILL the confirm step pick for this request?
-
-    Mirrors the graph's own retrieval (same tool, same text transformations,
-    including "inherited text drops position claims") so there is ONE decision
-    chain rather than an adapter guess next to a real confirmation.
-
-    Returns ("ok", occurrence_id) only when the outcome is UNAMBIGUOUS.
-    Returns ("unpredictable", reason) otherwise -- and callers must treat that as
-    a refusal, not as permission. Skipping the check when prediction is
-    impossible is exactly how the resume path confirmed a different row.
-    """
+    """Predict the candidate without model calls or case writes."""
+    query_text, positions = retrieve.confirmation_query(text, position, inherited)
+    if len(positions) > 1:
+        return "unpredictable", "multiple_positions_requested"
     try:
-        query_text = text
-        if inherited:
-            query_text = retrieve.without_position_claims(query_text)
-        positions = retrieve.positions_from_text(query_text)
-        if position is not None and str(position).upper() not in positions:
-            # Same rule as node_gather: append the selected position.
-            query_text = ("%s Pos %s" % (query_text, position)).strip()
-        # ARC-02: the pre-check runs on the confirmation path, which holds the
-        # store lock. It must therefore never reach the routing model -- see
-        # _search_deterministic(). The graph executes the SAME normalisation, so
-        # this predicts the row the real draft will confirm.
         result = _search_deterministic(query_text, configuration, version,
                                        asset_id=asset_id, store_path=store_path,
                                        assembly=assembly, position=position)
     except WorkbenchRefused:
         return "unpredictable", "retrieval_refused"
-    except Exception:
-        return "unpredictable", "retrieval_error"
     candidates = result.get("candidates") or []
     if not candidates:
         if result.get("verdict_reason") == "asset_option_mismatch":
             return "unpredictable", "asset_option_mismatch"
         return "unpredictable", "no_candidates"
     if position is not None:
-        match = [c for c in candidates
-                 if str(c.get("bom_position")).strip() == str(position).strip()]
+        match = retrieve.candidates_at_position(candidates, position)
         if assembly and len(match) > 1:
             by_asm = [c for c in match
                       if str(c.get("assembly_number") or "").strip().upper() == str(assembly).strip().upper()]
