@@ -1,20 +1,5 @@
 # -*- coding: utf-8 -*-
-"""M22 + R02 rework: retrieval with consolidated constraints and a real trace.
-
-Rework fixes (see REWORK-CHECKLIST):
-
-  R02-A  Constraints (version / configuration / position) are resolved in ONE
-         place BEFORE any retrieval. Previously the assembly-BOM shortcut ran
-         before the configuration guard, so an unknown configuration still got
-         35 BOM rows; and a version named in the text was ignored.
-  R02-B  Separation and ambiguity are judged on the FULL candidate pool, then
-         the display window is applied. Judging after truncation made limit=1
-         answer a query that limit=5 correctly clarified.
-  R02-C  Candidates carry an EVV evidence id AND an occurrence id, kept apart.
-         Identity is (version, configuration, assembly, position, occurrence).
-  R02-D  Assembly enumeration triggers on role=="assembly", so pure-assembly
-         tokens work; it used to require the token to ALSO be a part number.
-"""
+"""Resolve version and configuration constraints before retrieving citable BOM rows."""
 from __future__ import annotations
 
 import re
@@ -28,21 +13,7 @@ _W6_READY = False
 
 
 def _ensure_w6():
-    """Put the vendored W6 retriever on sys.path, once.
-
-    These two entries are deliberately NOT removed by the packaging cleanup
-    (TASK-14 / TASK-15): they do not point at this application's own packages.
-
-      * ``config.W6_ROOT`` is ``backend/compat`` -- the vendored W6
-        sources (``w6.retriever``), which are plain directories rather than
-        installed packages;
-      * ``config.ROOT`` is the repository root, where the frozen experiment
-        modules live for the standalone evaluation scripts.
-
-    Both are external legacy assets, so they are loaded by path exactly as the
-    package layout demands; making them importable "for real" would mean
-    packaging code this round must not touch.
-    """
+    """Make the vendored retriever and frozen experiments importable."""
     global _W6_READY
     if _W6_READY:
         return

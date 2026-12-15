@@ -1,34 +1,5 @@
 # -*- coding: utf-8 -*-
-"""R09 workbench adapters, LAYER 2: candidate retrieval and drawing evidence.
-
-Why this module exists
-----------------------
-The retrieval half of ``workbench/adapters.py`` is what the browser calls to turn
-a typed query into citable rows: normalisation, the deterministic (model-free)
-lookup, the BOM projection, the drawing page, the leader overlay and the product
-catalogue. It depends only on the layer below it.
-
-Contents
---------
-  * ``search_candidates`` -- the browse entry point; it MAY consult the routing
-    model for an intent hint and never decides what may be confirmed;
-  * ``_search_deterministic`` -- the ONLY retrieval used by confirmation and draft
-    pre-checks. NO MODEL (ARC-02: it runs under the store lock);
-  * ``resolve_row`` / ``bom_rows`` / ``drawing_page`` / ``occurrence_evidence`` --
-    the row and evidence projections;
-  * ``evidence_version_pdf`` / ``render_page`` / ``leader_preview`` -- the gated
-    page-render path (``public_demo`` is authorised in partresolver.sources);
-  * ``product_catalogue`` / ``product_assembly_links`` / ``product_drawing_check`` /
-    ``product_bom`` -- the configured product lookups.
-
-Dependency direction (strictly one-way)
----------------------------------------
-    adapter_audit_assets  <-  adapter_retrieval  <-  adapter_requests  <-  adapters
-
-NOTE on monkeypatching: ``workbench.adapters.search_candidates`` is patched by the
-HTTP hygiene test, so the facade re-exports this function by identity. A patch on
-the facade therefore replaces the very object ``server`` calls.
-"""
+"""Retrieve citable BOM rows and render authorized drawing evidence."""
 from __future__ import annotations
 
 import hashlib
@@ -76,19 +47,7 @@ def search_candidates(text, configuration=None, version=None, principal_id="tech
 
 def _search_deterministic(text, configuration=None, version=None, asset_id=None,
                           store_path=None, *, assembly=None, position=None):
-    """The ONLY retrieval used by confirmation and draft pre-checks. NO MODEL.
-
-    ARC-02 root cause: the confirmation pre-check called search_candidates(),
-    which asks model_routing.lookup_intent() -> plan() -> _call() -> urlopen.
-    The confirmation path runs while the store lock is held, so a *write*
-    decision could be preceded by a network round trip, and the answer could
-    depend on a remote model.
-
-    Structurally fixed here: this function performs zero model transport. It
-    applies the SAME normalisation the graph applies (retrieve.
-    normalize_structured_query) and calls the SAME retrieval tool, so the
-    pre-check and the real draft reach one conclusion from one query text.
-    """
+    """Normalize and retrieve candidates locally for confirmation pre-checks."""
     normalized = retrieve.normalize_structured_query(
         text, version=version, configuration=configuration,
         assembly=assembly, position=position,
@@ -233,19 +192,7 @@ def _search_candidates(text, configuration, version, asset_id, store_path,
 @timed("retrieval_ms")
 def resolve_row(version=None, assembly_number="", position="", configuration=None,
                 principal_id="tech:demo"):
-    """Resolve ONE BOM row from (edition, assembly, position). READ-ONLY.
-
-    R09 reacceptance4 P0: F01 supply-the-position used to confirm a row it had
-    never read. The page sent {"position": "A023.1", "confirmed_by": ...} and the
-    graph picked whatever row retrieval happened to land on; the BOM line, its
-    evidence id and the edition id only appeared afterwards, when the page read
-    the new draft back. The confirmation was therefore a statement about a row
-    nobody had identified at the moment of confirming.
-
-    The browser calls this BEFORE the confirmation and submits what it returns.
-    Ambiguity is REFUSED rather than guessed: two rows with the same position in
-    the same edition are not the same evidence.
-    """
+    """Resolve a unique BOM row in the requested edition and scope, read-only."""
     require_permission(principal_id, "case:observe")
     pos = str(position or "").strip()
     if not pos:
@@ -257,13 +204,7 @@ def resolve_row(version=None, assembly_number="", position="", configuration=Non
                  if str(r.get("assembly_number") or "").strip()
                  == str(assembly_number).strip()]
     if str(configuration or "").strip():
-        # R09 reacceptance5: an explicit configuration must NARROW, and a
-        # configuration nothing matches must REFUSE. The previous version only
-        # narrowed when the intersection was non-empty, so asking for
-        # "630451-0300" quietly returned a row belonging to "630451-0200" -- the
-        # read-only evidence step then vouched for a row the real confirmation
-        # graph (which rejects the unknown configuration) could never confirm.
-        # "Not applicable" is an answer, and it is not the answer "here is your row".
+        # A requested configuration must constrain the selected row.
         known = {str(r.get("configuration_id") or "").strip() for r in rows}
         if str(configuration).strip() not in known:
             raise WorkbenchRefused(
@@ -424,32 +365,14 @@ def leader_preview(occurrence_id, version=None, principal_id="tech:demo",
 
 
 def _page_render_gate(version=None):
-    """Authorise PDF page rendering for PUBLIC DEMO before any pixel is drawn.
-
-    R09: the owner explicitly authorised public_demo for the catalogue. The gate
-    still runs, because "the owner said yes once" must be a registry fact, not an
-    assumption baked into the UI. If the permission ever goes back to pending,
-    rendering stops here and the UI falls back to the synthetic sheet.
-    """
-    from partresolver import sources as sources_mod
+    """Authorize the PDF for public rendering before reading page pixels."""
     pdf = evidence_version_pdf(version)
-    sources_mod.require_path(pdf, "public_demo", "workbench_render")
+    sources.require_path(pdf, "public_demo", "workbench_render")
     return pdf
 
 
 def evidence_version_pdf(version=None):
-    """Which PDF file backs a document version.
-
-    R09 rework bug #4: this used to compare the SUBSTRING "2743b9" against
-    resolve_version(version). But resolve_version already returns the ID, and the
-    guard was written against the raw label ("2003"), so every edition fell
-    through to the issue-B PDF. The workbench then opened the WRONG document for
-    the 2003 anchors: locate_drawing_page saw a SHA mismatch, refused to locate,
-    and the UI fell back while the BOM pager still reported issue-B pages.
-
-    Map by the RECORDED SHA instead of by an ID substring: the SHA is the thing
-    the locator verifies, so choosing the file by it cannot drift from the check.
-    """
+    """Choose the catalogue PDF using the edition's registered SHA."""
     from partresolver import config as _config
     resolved = evidence.resolve_version(version)
     sha = evidence.version_sha(resolved)

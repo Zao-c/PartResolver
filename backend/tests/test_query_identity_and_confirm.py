@@ -743,3 +743,24 @@ def test_configuration_constraints_reuse_classified_version_scope(tmp_path, monk
         assert result["known_configurations"] == [CONFIGURATION]
         assert result["unknown_configurations"] == ["888888-9999"]
         assert queries == [evidence.resolve_version("issue-B")]
+
+
+def test_conflicting_citation_position_is_refused_before_case_creation(tmp_path):
+    from partresolver import bom
+
+    store = tmp_path / "business.sqlite"
+    with _catalogue(tmp_path, _SINGLE_ASSEMBLY):
+        row = bom.record_by_occurrence("OCCV:T05-issue-B-1", "issue-B")
+        with pytest.raises(adapters.WorkbenchRefused) as refused:
+            adapters.run_request(
+                store, thread="T05-CITATION-POSITION", principal_id="eng:demo",
+                confirmed_by="eng:demo", text="料号 %s 位号 100" % WASHER,
+                configuration=CONFIGURATION, version="issue-B",
+                position="A022.1", quantity=1,
+                occurrence_id=row["occurrence_id"], evidence_id=row["evidence_id"],
+                document_version_id=row["document_version_id"])
+        assert refused.value.code == "citation_identity_mismatch"
+        assert refused.value.detail["problems"] == [
+            {"field": "bom_position", "expected": "A022.1", "found": "100"},
+        ]
+        assert not store.exists()

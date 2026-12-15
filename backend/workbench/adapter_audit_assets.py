@@ -1,40 +1,5 @@
 # -*- coding: utf-8 -*-
-"""R09 workbench adapters, LAYER 1: permissions, store handles, audit and asset views.
-
-Why this module exists
-----------------------
-``workbench/adapters.py`` grew into one 1,900-line file that mixed six business
-sub-domains. This module is the BOTTOM layer of the flat split: it owns the pieces
-everything else needs and depends on nothing above it.
-
-Contents
---------
-  * ``WorkbenchRefused`` -- the only refusal the browser may see, with a code;
-  * ``resolve_principal`` / ``require_permission`` -- the allow-list that stops the
-    browser from naming its own role;
-  * ``open_store`` / ``open_store_readonly`` -- the store handles plus migration;
-  * asset lookup and retrofit updates, inventory risk, work-order impact and
-    engineering-change comparison (read projections over the business layer);
-  * the audit trail: ``read_request``, ``trace_chain``, ``case_state``,
-    ``work_order_chain``, ``product_overview``, ``workflow_overview``.
-
-Design rule (unchanged from the original adapter): this file contains NO new
-business rules. Every decision still belongs to partresolver.policy / request /
-approval / dispatch / runtime.graph.
-
-Shared leaf helpers
--------------------
-``_position_options``, ``_position_options_for_text`` and ``_product_version`` live
-here rather than in the retrieval layer because the audit views above need them and
-the dependency direction must stay strictly one-way:
-
-    adapter_audit_assets  <-  adapter_retrieval  <-  adapter_requests  <-  adapters
-
-Module layout
--------------
-This mirrors ``backend/workbench/adapters.py`` in shape (imports, helpers, then the
-public wrappers) so a reader who knows one file can find their way in any of them.
-"""
+"""Workbench permission checks, store access, audit and asset views."""
 from __future__ import annotations
 
 import json
@@ -90,9 +55,7 @@ def require_permission(principal_id, permission):
 
 def open_store(store_path):
     """Open (and migrate) the workbench's own SQLite store."""
-    path = Path(store_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = case.open_store(path)
+    conn = case.open_store(store_path)
     # The case module creates its own tables; the other three modules own
     # theirs. Calling ensure() here mirrors what the CLI does before a write.
     request_mod.ensure(conn)
