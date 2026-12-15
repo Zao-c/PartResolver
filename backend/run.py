@@ -1,15 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Launcher that works from any CWD and on either interpreter.
-
-R01-B (round 3): the pre-check race. A file that appears BETWEEN the check and
-the write used to be overwritten. The write is now an exclusive create, so a
-collision is detected by the filesystem, not by a TOCTOU check.
-
-N-1 (round 3): src/partresolver and this app package share a name. A plain
-"from partresolver import cli" picks up whichever is already in sys.modules.
-The package is loaded by path into a private name so a preloaded src package
-cannot shadow it.
-"""
+"""Repository CLI launcher with guarded audit-file output."""
 from __future__ import annotations
 
 import sys
@@ -21,37 +11,7 @@ for candidate in (HERE, HERE.parent):
         sys.path.insert(0, str(candidate))
 
 
-def _load_cli():
-    """Import partresolver.cli from THIS app directory, by path, under a unique name.
-
-    Plain "import partresolver" resolves through sys.modules first, so a process
-    that already imported src/partresolver gets that module instead (N-1).
-    """
-    import importlib.util
-
-    existing = sys.modules.get("partresolver")
-    if existing is not None and Path(getattr(existing, "__file__", "") or ".").resolve().parent == HERE:
-        from partresolver import cli
-        return cli
-
-    pkg_dir = HERE / "partresolver"
-    spec = importlib.util.spec_from_file_location(
-        "_pr_app_partresolver", pkg_dir / "__init__.py",
-        submodule_search_locations=[str(pkg_dir)])
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["_pr_app_partresolver"] = module
-    spec.loader.exec_module(module)
-    # __init__ does not import submodules; load cli explicitly under the same
-    # private namespace so its relative imports resolve to this package.
-    cli_spec = importlib.util.spec_from_file_location(
-        "_pr_app_partresolver.cli", pkg_dir / "cli.py")
-    cli_module = importlib.util.module_from_spec(cli_spec)
-    sys.modules["_pr_app_partresolver.cli"] = cli_module
-    cli_spec.loader.exec_module(cli_module)
-    return cli_module
-
-
-cli = _load_cli()
+from partresolver import cli  # noqa: E402
 
 # The only place --json-out may write. Everything else is refused.
 DEFAULT_OUTPUT_ROOT = HERE.parent / "experiments" / "maintenance_agent" / "output"

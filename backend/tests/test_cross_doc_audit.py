@@ -341,3 +341,37 @@ def test_quantity_uses_the_requested_bom_location(audit_catalogue):
     assert report.coverage["review_ready"] is False
     assert report.coverage["reasons"] == ["unmatched_bom_locations"]
     assert [row["row"] for row in report.diagnostics["unmatched_bom_locations"]] == [4, 5, 6]
+
+
+def test_revision_changes_compare_only_the_same_bom_location(audit_catalogue):
+    with sqlite3.connect(audit_catalogue) as db:
+        db.execute("""INSERT INTO source_document_version VALUES
+            ('version-1', 'catalogue', 'A', 'superseded', 'version-2', 'old.pdf', 1, 1000)""")
+        db.executemany("""INSERT INTO bom_occurrence_v VALUES
+            (?, '1234567890', '1234567890', 'Washer', ?, ?, ?, 'pc', 1, '1', ?, 'base')""", [
+            ("old-1", "A100", "10", 9, "version-1"),
+            ("old-2", "A200", "20", 8, "version-1"),
+            ("line-2", "A200", "20", 8, "version-2"),
+            ("old-3", "A300", "30", 5, "version-1"),
+            ("line-3", "A300", "30", 7, "version-2"),
+            ("old-4", "A400", "40", 3, "version-1"),
+            ("line-4", "A400", "41", 4, "version-2"),
+        ])
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Part number", "Assembly", "Position", "Revision", "Qty"])
+    for assembly, position in [("A100", "10"), ("A200", "20"), ("A300", "30"),
+                               (None, None), ("A400", None)]:
+        sheet.append(["1234567890", assembly, position, "A", 1])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+
+    report = audit.audit_workbook(buffer.getvalue(), db_path=audit_catalogue)
+    findings = [issue for issue in report.issues if issue.code == audit.ISSUE_OUTDATED]
+    assert [issue.excel["row"] for issue in findings] == [2, 3, 4, 5, 6]
+    assert [issue.detail["changed_fields"] for issue in findings] == [
+        {"quantity": [9, 2]}, {}, {"quantity": [5, 7]}, {}, {},
+    ]
+    assert [issue.severity for issue in findings] == ["high", "medium", "high", "medium", "medium"]
+    assert [issue.pdf["occurrence_id"] for issue in findings[:3]] == ["line-1", "line-2", "line-3"]

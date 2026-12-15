@@ -158,11 +158,11 @@ class EvidenceIndex:
                         floor = -best[-1][0]
         return [(-score, candidate) for score, candidate in best[:limit]]
 
-    def pick_occurrence(self, part_key, assembly=None, position=None, version_id=None):
-        """Select a citation within the supplied version, assembly and position."""
+    def matching_occurrences(self, part_key, assembly=None, position=None, version_id=None):
+        """Find occurrences within the supplied version, assembly and position."""
         pool = self.occurrences(part_key, version_id)
         if not pool:
-            return None
+            return []
         prefer_current = self.current["document_version_id"] if self.current else None
         if version_id is None and prefer_current is not None:
             current_rows = [row for row in pool if row["document_version_id"] == prefer_current]
@@ -174,6 +174,10 @@ class EvidenceIndex:
             pool = [row for row in pool if normalize_part(row.get("assembly_number")) == assembly_key]
         if position_key:
             pool = [row for row in pool if normalize_part(row.get("bom_pos")) == position_key]
+        return pool
+
+    def pick_occurrence(self, part_key, assembly=None, position=None, version_id=None):
+        pool = self.matching_occurrences(part_key, assembly, position, version_id)
         return min(pool, key=self._citation_order) if pool else None
 
     @staticmethod

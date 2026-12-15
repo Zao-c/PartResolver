@@ -1,12 +1,4 @@
-# PartResolver -- installable package metadata.
-#
-# The project grew as a pile of script directories, so every entry point used to
-# prepend backend/ to sys.path by hand. That worked and was unreviewable: 25
-# copies of the same hack, each one a small lie about how imports resolve.
-# Declaring the packages here makes `import partresolver` a normal import.
-#
-# `pip install -e ".[dev]"` is the supported setup. The editable install writes
-# a .pth file, so it works offline and does not copy the tree.
+# Product package metadata and test configuration.
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -18,32 +10,29 @@ version = "0.1.0"
 description = "Traceable engineering part retrieval baselines"
 requires-python = ">=3.9"
 
-# Runtime dependencies, aligned with backend/requirements-p3.txt. Kept in one
-# place so CI no longer assembles several ad-hoc pip install commands.
 dependencies = [
     "PyYAML>=6,<7",
     "PyMuPDF>=1.24",
     "openpyxl>=3.1",
     "sqlglot>=27,<28",
+    "langgraph>=0.5,<0.6",
+    "langgraph-checkpoint-sqlite>=2,<3",
+    "httpx>=0.27,<1",
 ]
 
 [project.optional-dependencies]
-# Everything needed to run and lint the suite.
 dev = [
     "pytest>=7",
     "ruff>=0.6",
     "jsonschema>=4.20",
 ]
-# The evaluation harnesses (P3 ChatBI, P3.5 MuddleBench, P4 OOD) additionally
-# need the LangGraph runtime.
-eval = [
-    "langgraph>=0.5,<0.6",
-    "langgraph-checkpoint-sqlite>=2,<3",
+postgres = [
+    "langgraph-checkpoint-postgres>=2,<3",
+    "psycopg[binary]>=3.2",
 ]
-# Page-rendering checks that verify a drawing actually prints its reference.
-vision = [
-    "PyMuPDF>=1.24",
-]
+# Compatibility names for existing installation commands.
+eval = []
+vision = []
 
 [tool.setuptools.packages.find]
 # The packages live one level down, so `where` is backend/ and the discovered

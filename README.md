@@ -54,13 +54,15 @@ flowchart LR
 
 ### 1. 安装依赖与运行公开评测（无需外部密钥或授权图册）
 
+以下命令复现 CI 的 Python 3.11 / Linux x86_64 依赖版本。其他平台可从仓库根目录运行 `python -m pip install -e ".[dev]"`，由 pip 选择兼容版本。产品运行依赖与测试配置统一定义在根目录 `pyproject.toml`；可选 PostgreSQL 检查点使用 `.[postgres]`。历史 PDF 抽取实验继续使用独立的 `requirements-tetra.txt`。
+
 ```bash
 git clone https://github.com/Zao-c/PartResolver.git
 cd PartResolver
 python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 # Windows: .\.venv\Scripts\activate
-python -m pip install -e ".[dev,eval]"
+python -m pip install -c constraints-ci-py311.txt -e ".[dev]"
 
 # 运行静态检查、全量公开回归与三大合成评测
 python -m ruff check backend/

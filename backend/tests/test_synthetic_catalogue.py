@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sqlite3
+from collections import Counter
 from contextlib import closing
 
 import fitz
@@ -37,23 +38,48 @@ def test_generated_bundle_real_audit_matches_injected_truth(bundle):
     for sample in truth["samples"]:
         scope = {key: sample[key] for key in ("document_id", "document_version_id", "configuration_id")}
         report = audit_api.handle_excel_bom_audit(store, {"demo": True, "scope": scope})["result"]
-        expected = {(x["sheet"], x["row"], x["code"]) for x in sample["findings"]}
-        actual = {(x["excel"]["sheet"], x["excel"]["row"], x["code"]) for x in report["issues"]}
+        expected = Counter((x["sheet"], x["row"], x["code"]) for x in sample["findings"])
+        actual = Counter((x["excel"]["sheet"], x["excel"]["row"], x["code"]) for x in report["issues"])
         assert actual == expected
         assert report["coverage"]["status"] == "COMPLETE"
         assert report["scope"]["synthetic"] is True
         assert report["scope"]["source_id"] == synthetic_catalogue.SOURCE_ID
         assert report["summary"]["total_rows"] == sample["rows"]
         total += sample["rows"]
-        findings += len(actual)
-        cited = next(x["pdf"] for x in report["issues"] if x["trace_status"] == "complete")
-        content = audit_api.handle_demo_pdf(store, cited["document_version_id"])
-        assert hashlib.sha256(content).hexdigest() == cited["pdf_sha256"]
-        with fitz.open(stream=content, filetype="pdf") as pdf:
-            assert cited["text_excerpt"] in pdf[cited["pdf_page"] - 1].get_text()
+        findings += sum(actual.values())
+        assert report["summary"]["issue_count"] == sum(expected.values())
+        pdf_pages = {}
+        for issue in report["issues"]:
+            cited = issue["pdf"]
+            if issue["code"] == "PART_NOT_FOUND":
+                assert issue["trace_status"] == "no_counterpart"
+                assert not (cited or {}).get("pdf_page")
+                continue
+            assert issue["trace_status"] == "complete"
+            assert cited["document_id"] == scope["document_id"]
+            assert cited["document_version_id"] == scope["document_version_id"]
+            assert cited["configuration_id"] == scope["configuration_id"]
+            version = cited["document_version_id"]
+            if version not in pdf_pages:
+                content = audit_api.handle_demo_pdf(store, version)
+                with fitz.open(stream=content, filetype="pdf") as pdf:
+                    pdf_pages[version] = (hashlib.sha256(content).hexdigest(),
+                                          [page.get_text() for page in pdf])
+            digest, pages = pdf_pages[version]
+            assert cited["pdf_sha256"] == digest
+            assert 1 <= cited["pdf_page"] <= len(pages)
+            assert cited["text_excerpt"] and cited["text_excerpt"] in pages[cited["pdf_page"] - 1]
+            with closing(sqlite3.connect(bundle / "catalogue.sqlite")) as conn:
+                row = conn.execute(
+                    "SELECT e.evidence_id, o.pdf_page, e.pdf_sha256 FROM bom_evidence_v e"
+                    " JOIN bom_occurrence_v o USING (occurrence_id, document_version_id)"
+                    " WHERE e.occurrence_id=? AND e.document_version_id=?",
+                    (cited["occurrence_id"], version)).fetchone()
+            assert row == (cited["evidence_id"], cited["pdf_page"], digest)
         uploaded = audit_api.handle_excel_bom_audit(
-            store, {"scope": scope}, upload_bytes=(bundle / sample["workbook"]).read_bytes())["result"]
+            store, {"scope": scope, "filename": sample["workbook"]}, upload_bytes=(bundle / sample["workbook"]).read_bytes())["result"]
         assert uploaded["issues"] == report["issues"]
+        assert uploaded["workbook"]["name"] == sample["workbook"]
     assert (total, findings) == (1000, 100)
     assert not store.exists()
     with closing(sqlite3.connect(bundle / "catalogue.sqlite")) as conn:
