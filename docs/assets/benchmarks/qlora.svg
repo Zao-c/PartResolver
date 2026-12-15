@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 530" width="1200" height="530" role="img" aria-label="200 条留出样本上的四项准确率对比" font-family="Arial, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<title>200 条留出样本上的四项准确率对比</title>
+<rect x="0" y="0" width="1200" height="530" rx="16" fill="#f5f9fc" stroke="none"/>
+<rect x="35" y="32" width="6" height="33" rx="0" fill="#f78337" stroke="none"/>
+<text x="55" y="60" fill="#10243a" font-size="31" font-weight="700" text-anchor="start" font-family="inherit">QLoRA 四臂消融中的两组对照</text>
+<text x="1164" y="57" fill="#47647c" font-size="18" font-weight="600" text-anchor="end" font-family="Consolas,monospace">HOLDOUT  /  n = 200</text>
+<rect x="40" y="91" width="22" height="17" rx="2" fill="#80a9c3" stroke="none"/>
+<text x="74" y="107" fill="#10243a" font-size="21" font-weight="500" text-anchor="start" font-family="inherit">Base + Full-Schema Prompt（Guarded）</text>
+<rect x="544" y="91" width="22" height="17" rx="2" fill="#145b86" stroke="none"/>
+<text x="578" y="107" fill="#10243a" font-size="21" font-weight="500" text-anchor="start" font-family="inherit">QLoRA V2（Guarded）</text>
+<text x="265" y="155" fill="#47647c" font-size="19" font-weight="500" text-anchor="middle" font-family="inherit">0%</text>
+<path d="M265 166V501" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="468" y="155" fill="#47647c" font-size="19" font-weight="500" text-anchor="middle" font-family="inherit">25%</text>
+<path d="M468 166V501" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="671" y="155" fill="#47647c" font-size="19" font-weight="500" text-anchor="middle" font-family="inherit">50%</text>
+<path d="M671 166V501" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="874" y="155" fill="#47647c" font-size="19" font-weight="500" text-anchor="middle" font-family="inherit">75%</text>
+<path d="M874 166V501" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="1077" y="155" fill="#47647c" font-size="19" font-weight="500" text-anchor="middle" font-family="inherit">100%</text>
+<path d="M1077 166V501" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="40" y="211" fill="#10243a" font-size="21" font-weight="600" text-anchor="start" font-family="inherit">Schema 合法率</text>
+<rect x="265" y="178" width="377.58" height="21" rx="2" fill="#80a9c3" stroke="none"/>
+<text x="653.5799999999999" y="196" fill="#47647c" font-size="21" font-weight="700" text-anchor="start" font-family="inherit">46.5%</text>
+<rect x="265" y="206" width="811.9999999999999" height="21" rx="2" fill="#145b86" stroke="none"/>
+<text x="1088" y="224" fill="#145b86" font-size="21" font-weight="700" text-anchor="start" font-family="inherit">100%</text>
+<text x="40" y="294" fill="#10243a" font-size="21" font-weight="600" text-anchor="start" font-family="inherit">意图识别</text>
+<rect x="265" y="261" width="604.9399999999999" height="21" rx="2" fill="#80a9c3" stroke="none"/>
+<text x="880.9399999999999" y="279" fill="#47647c" font-size="21" font-weight="700" text-anchor="start" font-family="inherit">74.5%</text>
+<rect x="265" y="289" width="811.9999999999999" height="21" rx="2" fill="#145b86" stroke="none"/>
+<text x="1088" y="307" fill="#145b86" font-size="21" font-weight="700" text-anchor="start" font-family="inherit">100%</text>
+<text x="40" y="377" fill="#10243a" font-size="21" font-weight="600" text-anchor="start" font-family="inherit">工具参数（严格匹配）</text>
+<rect x="265" y="344" width="438.47999999999996" height="21" rx="2" fill="#80a9c3" stroke="none"/>
+<text x="714.48" y="362" fill="#47647c" font-size="21" font-weight="700" text-anchor="start" font-family="inherit">54%</text>
+<rect x="265" y="372" width="678.02" height="21" rx="2" fill="#145b86" stroke="none"/>
+<text x="954.02" y="390" fill="#145b86" font-size="21" font-weight="700" text-anchor="start" font-family="inherit">83.5%</text>
+<text x="40" y="460" fill="#10243a" font-size="21" font-weight="600" text-anchor="start" font-family="inherit">拒答及拒答码</text>
+<rect x="265" y="427" width="410.05999999999995" height="21" rx="2" fill="#80a9c3" stroke="none"/>
+<text x="686.06" y="445" fill="#47647c" font-size="21" font-weight="700" text-anchor="start" font-family="inherit">50.5%</text>
+<rect x="265" y="455" width="807.9399999999999" height="21" rx="2" fill="#145b86" stroke="none"/>
+<text x="1083.94" y="473" fill="#145b86" font-size="21" font-weight="700" text-anchor="start" font-family="inherit">99.5%</text>
+</svg>

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 830" width="1280" height="830" role="img" aria-label="HTTP 分发到审表、维修助手、问数与选型服务的调用路径" font-family="Arial, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<title>HTTP 分发到审表、维修助手、问数与选型服务的调用路径</title>
+<rect x="0" y="0" width="1280" height="830" rx="16" fill="#f5f9fc" stroke="none"/>
+<rect x="35" y="32" width="6" height="33" rx="0" fill="#f78337" stroke="none"/>
+<text x="55" y="60" fill="#10243a" font-size="31" font-weight="700" text-anchor="start" font-family="inherit">工作台请求路径</text>
+<text x="1244" y="57" fill="#47647c" font-size="18" font-weight="600" text-anchor="end" font-family="Consolas,monospace">RUNTIME  /  HTTP → SERVICE → DATA</text>
+<rect x="36" y="96" width="1208" height="74" rx="8" fill="#10243a" stroke="none"/>
+<text x="62" y="143" fill="#fff" font-size="29" font-weight="700" text-anchor="start" font-family="inherit">PartResolver Workbench</text>
+<text x="1218" y="142" fill="#cde3f3" font-size="23" font-weight="400" text-anchor="end" font-family="inherit">React    /    TypeScript    /    Ant Design</text>
+<path d="M640 170v27" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M634 195h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="36" y="204" width="1208" height="62" rx="7" fill="#dcecf6" stroke="none"/>
+<text x="62" y="244" fill="#1c6590" font-size="25" font-weight="700" text-anchor="start" font-family="inherit">HTTP API</text>
+<text x="1218" y="244" fill="#10243a" font-size="22" font-weight="500" text-anchor="end" font-family="inherit">workbench/server.py    ·    请求校验与分发</text>
+<path d="M179.5 266v31" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M173.5 295h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="36" y="304" width="287" height="231" rx="9" fill="#fff" stroke="#ccdae6"/>
+<rect x="36" y="304" width="287" height="5" rx="2" fill="#1c6590" stroke="none"/>
+<text x="56" y="350" fill="#10243a" font-size="26" font-weight="700" text-anchor="start" font-family="inherit">采购审表</text>
+<text x="56" y="383" fill="#1c6590" font-size="19" font-weight="600" text-anchor="start" font-family="Consolas,monospace">audit_api.py</text>
+<path d="M56 401h247" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="56" y="437" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">Excel 多表读取</text>
+<text x="56" y="473" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">目录、版次与配置匹配</text>
+<text x="56" y="509" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">核对用量、规格、版次</text>
+<path d="M179.5 535v25" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M173.5 558h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="36" y="567" width="287" height="62" rx="6" fill="#e1edf5" stroke="none"/>
+<text x="179.5" y="606" fill="#10243a" font-size="21" font-weight="600" text-anchor="middle" font-family="inherit">采购表 + BOM + PDF</text>
+<path d="M486.5 266v31" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M480.5 295h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="343" y="304" width="287" height="231" rx="9" fill="#fff" stroke="#ccdae6"/>
+<rect x="343" y="304" width="287" height="5" rx="2" fill="#1c6590" stroke="none"/>
+<text x="363" y="350" fill="#10243a" font-size="26" font-weight="700" text-anchor="start" font-family="inherit">维修助手</text>
+<text x="363" y="383" fill="#1c6590" font-size="19" font-weight="600" text-anchor="start" font-family="Consolas,monospace">adapters.py</text>
+<path d="M363 401h247" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="363" y="437" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">LangGraph 工作流</text>
+<text x="363" y="473" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">检索候选与位号澄清</text>
+<text x="363" y="509" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">确认后写入申请与预留</text>
+<path d="M486.5 535v25" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M480.5 558h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="343" y="567" width="287" height="62" rx="6" fill="#e1edf5" stroke="none"/>
+<text x="486.5" y="606" fill="#10243a" font-size="21" font-weight="600" text-anchor="middle" font-family="inherit">证据库 + 业务 SQLite</text>
+<path d="M793.5 266v31" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M787.5 295h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="650" y="304" width="287" height="231" rx="9" fill="#fff" stroke="#ccdae6"/>
+<rect x="650" y="304" width="287" height="5" rx="2" fill="#1c6590" stroke="none"/>
+<text x="670" y="350" fill="#10243a" font-size="26" font-weight="700" text-anchor="start" font-family="inherit">受控 ChatBI</text>
+<text x="670" y="383" fill="#1c6590" font-size="19" font-weight="600" text-anchor="start" font-family="Consolas,monospace">p3_api.py</text>
+<path d="M670 401h247" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="670" y="437" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">语义层与角色范围</text>
+<text x="670" y="473" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">sqlglot AST 只读改写</text>
+<text x="670" y="509" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">EXPLAIN 执行预检</text>
+<path d="M793.5 535v25" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M787.5 558h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="650" y="567" width="287" height="62" rx="6" fill="#e1edf5" stroke="none"/>
+<text x="793.5" y="606" fill="#10243a" font-size="21" font-weight="600" text-anchor="middle" font-family="inherit">只读 SQLite 快照</text>
+<path d="M1100.5 266v31" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M1094.5 295h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="957" y="304" width="287" height="231" rx="9" fill="#fff" stroke="#ccdae6"/>
+<rect x="957" y="304" width="287" height="5" rx="2" fill="#1c6590" stroke="none"/>
+<text x="977" y="350" fill="#10243a" font-size="26" font-weight="700" text-anchor="start" font-family="inherit">选型问答</text>
+<text x="977" y="383" fill="#1c6590" font-size="19" font-weight="600" text-anchor="start" font-family="Consolas,monospace">p3_api.py</text>
+<path d="M977 401h247" stroke="#ccdae6" stroke-width="1.5" fill="none" />
+<text x="977" y="437" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">GroundedRAG</text>
+<text x="977" y="473" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">检索 PDF 与表格片段</text>
+<text x="977" y="509" fill="#10243a" font-size="20" font-weight="400" text-anchor="start" font-family="inherit">按字符偏移核验原文</text>
+<path d="M1100.5 535v25" stroke="#1c6590" stroke-width="2.6" fill="none" />
+<path d="M1094.5 558h12l-6 9Z" stroke="none" stroke-width="0" fill="#1c6590" />
+<rect x="957" y="567" width="287" height="62" rx="6" fill="#e1edf5" stroke="none"/>
+<text x="1100.5" y="606" fill="#10243a" font-size="21" font-weight="600" text-anchor="middle" font-family="inherit">规格书 + 选型表</text>
+<rect x="36" y="659" width="1208" height="64" rx="7" fill="#10243a" stroke="none"/>
+<text x="58" y="699" fill="#ffd1a0" font-size="23" font-weight="700" text-anchor="start" font-family="inherit">模型路由</text>
+<text x="220" y="699" fill="#fff" font-size="21" font-weight="500" text-anchor="start" font-family="inherit">Tier 0  确定性规则      /      Tier 1  轻量模型      /      Tier 2  旗舰模型</text>
+<text x="1218" y="699" fill="#cce8fa" font-size="20" font-weight="500" text-anchor="end" font-family="inherit">远程调用前检查出站权限</text>
+<text x="42" y="767" fill="#1c6590" font-size="22" font-weight="700" text-anchor="start" font-family="inherit">文档解析</text>
+<text x="182" y="767" fill="#10243a" font-size="21" font-weight="400" text-anchor="start" font-family="inherit">PyMuPDF 提取页面几何特征，按页选择文本解析或视觉回退。</text>
+<text x="42" y="804" fill="#1c6590" font-size="22" font-weight="700" text-anchor="start" font-family="inherit">离线实验</text>
+<text x="182" y="804" fill="#10243a" font-size="21" font-weight="400" text-anchor="start" font-family="inherit">Qwen2.5-7B · 4-bit QLoRA，对比输出格式、意图、工具参数与拒答。</text>
+</svg>

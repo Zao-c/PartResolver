@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 310" width="1360" height="310" role="img" aria-label="PartResolver · Industrial Document Intelligence &amp; Controlled ChatBI Agent" font-family="Arial, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<title>PartResolver · Industrial Document Intelligence &amp; Controlled ChatBI Agent</title>
+<defs>
+<linearGradient id="bg" x2="1" y2="0.25"><stop stop-color="#0c1a2f"/><stop offset="1" stop-color="#143958"/></linearGradient>
+<linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#b4dcf2"/><stop offset=".18" stop-color="#5785a5"/><stop offset=".43" stop-color="#305472"/><stop offset=".85" stop-color="#142e49"/><stop offset="1" stop-color="#497895"/></linearGradient>
+<linearGradient id="face" x2=".8" y2="1"><stop stop-color="#d7eef9"/><stop offset=".47" stop-color="#94bdd5"/><stop offset="1" stop-color="#497da5"/></linearGradient>
+<pattern id="mesh" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M0 28V0H28" stroke="#94c7e3" opacity=".19" fill="none"/></pattern>
+</defs>
+<rect x="0" y="0" width="1360" height="310" rx="20" fill="url(#bg)" stroke="none"/>
+<rect x="680" y="0" width="680" height="310" rx="20" fill="url(#mesh)" stroke="none"/>
+<g transform="translate(52 87) scale(.88)">
+<path d="M50 6 88 28V72L50 94 12 72V28Z" stroke="#b7e1fa" stroke-width="6" fill="#133b5c" />
+<circle cx="50" cy="50" r="24" fill="#10243a" stroke="#f4faff" stroke-width="6"/>
+<path d="M50 11V26M50 74V89M17 31 30 39M17 69 30 61M70 61 83 69" stroke="#b7e1fa" stroke-width="5" fill="none" />
+<path d="M50 50 74 26H97" stroke="#f78337" stroke-width="6" fill="none" />
+<circle cx="50" cy="50" r="9" fill="#f78337" stroke="none" stroke-width="1"/>
+</g>
+<text x="164" y="154" fill="#fff" font-size="79" font-weight="700" text-anchor="start" font-family="inherit">PartResolver</text>
+<text x="64" y="215" fill="#b3d5e9" font-size="23" font-weight="400" text-anchor="start" font-family="inherit">Industrial Document Intelligence &amp; Controlled ChatBI Agent</text>
+<g transform="translate(990 158) rotate(-12)">
+<path d="M-295 0H316M-183 -81H235M-183 81H235" stroke="#69a2c4" stroke-width="1.4" fill="none" stroke-dasharray="6 6"/>
+<g transform="translate(165 0)">
+<path d="M0 -64h76a39.68 64 0 0 1 0 128H0Z" stroke="#cce7fa" stroke-width="1.4" fill="url(#edge)" />
+<g transform="scale(.62 1)">
+<circle cx="0" cy="0" r="64" fill="url(#face)" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="58" fill="none" stroke="#376787" stroke-width="1.6"/>
+<circle cx="0" cy="0" r="38" fill="none" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="32" fill="#102b45" stroke="#cce7fa" stroke-width="2"/>
+<path d="M0 -32A32 32 0 0 0 0 32 Q-35.2 0 0 -32Z" stroke="none" stroke-width="0" fill="url(#edge)" />
+</g>
+</g>
+<g transform="translate(115 0)">
+<path d="M0 -111h24a68.82 111 0 0 1 0 222H0Z" stroke="#cce7fa" stroke-width="1.4" fill="url(#edge)" />
+<g transform="scale(.62 1)">
+<circle cx="0" cy="0" r="111" fill="url(#face)" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="105" fill="none" stroke="#376787" stroke-width="1.6"/>
+<circle cx="0" cy="0" r="59" fill="none" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="53" fill="#102b45" stroke="#cce7fa" stroke-width="2"/>
+<path d="M0 -53A53 53 0 0 0 0 53 Q-58.300000000000004 0 0 -53Z" stroke="none" stroke-width="0" fill="url(#edge)" />
+<g transform="rotate(0)">
+<circle cx="0" cy="-82" r="11.31" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-82" r="7.83" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(45)">
+<circle cx="0" cy="-82" r="11.31" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-82" r="7.83" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(90)">
+<circle cx="0" cy="-82" r="11.31" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-82" r="7.83" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(135)">
+<circle cx="0" cy="-82" r="11.31" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-82" r="7.83" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(180)">
+<circle cx="0" cy="-82" r="11.31" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-82" r="7.83" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(225)">
+<circle cx="0" cy="-82" r="11.31" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-82" r="7.83" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(270)">
+<circle cx="0" cy="-82" r="11.31" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-82" r="7.83" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(315)">
+<circle cx="0" cy="-82" r="11.31" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-82" r="7.83" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+</g>
+</g>
+<g transform="translate(18 0)">
+<path d="M0 -75h24a46.5 75 0 0 1 0 150H0Z" stroke="#cce7fa" stroke-width="1.4" fill="url(#edge)" />
+<g transform="scale(.62 1)">
+<circle cx="0" cy="0" r="75" fill="url(#face)" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="69" fill="none" stroke="#376787" stroke-width="1.6"/>
+<circle cx="0" cy="0" r="55" fill="none" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="49" fill="#102b45" stroke="#cce7fa" stroke-width="2"/>
+<path d="M0 -49A49 49 0 0 0 0 49 Q-53.900000000000006 0 0 -49Z" stroke="none" stroke-width="0" fill="url(#edge)" />
+</g>
+</g>
+<g transform="translate(-52 0)">
+<path d="M0 -76h10a47.12 76 0 0 1 0 152H0Z" stroke="#ffc18a" stroke-width="1.4" fill="#c2581a" />
+<g transform="scale(.62 1)">
+<circle cx="0" cy="0" r="76" fill="#f78337" stroke="#ffc18a" stroke-width="2"/>
+<circle cx="0" cy="0" r="70" fill="none" stroke="#a6511f" stroke-width="1.6"/>
+<circle cx="0" cy="0" r="59" fill="none" stroke="#ffc18a" stroke-width="2"/>
+<circle cx="0" cy="0" r="53" fill="#102b45" stroke="#ffc18a" stroke-width="2"/>
+<path d="M0 -53A53 53 0 0 0 0 53 Q-58.300000000000004 0 0 -53Z" stroke="none" stroke-width="0" fill="#c2581a" />
+</g>
+</g>
+<g transform="translate(-161 0)">
+<path d="M0 -109h27a67.58 109 0 0 1 0 218H0Z" stroke="#cce7fa" stroke-width="1.4" fill="url(#edge)" />
+<g transform="scale(.62 1)">
+<circle cx="0" cy="0" r="109" fill="url(#face)" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="103" fill="none" stroke="#376787" stroke-width="1.6"/>
+<circle cx="0" cy="0" r="59" fill="none" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="53" fill="#102b45" stroke="#cce7fa" stroke-width="2"/>
+<path d="M0 -53A53 53 0 0 0 0 53 Q-58.300000000000004 0 0 -53Z" stroke="none" stroke-width="0" fill="url(#edge)" />
+<g transform="rotate(0)">
+<circle cx="0" cy="-81" r="10.92" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-81" r="7.5600000000000005" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(45)">
+<circle cx="0" cy="-81" r="10.92" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-81" r="7.5600000000000005" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(90)">
+<circle cx="0" cy="-81" r="10.92" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-81" r="7.5600000000000005" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(135)">
+<circle cx="0" cy="-81" r="10.92" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-81" r="7.5600000000000005" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(180)">
+<circle cx="0" cy="-81" r="10.92" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-81" r="7.5600000000000005" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(225)">
+<circle cx="0" cy="-81" r="10.92" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-81" r="7.5600000000000005" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(270)">
+<circle cx="0" cy="-81" r="10.92" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-81" r="7.5600000000000005" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+<g transform="rotate(315)">
+<circle cx="0" cy="-81" r="10.92" fill="#162e46" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="2" cy="-81" r="7.5600000000000005" fill="#0c233c" stroke="#5d89a6" stroke-width="1.5"/>
+</g>
+</g>
+</g>
+<g transform="translate(-232 0)">
+<path d="M0 -48h43a29.759999999999998 48 0 0 1 0 96H0Z" stroke="#cce7fa" stroke-width="1.4" fill="url(#edge)" />
+<g transform="scale(.62 1)">
+<circle cx="0" cy="0" r="48" fill="url(#face)" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="42" fill="none" stroke="#376787" stroke-width="1.6"/>
+<circle cx="0" cy="0" r="30" fill="none" stroke="#cce7fa" stroke-width="2"/>
+<circle cx="0" cy="0" r="24" fill="#102b45" stroke="#cce7fa" stroke-width="2"/>
+<path d="M0 -24A24 24 0 0 0 0 24 Q-26.400000000000002 0 0 -24Z" stroke="none" stroke-width="0" fill="url(#edge)" />
+</g>
+</g>
+<path d="M-288 0H303" stroke="#e2f3ff" stroke-width="1" fill="none" stroke-dasharray="14 6 2 6" opacity=".55"/>
+</g>
+<path d="M957 98 906 38H811" stroke="#f78337" stroke-width="2.5" fill="none" />
+<circle cx="957" cy="98" r="5" fill="#f78337" stroke="#fff" stroke-width="1.5"/>
+<text x="816" y="31" fill="#ffd1a0" font-size="16" font-weight="700" text-anchor="start" font-family="Consolas,monospace">POS. 100</text>
+<path d="M1128 222 1170 263H1296" stroke="#a7cde5" stroke-width="1.5" fill="none" />
+<circle cx="1128" cy="222" r="4" fill="#b4e2f8" stroke="none" stroke-width="1"/>
+<text x="1188" y="253" fill="#d7eef7" font-size="16" font-weight="600" text-anchor="start" font-family="Consolas,monospace">BOM  /  B</text>
+</svg>

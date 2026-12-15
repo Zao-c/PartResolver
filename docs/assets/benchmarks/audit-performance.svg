@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 310" width="1200" height="310" role="img" aria-label="千行审表耗时从 28.523 秒降至 17.607 秒" font-family="Arial, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<title>千行审表耗时从 28.523 秒降至 17.607 秒</title>
+<rect x="0" y="0" width="1200" height="310" rx="16" fill="#f5f9fc" stroke="none"/>
+<rect x="35" y="32" width="6" height="33" rx="0" fill="#f78337" stroke="none"/>
+<text x="55" y="60" fill="#10243a" font-size="31" font-weight="700" text-anchor="start" font-family="inherit">千行采购审表耗时</text>
+<text x="1164" y="57" fill="#47647c" font-size="18" font-weight="600" text-anchor="end" font-family="Consolas,monospace">1,000 ROWS   /   3 SHEETS</text>
+<text x="40" y="106" fill="#47647c" font-size="21" font-weight="400" text-anchor="start" font-family="inherit">同一台机器、同一份工作簿，植入 180 条异常。条形从零开始，越短越快。</text>
+<text x="40" y="176" fill="#10243a" font-size="24" font-weight="700" text-anchor="start" font-family="inherit">V1</text>
+<rect x="102" y="145" width="598.983" height="42" rx="4" fill="#80a9c3" stroke="none"/>
+<text x="716.983" y="175" fill="#10243a" font-size="25" font-weight="700" text-anchor="start" font-family="inherit">28.523 s</text>
+<text x="40" y="248" fill="#10243a" font-size="24" font-weight="700" text-anchor="start" font-family="inherit">V2</text>
+<rect x="102" y="217" width="369.74699999999996" height="42" rx="4" fill="#145b86" stroke="none"/>
+<text x="487.74699999999996" y="247" fill="#10243a" font-size="25" font-weight="700" text-anchor="start" font-family="inherit">17.607 s</text>
+<path d="M873 128V277" stroke="#ccdae6" stroke-width="2" fill="none" />
+<text x="1030" y="207" fill="#ac460d" font-size="57" font-weight="700" text-anchor="middle" font-family="inherit">38.27%</text>
+<text x="1030" y="248" fill="#47647c" font-size="23" font-weight="600" text-anchor="middle" font-family="inherit">同机耗时降幅</text>
+</svg>
