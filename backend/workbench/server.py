@@ -1,24 +1,5 @@
 # -*- coding: utf-8 -*-
-"""R09 browser workbench: one command, loopback only, its own SQLite store.
-
-Design constraints that come straight from the task book
--------------------------------------------------------
-1. "从一个命令启动本机服务，默认监听回环地址并使用独立 SQLite."
-   -> argparse defaults to 127.0.0.1 and a store under experiments/pr_maintenance_r09.
-      Binding 0.0.0.0 is possible only by explicitly asking for it, and prints a
-      warning, because a LAN-reachable demo would expose synthetic business data.
-
-2. "浏览器的流程动作调用现有 Case、需求单、审批、提报和对账."
-   -> every write goes through adapters.py, which calls the accepted modules.
-      This server adds NO business rule.
-
-3. The browser is untrusted. It may POST {"principal_id": "eng:demo"} while the
-   user is a technician. The role is therefore resolved server-side; a forged
-   confirmation or a cross-role approval is refused with its real reason.
-
-Standard library only: this host has no Flask, and adding a web dependency to a
-demo that already runs on a frozen interpreter is a gratuitous risk.
-"""
+"""Local HTTP transport for the PartResolver workbench."""
 from __future__ import annotations
 
 import argparse
@@ -29,6 +10,7 @@ import re
 import sys
 import threading
 import traceback
+from contextlib import nullcontext
 from email import policy as mime_policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,8 +53,7 @@ CITATION_CODES = {
     # A row that does not belong to the submitted evidence is an EVIDENCE
     # answer too: the call was authorised and processed, and the business
     # conclusion is "this citation is not the row you selected".
-    "citation_row_mismatch", "citation_position_mismatch",
-    "citation_not_approved_by_this_revision", "asset_option_mismatch",
+    "citation_row_mismatch", "citation_position_mismatch", "asset_option_mismatch",
 }
 
 
@@ -94,11 +75,36 @@ def refusal_response(exc):
 
 
 def _json_default(obj):
-    if isinstance(obj, (set, tuple)):
-        return list(obj)
-    if isinstance(obj, Path):
-        return str(obj)
-    return str(obj)
+    return list(obj) if isinstance(obj, (set, tuple)) else str(obj)
+
+
+def _content_length(headers, max_digits=9):
+    """The server accepts one decimal Content-Length and fixed-length bodies."""
+    values = headers.get_all("Content-Length", [])
+    if len(values) != 1 or headers.get("Transfer-Encoding") is not None:
+        raise ValueError("invalid request framing")
+    value = values[0]
+    if not value.isascii() or not value.isdigit() or len(value) > max_digits:
+        raise ValueError("invalid Content-Length")
+    return int(value)
+
+
+def _read_exact(handler, length):
+    raw = handler.rfile.read(length)
+    if len(raw) != length:
+        handler.close_connection = True
+        raise adapters.WorkbenchRefused("invalid_body_length", "请求体长度与 Content-Length 不一致")
+    return raw
+
+
+def _json_object(raw):
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+    except ValueError as exc:
+        raise adapters.WorkbenchRefused("bad_json", "请求体不是合法 JSON") from exc
+    if not isinstance(data, dict):
+        raise adapters.WorkbenchRefused("bad_json", "请求体必须是 JSON 对象")
+    return data
 
 
 # Access logs must never carry the technician free text that a search URL
@@ -261,49 +267,27 @@ class Handler(BaseHTTPRequestHandler):
         return refusal_response(exc)
 
     def _body(self, max_bytes=None):
-        """Read a JSON request body under one explicit ceiling.
-
-        Every JSON POST shares this reader, so the ceiling belongs here rather
-        than at each call site: an endpoint that forgets its own limit still
-        cannot be handed a gigabyte. A malformed or negative Content-Length is
-        the caller's mistake (400); a well-formed body above the ceiling is
-        refused as too large (413).
-        """
         limit = MAX_JSON_BODY_BYTES if max_bytes is None else min(max_bytes, MAX_JSON_BODY_BYTES)
-        raw_length = self.headers.get("Content-Length") or ""
-        if isinstance(raw_length, bytes):
-            raw_length = raw_length.decode("latin-1", "replace")
-        if not raw_length.isascii() or not raw_length.isdigit():
+        try:
+            length = _content_length(self.headers)
+        except ValueError as exc:
+            self.close_connection = True
             raise adapters.WorkbenchRefused(
-                "invalid_length", "请提供有效的 Content-Length", status=400)
-        length = int(raw_length)
-        if length < 0:
-            raise adapters.WorkbenchRefused(
-                "invalid_length", "请提供有效的 Content-Length", status=400)
+                "invalid_length", "请提供有效的 Content-Length", status=400) from exc
         if length > limit:
-            # The unread body stays on the socket; close so it is not parsed
-            # as the next request.
             self.close_connection = True
             raise adapters.WorkbenchRefused(
                 "body_too_large", "请求体超出 %d 字节限制" % limit, status=413)
-        if not length:
-            return {}
-        raw = self.rfile.read(length)
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise adapters.WorkbenchRefused("bad_json", "请求体不是合法 JSON: %s" % exc)
-        if not isinstance(data, dict):
-            raise adapters.WorkbenchRefused("bad_json", "请求体必须是 JSON 对象")
-        return data
+        return _json_object(_read_exact(self, length))
+
 
     def _document_upload(self, query):
         principal = self._document_role(query, "check:approve")
         ctype = self.headers.get("Content-Type", "")
-        length = self.headers.get("Content-Length", "")
-        if not length.isascii() or not length.isdigit() or len(length) > 9:
-            raise document_import.Problem("invalid_body_length", "上传须提供有效的请求长度", 411)
-        size = int(length)
+        try:
+            size = _content_length(self.headers)
+        except ValueError as exc:
+            raise document_import.Problem("invalid_body_length", "上传须提供有效的请求长度", 411) from exc
         if not 0 < size <= document_import.MAX_BYTES + 65536:
             self.close_connection = True
             raise document_import.Problem("upload_size", "上传请求最大支持 20 MiB 的 PDF", 413)
@@ -311,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
                 or "\n" in ctype or "\r" in ctype):
             self.close_connection = True
             raise document_import.Problem("invalid_multipart", "请选择 PDF 并通过上传表单提交", 415)
-        raw = self.rfile.read(size)
+        raw = _read_exact(self, size)
         body = BytesParser(policy=mime_policy.default).parsebytes(
             ("Content-Type: " + ctype + "\r\nMIME-Version: 1.0\r\n\r\n").encode("ascii") + raw)
         parts = {}
@@ -331,52 +315,34 @@ class Handler(BaseHTTPRequestHandler):
             principal, parts["file"].get_filename(), title, edition, parts["file"].get_payload(decode=True))
         return self._send(200 if item["duplicate"] else 202, {"ok": True, "result": item})
 
+    def _is_local_request(self):
+        return (self.server.server_address[0] in p3_api.LOOPBACK_HOSTS
+                and self.client_address[0] in p3_api.LOOPBACK_HOSTS
+                and p3_api.local_host_header(self.headers.get("Host", ""))
+                and self.headers.get("Sec-Fetch-Site") != "cross-site")
+
     def _audit_local_access(self):
-        if (self.server.server_address[0] not in p3_api.LOOPBACK_HOSTS
-                or self.client_address[0] not in p3_api.LOOPBACK_HOSTS
-                or not p3_api.local_host_header(self.headers.get("Host", ""))
-                or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+        if not self._is_local_request():
             raise adapters.WorkbenchRefused("local_only", "跨文档审查仅接受本机请求", status=403)
 
     def _audit_upload(self):
-        """Excel cross-document audit: JSON path OR multipart upload.
-
-        An audit is a READ. It never writes an order, an approval or a work
-        order, so it asks for case:read -- not check:approve. The distinction
-        matters: a technician who may look at a BOM should be able to check a
-        purchase list against it, but must not thereby gain the right to
-        approve anything.
-
-        Only loopback and same-origin callers are accepted, because the body
-        may name a workbook path inside the repository.
-        """
+        """Audit a JSON workbook reference or a multipart Excel upload."""
         self._audit_local_access()
         ctype = (self.headers.get("Content-Type") or "").strip()
-        raw = b""
-        length = self.headers.get("Content-Length") or ""
-        if not length.isascii() or not length.isdigit() or len(length) > 9:
-            raise adapters.WorkbenchRefused("invalid_body_length", "审查请求须提供有效的请求长度")
-        size = int(length)
+        try:
+            size = _content_length(self.headers)
+        except ValueError as exc:
+            raise adapters.WorkbenchRefused("invalid_body_length", "审查请求须提供有效的请求长度") from exc
         limit = int(audit_api.audit.DEFAULT_POLICY["max_upload_bytes"])
         if not 0 < size <= limit + 65536:
-            self.close_connection = True
             raise adapters.WorkbenchRefused("upload_size", "审查请求超出大小上限")
-        raw = self.rfile.read(size)
+        raw = _read_exact(self, size)
         if ctype.lower().startswith("multipart/form-data;"):
             filename, content, scope = audit_api.parse_multipart_workbook(raw, ctype, include_scope=True)
-            # _audit_upload already carries the transport shape, so the envelope
-            # returned by audit_api goes straight back to the browser unchanged.
             envelope = audit_api.handle_excel_bom_audit(
-                self.server.state.store_path, {"scope": scope}, upload_bytes=content)
-            envelope["result"]["workbook"]["name"] = filename
+                self.server.state.store_path, {"scope": scope, "filename": filename}, upload_bytes=content)
         else:
-            try:
-                body = json.loads(raw.decode("utf-8")) if raw else {}
-            except (ValueError, UnicodeDecodeError) as exc:
-                raise adapters.WorkbenchRefused("bad_json", "请求体不是合法 JSON: %s" % exc)
-            if not isinstance(body, dict):
-                raise adapters.WorkbenchRefused("bad_json", "请求体必须是 JSON 对象")
-            envelope = audit_api.handle_excel_bom_audit(self.server.state.store_path, body)
+            envelope = audit_api.handle_excel_bom_audit(self.server.state.store_path, _json_object(raw))
         return self._send(200, envelope)
 
     def _document_role(self, query, permission="case:observe"):
@@ -422,10 +388,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _observe(self, method, handler):
         path = urlparse(self.path).path
-        if path not in self._OBSERVED_PATHS:
-            return handler()
-        with observability.request(method, path):
-            return handler()
+        context = observability.request(method, path) if path in self._OBSERVED_PATHS else nullcontext()
+        with context:
+            try:
+                return handler()
+            except adapters.WorkbenchRefused as exc:
+                return self._send(*refusal_response(exc))
+            except document_import.Problem as exc:
+                return self._error(exc.status, exc.code, str(exc))
+            except FileNotFoundError:
+                if method == "GET":
+                    return self._error(404, "not_found", "没有这个资源: %s" % path)
+                traceback.print_exc()
+                return self._internal_error()
+            except Exception:
+                traceback.print_exc()
+                return self._internal_error()
 
     def send_response(self, code, message=None):
         ledger = observability.current()
@@ -440,34 +418,22 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-        try:
-            if path.startswith("/api/"):
-                return self._api_get(path, query)
-            if self.server.state.frontend_dir:
-                if path in ("/legacy", "/legacy/"):
-                    return self._static("index.html")
-                if path in ("/inventory-risk.html", "/work-order-impact.html", "/analytics.css"):
-                    return self._static(path[1:])
-                frontend = self.server.state.frontend_dir
-                relative = path.lstrip("/")
-                if not relative or not Path(relative).suffix:
-                    relative = "index.html"
-                return self._static(relative, frontend)
-            if path == "/" or path == "/index.html":
+        if path.startswith("/api/"):
+            return self._api_get(path, query)
+        if self.server.state.frontend_dir:
+            if path in ("/legacy", "/legacy/"):
                 return self._static("index.html")
-            return self._static(path.lstrip("/"))
-        except adapters.WorkbenchRefused as exc:
-            return self._send(*refusal_response(exc))
-        except document_import.Problem as exc:
-            return self._error(exc.status, exc.code, str(exc))
-        except FileNotFoundError:
-            return self._error(404, "not_found", "没有这个资源: %s" % path)
-        except Exception:  # noqa: BLE001 - surfaced to the operator
-            # The operator gets the traceback on stderr; the client gets a
-            # request id. str(exc) can name a local path, and this demo must
-            # not hand a filesystem layout to the browser.
-            traceback.print_exc()
-            return self._internal_error()
+            if path in ("/inventory-risk.html", "/work-order-impact.html", "/analytics.css"):
+                return self._static(path[1:])
+            frontend = self.server.state.frontend_dir
+            relative = path.lstrip("/")
+            if not relative or not Path(relative).suffix:
+                relative = "index.html"
+            return self._static(relative, frontend)
+        if path == "/" or path == "/index.html":
+            return self._static("index.html")
+        return self._static(path.lstrip("/"))
+
 
     def do_POST(self):
         return self._observe("POST", self._do_POST)
@@ -475,44 +441,34 @@ class Handler(BaseHTTPRequestHandler):
     def _do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        try:
-            if path == "/api/product/documents":
-                self.close_connection = True
-                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-                return self._document_upload(query)
-            if path.startswith("/api/product/parse-jobs/") and path.endswith("/retry"):
-                self.close_connection = True
-                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-                principal = self._document_role(query, "check:approve")
-                result = self.server.state.imports.retry(principal, path.split("/")[-2])
-                return self._send(202, {"ok": True, "result": result})
-            if path == "/api/audit/excel-bom":
-                self.close_connection = True
-                return self._audit_upload()
-            if path in p3_api.PATHS:
-                self.close_connection = True
-                return self._p3_post(path)
-            body = self._body()
-            return self._api_post(path, body)
-        except adapters.WorkbenchRefused as exc:
-            return self._send(*refusal_response(exc))
-        except document_import.Problem as exc:
-            return self._error(exc.status, exc.code, str(exc))
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-            return self._internal_error()
+        if path == "/api/product/documents":
+            self.close_connection = True
+            query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            return self._document_upload(query)
+        if path.startswith("/api/product/parse-jobs/") and path.endswith("/retry"):
+            self.close_connection = True
+            query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            principal = self._document_role(query, "check:approve")
+            result = self.server.state.imports.retry(principal, path.split("/")[-2])
+            return self._send(202, {"ok": True, "result": result})
+        if path == "/api/audit/excel-bom":
+            self.close_connection = True
+            return self._audit_upload()
+        if path in p3_api.PATHS:
+            self.close_connection = True
+            return self._p3_post(path)
+        body = self._body()
+        return self._api_post(path, body)
+
 
     def _p3_post(self, path):
-        if (self.server.server_address[0] not in p3_api.LOOPBACK_HOSTS
-                or self.client_address[0] not in p3_api.LOOPBACK_HOSTS
-                or not p3_api.local_host_header(self.headers.get("Host", ""))
-                or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+        if not self._is_local_request():
             return self._error(403, "local_only", "P3 演示接口仅接受本机请求")
         if self.headers.get_content_type() != "application/json":
             return self._error(415, "unsupported_media_type", "请求体须为 application/json")
-        length = self.headers.get("Content-Length", "")
-        if (not length.isascii() or not length.isdigit() or len(length) > 5
-                or self.headers.get("Transfer-Encoding") is not None):
+        try:
+            _content_length(self.headers, max_digits=5)
+        except ValueError:
             return self._error(400, "invalid_length", "请提供有效的 Content-Length")
         body = self._body(max_bytes=16_384)
         return self._send(*p3_api.answer(path, body, self.server.state.chatbi_role))
