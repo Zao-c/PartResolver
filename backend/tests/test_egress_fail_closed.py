@@ -83,10 +83,10 @@ class _Httpx(object):
         return _Client(self.payload, self.spy)
 
 
-def _vision_spy(monkeypatch):
+def _vision_spy(monkeypatch, payload=None):
     """Install the counting httpx double; return the call log."""
     spy = []
-    monkeypatch.setitem(sys.modules, "httpx", _Httpx(spy))
+    monkeypatch.setitem(sys.modules, "httpx", _Httpx(spy, payload))
     monkeypatch.setenv("PR_VISION_API_KEY", "unit-test-only")
     return spy
 
@@ -548,3 +548,33 @@ def test_local_ocr_remains_available_offline(monkeypatch):
     result = vision_fallback.analyze_page(_Raster(), 1, chain=[LocalOcr()])
     assert result["outcome"] == "ok"
     assert result["extracted_text"] == "local extraction"
+
+
+def test_truncated_model_answer_retains_complete_rows_with_partial_status(monkeypatch):
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch, {
+        "choices": [{"message": {"content": '{"rows":[{"position":"100","quantity":0},{"position":"200",'}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 20},
+    })
+    result = vision_fallback.analyze_page(
+        _Raster(), 1, chain=[vision_fallback.OpenRouterVLMEngine()], source_status="authorized")
+    assert result["outcome"] == "partial_response"
+    assert result["degraded"] is True
+    assert result["fallback_reason"] == "truncated_model_json"
+    assert [(row["position"], row["quantity"]) for row in result["extracted_rows"]] == [("100", "0")]
+    assert result["tokens"]["total"] == 30
+    assert len(spy) == 1
+
+
+@pytest.mark.parametrize("rows", [17, "not rows", {"position": "100"}])
+def test_malformed_model_rows_are_explicit_failures(monkeypatch, rows):
+    _online(monkeypatch)
+    spy = _vision_spy(monkeypatch, {
+        "choices": [{"message": {"content": json.dumps({"rows": rows})}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+    })
+    result = vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None, source_status="authorized")
+    assert result.outcome == "malformed_response"
+    assert result.rows == []
+    assert result.tokens["total"] == 6
+    assert len(spy) == 1

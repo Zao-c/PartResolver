@@ -219,10 +219,6 @@ class _FakeRasterPage(object):
 
 
 # ------------------------------------------------ truncated model JSON salvage
-def _torn(*parts):
-    return "".join(parts)
-
-
 def test_repair_salvages_rows_before_a_torn_element():
     """A model that hits its token ceiling mid-row must not cost the whole page.
 
@@ -231,37 +227,30 @@ def test_repair_salvages_rows_before_a_torn_element():
     The earlier implementation returned None for all four, so a 1000-token
     ceiling silently discarded pages the account had already paid for.
     """
-    quote = chr(34)
-    torn_inside_row = _torn('{', quote, 'columns', quote, ':["a","b"],',
-                            quote, 'rows', quote, ':[["1","2"],["3","4')
-    torn_after_row = _torn('{', quote, 'columns', quote, ':["a"],',
-                           quote, 'rows', quote, ':[["1"],["2"],')
-    torn_in_string = _torn('{', quote, 'columns', quote, ':["a"],',
-                           quote, 'rows', quote, ':[["1"],["xyz')
-    nested = _torn('{', quote, 'title', quote, ':', quote, 'T', quote, ',',
-                   quote, 'meta', quote, ':{"x":1},', quote, 'rows', quote, ':[["1')
-
-    for name, raw in (("inside_row", torn_inside_row),
-                      ("after_row", torn_after_row),
-                      ("in_string", torn_in_string),
-                      ("nested", nested)):
+    examples = [
+        ('{"columns":["a","b"],"rows":[["1","2"],["3","4', [["1", "2"]]),
+        ('{"columns":["a"],"rows":[["1"],["2"],', [["1"], ["2"]]),
+        ('{"columns":["a"],"rows":[["1"],["xyz', [["1"]]),
+        ('{"title":"T","meta":{"x":1},"rows":[["1', []),
+        ('{"rows":[{"position":"100","quantity":0},{"position":"200",', [{"position": "100", "quantity": 0}]),
+    ]
+    for raw, expected in examples:
         parsed = vision.parse_model_json(raw)
-        assert parsed is not None, "must salvage " + name
-        assert parsed.get("_repaired") is True, "repaired payload must say so: " + name
-
-    rows = vision.normalize_table_rows(vision.parse_model_json(torn_inside_row), 300)
-    assert len(rows) == 2, "the two complete rows before the tear must survive"
-    assert rows[0]["cells"] == ["1", "2"]
+        assert parsed["_repaired"] is True
+        assert parsed.get("rows", []) == expected
 
 
 def test_complete_json_is_not_marked_as_repaired():
-    """A well-formed answer must not be labelled a repair."""
-    quote = chr(34)
-    good = _torn('{', quote, 'columns', quote, ':[', quote, 'Sheet', quote, '],',
-                 quote, 'rows', quote, ':[[', quote, '62:01', quote, ']]}')
-    parsed = vision.parse_model_json(good)
-    assert parsed is not None
-    assert "_repaired" not in parsed
+    parsed = vision.parse_model_json('{"columns":["Sheet"],"rows":[["62:01"]]}')
+    assert parsed == {"columns": ["Sheet"], "rows": [["62:01"]]}
+
+
+def test_model_rows_preserve_zero_cells():
+    row, = vision.normalize_rows([{"position": "100", "quantity": 0}], 10)
+    assert row["quantity"] == "0"
+    row, = vision.normalize_table_rows({"columns": ["Position", "Qty"], "rows": [["100", 0]]}, 10)
+    assert row["quantity"] == "0"
+    assert row["cells"] == ["100", "0"]
 
 
 def test_unparseable_text_still_yields_none():

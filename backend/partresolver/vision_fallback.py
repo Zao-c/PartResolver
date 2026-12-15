@@ -48,9 +48,16 @@ from pathlib import Path
 
 from . import config, sources
 
-# Markdown fence, spelled without a literal backtick so this source stays
-# copy-paste safe inside any quoting context.
-FENCE = chr(96) * 3
+from .vision_payload import (
+    COLUMN_SYNONYMS as COLUMN_SYNONYMS,
+    FENCE as FENCE,
+    ROW_FIELDS as ROW_FIELDS,
+    _clamp_confidence,
+    normalize_rows,
+    normalize_table_rows,
+    parse_model_json,
+    repair_truncated_json as repair_truncated_json,
+)
 
 # The engine registry is process-wide and additive: a caller may register a
 # local VLM without touching this module.
@@ -664,13 +671,17 @@ class OpenRouterVLMEngine(Engine):
                                 tokens=tokens, cost_usd=float(cost),
                                 fallback_reason="model text was not parseable JSON")
 
-        if table_mode:
-            rows = normalize_table_rows(parsed, self.config.max_rows)
-        else:
-            rows = normalize_rows(parsed.get("rows") or [], self.config.max_rows)
+        raw_rows = parsed.get("rows", [])
+        if not isinstance(raw_rows, list) or (table_mode and not isinstance(parsed.get("columns", []), list)):
+            return EngineResult(self.name, "malformed_response", tokens=tokens, cost_usd=float(cost),
+                                fallback_reason="model rows and columns must be arrays")
+        rows = (normalize_table_rows(parsed, self.config.max_rows) if table_mode
+                else normalize_rows(raw_rows, self.config.max_rows))
+        repaired = parsed.get("_repaired") is True
 
         return EngineResult(
-            self.name, "ok",
+            self.name, "partial_response" if repaired else "ok",
+            fallback_reason="truncated_model_json" if repaired else None,
             rows=rows,
             text=str(parsed.get("page_text") or ""),
             confidence=_clamp_confidence(parsed.get("confidence")),
@@ -790,117 +801,6 @@ def build_prompt(page_number, max_rows):
     return (PROMPT_TEMPLATE
             .replace("<PAGE>", str(page_number))
             .replace("<MAX_ROWS>", str(max_rows)))
-
-
-_JSON_OBJECT = re.compile(r"\{.*\}", re.S)
-
-
-def parse_model_json(content):
-    """Tolerant JSON extraction: models wrap JSON in fences or in prose."""
-    if not content:
-        return None
-    text = content.strip()
-    if text.startswith(FENCE):
-        text = text[len(FENCE):]
-        if text.startswith("json"):
-            text = text[4:]
-        end = text.rfind(FENCE)
-        if end > 0:
-            text = text[:end]
-        text = text.strip()
-    candidates = [text]
-    match = _JSON_OBJECT.search(text)
-    if match:
-        candidates.append(match.group(0))
-    for candidate in candidates:
-        try:
-            parsed = json.loads(candidate)
-        except ValueError:
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-
-    # A model that runs out of tokens leaves the object unterminated. Salvaging
-    # the readable prefix keeps the rows it did emit, and the caller is told the
-    # payload was repaired rather than complete.
-    repaired = repair_truncated_json(candidates[0]) if candidates else None
-    if repaired is None:
-        return None
-    repaired["_repaired"] = True
-    return repaired
-
-
-def repair_truncated_json(text):
-    """Salvage the readable prefix of an object the model ran out of tokens in.
-
-    The previous version searched backwards for the last '}' and appended one.
-    Measured against four real truncation shapes it recovered none of them: a
-    cut almost always lands inside a row of "rows", after an '[' and before its
-    ']', so there is no trailing '}' to reuse -- rfind fell back to a '}' in an
-    earlier field and the rebuilt text was still invalid.
-
-    This walks once and remembers every point where the text is at a legal
-    element boundary (just after ',' or a closing bracket at depth >= 1),
-    keeping the bracket stack at that point. Then it tries those candidates
-    from the last one backwards, closing whatever was still open. First parse
-    that succeeds wins, so the rows before the tear are kept and the torn one
-    is dropped.
-    """
-    if not text or not text.startswith("{"):
-        return None
-
-    stack = []
-    candidates = []
-    in_string = False
-    escaped = False
-    for index, character in enumerate(text):
-        if in_string:
-            if escaped:
-                escaped = False
-            elif character == chr(92):
-                escaped = True
-            elif character == chr(34):
-                in_string = False
-            continue
-        if character == chr(34):
-            in_string = True
-        elif character in "{[":
-            stack.append(character)
-        elif character in "}]":
-            if stack:
-                stack.pop()
-            if stack:
-                candidates.append((index + 1, tuple(stack)))
-        elif character == "," and stack:
-            candidates.append((index, tuple(stack)))
-
-    if not stack:
-        return None
-
-    for cut, open_at_cut in reversed(candidates):
-        closing = "".join("]" if opener == "[" else "}" for opener in reversed(open_at_cut))
-        try:
-            parsed = json.loads(text[:cut] + closing)
-        except ValueError:
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return None
-
-
-ROW_FIELDS = ("position", "part_number", "quantity", "unit", "description", "page_no")
-
-
-def normalize_rows(raw_rows, max_rows):
-    """Coerce model rows into the fixed field set; drop objects with nothing."""
-    rows = []
-    for item in list(raw_rows)[:max_rows]:
-        if not isinstance(item, dict):
-            continue
-        row = {key: str(item.get(key) or "").strip() for key in ROW_FIELDS}
-        if any(row[key] for key in ROW_FIELDS):
-            rows.append(row)
-    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -1062,78 +962,6 @@ def looks_like_table_grid(metrics, policy):
 
 # A header names the column it controls. The mapping is the only place that
 # knows these words, so a new document family adds a synonym, not a branch.
-COLUMN_SYNONYMS = (
-    ("position", ("position", "pos", "pos.", "designation", "ref", "reference",
-                  "item", "位号")),
-    ("part_number", ("part number", "part no", "partno", "part", "material",
-                     "料号", "件号")),
-    ("quantity", ("qty", "quantity", "amount", "数量")),
-    ("unit", ("unit", "uom", "un", "单位")),
-    ("description", ("description", "designation text", "name", "描述", "名称")),
-    ("page_no", ("page", "page no", "sheet", "页码", "页")),
-)
-
-
-def _column_roles(columns):
-    """Map column index -> ROW_FIELD name, honouring the printed headers."""
-    roles = {}
-    for index, header in enumerate(columns):
-        text = str(header or "").strip().lower()
-        if not text:
-            continue
-        for field, synonyms in COLUMN_SYNONYMS:
-            if field in roles.values():
-                continue
-            if text in synonyms or any(text.startswith(s) for s in synonyms if len(s) > 2):
-                roles[index] = field
-                break
-    return roles
-
-
-def normalize_table_rows(payload, max_rows):
-    """Turn {columns, rows[[]]} into the same row dicts the BOM path returns.
-
-    A table whose headers match no known field (a POSITION SUMMARY prints three
-    columns called Sheet/Position/Sheet) still has to be reportable, so every
-    row keeps its raw cells in "cells" and a readable join in "text". Dropping
-    those rows because they lack a part number would hide exactly the content
-    the fallback was invoked to recover.
-    """
-    columns = [str(column or "").strip() for column in (payload.get("columns") or [])]
-    raw_rows = payload.get("rows") or []
-    roles = _column_roles(columns)
-
-    rows = []
-    for item in list(raw_rows)[:max_rows]:
-        if isinstance(item, dict):
-            cells = [str(item.get(column) or "").strip() for column in columns]
-            if not any(cells):
-                cells = [str(value or "").strip() for value in item.values()]
-        elif isinstance(item, (list, tuple)):
-            cells = [str(cell or "").strip() for cell in item]
-        else:
-            continue
-        if not any(cells):
-            continue
-        row = dict.fromkeys(ROW_FIELDS, "")
-        for index, field in roles.items():
-            if index < len(cells):
-                row[field] = cells[index]
-        row["cells"] = cells
-        row["text"] = " | ".join(cell for cell in cells if cell)
-        if row["text"] or any(row[field] for field in ROW_FIELDS):
-            rows.append(row)
-    return rows
-
-
-def _clamp_confidence(value):
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return max(0.0, min(1.0, number))
-
-
 def _data_url(image_png):
     return "data:image/png;base64," + base64.b64encode(image_png).decode("ascii")
 
@@ -1207,7 +1035,7 @@ def _record_model_call(engine_name, outcome, tokens, cost):
     if observability is None:
         return
     usage = None
-    if outcome == "ok" and tokens.get("total"):
+    if tokens.get("total"):
         usage = {"prompt_tokens": tokens.get("prompt", 0),
                  "completion_tokens": tokens.get("completion", 0),
                  "estimated_cost_usd": cost,
@@ -1391,11 +1219,10 @@ def analyze_page(page, page_number, policy=None, chain=None, source_status="pend
         result["confidence"] = attempt.confidence
         result["tokens"] = attempt.tokens
         result["cost_usd"] = attempt.cost_usd
-        if attempt.outcome == "ok":
-            result["degraded"] = False
-            break
-        result["degraded"] = True
+        result["degraded"] = attempt.degraded
         result["fallback_reason"] = attempt.fallback_reason
+        if attempt.outcome in ("ok", "partial_response"):
+            break
 
     if result["engine"] == "pymupdf_vector":
         # No engine ever looked at this page. Leaving outcome at its "ok"
