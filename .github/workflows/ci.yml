@@ -1,105 +1,63 @@
-name: PartResolver CI
-
+name: Targeted mutation experiment
 on:
   push:
-    branches: [main, "feat/**", "refactor/**"]
-  pull_request:
-    branches: [main]
-
+    branches: ["refactor/experiment-final-mutations"]
 jobs:
-  backend-and-evals:
+  mutation-probes:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-
-      - name: Install pinned public backend dependencies
-        run: |
-          python -m pip install -c constraints-ci-py311.txt -e ".[dev]"
-          python -m pip check
-
-      # Undefined names and unused imports are the class of defect that unit
-      # tests only catch if they happen to execute the line.
-      - name: Lint backend with ruff
-        run: python -m ruff check backend/
-
-      # The public tier is every backend test that does not read the licensed
-      # Tetra Pak W3 corpus. That corpus is never committed, so this is the only
-      # selection that can be green on a clean clone; it used to cover just three
-      # files (37 of 128 tests), which let 26 corpus-dependent tests rot unnoticed.
-      - name: Run all public backend tests
-        run: python -m pytest backend/tests -m "not authorized_data" -q
-
-      - name: Run P3 ChatBI 20-case safety & analytics evaluation
-        run: python -X utf8 backend/evaluation/run_p3_chatbi_eval.py
-
-      - name: Run P3 GroundedRAG equipment selection evaluation
-        run: python -X utf8 backend/evaluation/run_p3_groundedrag_eval.py
-
-      - name: Run P3.5 MuddleBench paired clarification evaluation
-        run: python -X utf8 backend/evaluation/run_p35_muddlebench_eval.py
-
-      # Note: run_p4_ood_e2e.py queries the licensed W3 corpus (w3_versions.sqlite)
-      # via retrieve.search(), so it belongs to the authorized-data tier and is
-      # executed locally when the private corpus is mounted.
-
-  frontend-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install frontend dependencies
-        run: npm ci --prefix frontend
-
-      # `build` is `tsc --noEmit && vite build`, so this also type-checks.
-      - name: Build frontend
-        run: npm --prefix frontend run build
-
-      # Public browser tests use the actual backend without licensed W3 data.
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Install pinned public backend dependencies
-        run: |
-          python -m pip install -c constraints-ci-py311.txt -e ".[dev]"
-          python -m pip check
-      - name: Install Playwright Chromium
-        run: cd frontend && npx playwright install --with-deps chromium
-      - name: Generate original synthetic audit data
-        run: python -m partresolver.synthetic_catalogue
-      - name: Run public browser smoke tests
+      - name: Install verified public baseline
+        run: python -m pip install -c constraints-ci-py311.txt -e ".[dev]"
+      - name: Run baseline and targeted mutations
         env:
           PR_OFFLINE_ONLY: "1"
-          PR_AUDIT_CATALOGUE: synthetic
-          PR_FRONTEND_URL: http://127.0.0.1:8765
         run: |
-          mkdir -p .artifacts/runtime
-          python backend/workbench/server.py --frontend frontend/dist --store .artifacts/runtime/e2e.sqlite --port 8765 > .artifacts/runtime/e2e-server.log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-          for attempt in {1..30}; do
-            if curl --fail --silent http://127.0.0.1:8765/api/ready > /dev/null; then break; fi
-            sleep 1
-          done
-          curl --fail --silent http://127.0.0.1:8765/api/ready
-          npm --prefix frontend run test:e2e -- p4-audit-chatbi-rag.spec.ts public-audit-state.spec.ts synthetic-audit.spec.ts public-evidence-state.spec.ts --grep "runs ChatBI examples|shows grounded PDF|audit result belongs|audits original synthetic|evidence selection|draft quantity belongs"
-      - name: Upload browser failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: public-browser-diagnostics
-          path: |
-            frontend/test-results/
-            .artifacts/runtime/e2e-server.log
-          if-no-files-found: ignore
+          python - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+          import tempfile
+          import xml.etree.ElementTree as ET
+          
+          cases = json.loads("[[\"assembly_scope\",\"backend/partresolver/audit_evidence.py\",\"if assembly_key:\",\"if False:\",\"backend/tests/test_cross_doc_audit.py::test_quantity_uses_the_requested_bom_location\"],[\"quantity_equality\",\"backend/partresolver/cross_doc_audit.py\",\"if amount <= limit:\",\"if amount < limit:\",\"backend/tests/test_cross_doc_audit.py::test_quantity_uses_the_requested_bom_location\"],[\"stock_capacity\",\"backend/partresolver/reservation.py\",\"if available - already < want:\",\"if False:\",\"backend/tests/test_inventory_reservation.py::test_two_simultaneous_requests_cannot_both_take_the_last_two\"],[\"offline_egress\",\"backend/runtime/model_routing.py\",\"if offline or provider == \\\"local\\\":\",\"if False:\",\"backend/tests/test_model_routing_and_egress.py::test_offline_modes_block_transport_and_keep_local_query\"],[\"citation_identity\",\"backend/partresolver/request.py\",\"if expected_citation is not None:\",\"if False:\",\"backend/tests/test_query_identity_and_confirm.py::test_submitted_citation_is_bound_before_any_draft_commit\"],[\"source_path\",\"backend/partresolver/sources.py\",\"if candidate == p:\",\"if candidate.name == p.name:\",\"backend/tests/test_egress_fail_closed.py::test_same_named_pdf_cannot_inherit_model_permission\"],[\"cache_permission\",\"backend/compat/w6/retriever.py\",\"sources.require_path(path, \\\"read_local\\\", \\\"cached_w6_index\\\")\",\"pass\",\"backend/tests/test_query_identity_and_confirm.py::test_w6_uses_local_readonly_connections_and_rechecks_cached_permission\"],[\"pending_claim\",\"backend/partresolver/case.py\",\"row.get(\\\"pending_version\\\") or row.get(\\\"bound_version\\\") or row.get(\\\"requested_version\\\")\",\"row.get(\\\"bound_version\\\") or row.get(\\\"pending_version\\\") or row.get(\\\"requested_version\\\")\",\"backend/tests/test_query_identity_and_confirm.py::test_pending_scope_is_inherited_until_engineer_resolves_it\"]]")
+          targets = list(dict.fromkeys(case[4] for case in cases))
+          subprocess.run([sys.executable, "-m", "pytest", "-q", *targets], check=True)
+          
+          def clear_bytecode(path):
+              for cached in (path.parent / "__pycache__").glob(path.stem + ".*.pyc"):
+                  cached.unlink()
+          
+          with tempfile.TemporaryDirectory() as directory:
+              report = pathlib.Path(directory) / "junit.xml"
+              outcomes = []
+              for name, file, old, new, target in cases:
+                  path = pathlib.Path(file)
+                  original = path.read_bytes()
+                  assert original.count(old.encode()) == 1, name
+                  try:
+                      path.write_bytes(original.replace(old.encode(), new.encode()))
+                      clear_bytecode(path)
+                      report.unlink(missing_ok=True)
+                      result = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", target,
+                                               "--junitxml", str(report)])
+                      nodes = ET.parse(report).getroot() if report.exists() else None
+                      failures = len(nodes.findall(".//failure")) if nodes is not None else 0
+                      errors = len(nodes.findall(".//error")) if nodes is not None else 0
+                      killed = result.returncode == 1 and failures > 0 and errors == 0
+                      outcomes.append(killed)
+                      print(f"MUTATION {name}: {'KILLED' if killed else 'NOT_KILLED'} failures={failures} errors={errors}", flush=True)
+                  finally:
+                      path.write_bytes(original)
+                      clear_bytecode(path)
+              print(f"MUTATION TOTAL {sum(outcomes)}/{len(outcomes)}", flush=True)
+              if not all(outcomes):
+                  raise SystemExit(1)
+          PY
+      - name: Verify production files restored
+        if: always()
+        run: git diff --exit-code
