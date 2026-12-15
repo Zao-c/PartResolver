@@ -1,26 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PR-SEC-01: the outbound gate fails closed, and it is measured in bytes.
-
-What this file pins
--------------------
-Three separate claims, because they fail in three different ways:
-
-1. the ADMISSION DECISION is deny-by-default per channel -- a document channel
-   asked without a source status refuses, and internal text routing keeps the
-   historical "approved" so existing text callers are unchanged;
-2. the TRANSPORT really stays silent -- a refusal must mean zero remote client
-   calls and zero bytes on the wire, not merely an unhappy return value. A gate
-   that "decides" but still posts the page would pass a decision-only test;
-3. the GATE ITSELF cannot be disabled by removing it -- when the runtime module
-   cannot be imported, the vision gate refuses instead of allowing.
-
-The boundary case is deliberate and named: ``OpenRouterVLMEngine.analyze``
-called directly with no source status keeps its legacy behaviour, because two
-existing transport tests pin it. Every production entry point
-(``analyze_page`` / ``analyze_document``) is fail-closed, and the tests at the
-bottom exist so a future reader cannot mistake the engine default for the
-production default.
-"""
+"""Exercise source authorization and outbound transport behavior."""
 import io
 import json
 import sys
@@ -570,3 +549,95 @@ def test_page_reads_model_credentials_once(monkeypatch, credential, expected, ca
     assert result["outcome"] == expected
     assert len(reads) == 1
     assert len(spy) == calls
+
+
+@pytest.mark.parametrize("statuses, retry_after, expected, waits", [
+    ([429, 200], "2", "ok", [4.0]),
+    ([503, 502, 200], None, "ok", [4.0, 8.0]),
+    ([503, 503, 503], None, "http_503", [4.0, 8.0]),
+    ([429], "21", "http_429", []),
+    ([402], None, "http_402", []),
+    ([401], None, "http_401", []),
+])
+def test_vision_http_retry_budget(monkeypatch, statuses, retry_after, expected, waits):
+    import httpx
+
+    _online(monkeypatch)
+    monkeypatch.setenv("PR_VISION_API_KEY", "unit-test-only")
+    config = vision_fallback.VisionEngineConfig(retries=2)
+    requests, clients, sleeps = [], [], []
+    real_client = httpx.Client
+
+    def handler(request):
+        requests.append(request)
+        status = statuses[len(requests) - 1]
+        if status == 200:
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": '{"rows":[]}'}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+            })
+        return httpx.Response(status, text="private provider diagnostic",
+                              headers={"Retry-After": retry_after} if retry_after else {})
+
+    def client(**kwargs):
+        clients.append(kwargs)
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr(vision_fallback.time, "sleep", sleeps.append)
+    result = vision_fallback.OpenRouterVLMEngine(config).analyze(b"png", 1, None, source_status="authorized")
+    assert result.outcome == expected
+    assert len(requests) == len(statuses)
+    assert len(clients) == 1
+    assert sleeps == waits
+    if expected == "ok":
+        assert result.tokens["total"] == 6
+    else:
+        assert result.fallback_reason == "provider returned " + expected.split("_")[1]
+
+
+def test_retry_rechecks_offline_gate(monkeypatch):
+    import httpx
+
+    _online(monkeypatch)
+    monkeypatch.setenv("PR_VISION_API_KEY", "unit-test-only")
+    requests = []
+    real_client = httpx.Client
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(503)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs:
+                        real_client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(vision_fallback.time, "sleep",
+                        lambda delay: monkeypatch.setenv("PR_OFFLINE_ONLY", "1"))
+    result = vision_fallback.OpenRouterVLMEngine().analyze(b"png", 1, None, source_status="authorized")
+    assert result.outcome == "offline_mode"
+    assert len(requests) == 1
+
+
+def test_transport_classifies_network_errors_but_exposes_programming_errors(monkeypatch):
+    import httpx
+
+    _online(monkeypatch)
+    monkeypatch.setenv("PR_VISION_API_KEY", "unit-test-only")
+    real_client = httpx.Client
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            raise httpx.ConnectTimeout("private endpoint detail", request=request)
+        raise TypeError("internal implementation defect")
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs:
+                        real_client(transport=httpx.MockTransport(handler), **kwargs))
+    engine = vision_fallback.OpenRouterVLMEngine()
+    result = engine.analyze(b"png", 1, None, source_status="authorized")
+    assert result.outcome == "transport_error"
+    assert result.fallback_reason == "ConnectTimeout"
+    assert len(requests) == 1
+    with pytest.raises(TypeError, match="internal implementation defect"):
+        engine.analyze(b"png", 1, None, source_status="authorized")
+    assert len(requests) == 2

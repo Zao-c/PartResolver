@@ -26,11 +26,7 @@ from .vision_payload import (
 # ---------------------------------------------------------------------------
 # Policy: every threshold, model, dpi and timeout in one place.
 # ---------------------------------------------------------------------------
-# Statuses worth retrying. 402 is here deliberately: this provider answers 402
-# when it declines to serve a request under load, not only when the balance is
-# empty. A page marked "unavailable" for that reason silently drops out of the
-# A/B comparison while the account is funded.
-RETRYABLE_STATUS = frozenset({402, 429, 502, 503, 504})
+RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 
 
 @dataclass(frozen=True)
@@ -40,20 +36,8 @@ class VisionEngineConfig:
     model: str = "qwen/qwen2.5-vl-72b-instruct"
     base_url: str = "https://openrouter.ai/api/v1/chat/completions"
     timeout_s: float = 90.0
-    # Enough room for a full BOM page, and no more than the key will fund.
-    # OpenRouter pre-authorises the WORST-CASE cost of a request (image tokens
-    # plus this ceiling) and answers 402 weight_exceeds_budget when that
-    # estimate passes the available credit -- even when credit remains.
-    # Measured on this host with the table prompt plus a cropped table image:
-    # 1100+ is refused, 1000 is served. A dense table still fits inside 1000,
-    # and a truncated answer is repaired by parse_model_json rather than lost.
-    # Raise PR_VISION_MAX_TOKENS when the key carries a bigger budget.
     max_tokens: int = 1000
-    # Upstream rate limits a burst of page calls; retry before declaring failure.
-    # 402 stays retryable because the provider also returns it transiently under
-    # load (observed alongside genuine budget refusals). The durable fix for the
-    # budget variant is the max_tokens ceiling above, not a retry; a page that
-    # still fails here is reported as unavailable, never as an empty read.
+    # Retry only transient HTTP responses; the cap bounds each backoff.
     retries: int = 3
     retry_backoff_s: float = 4.0
     retry_max_backoff_s: float = 20.0
@@ -521,49 +505,32 @@ class OpenRouterVLMEngine:
             ]}],
         }
         trust_env = not self.config.base_url.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        delay = self.config.retry_backoff_s
         try:
             with httpx.Client(trust_env=trust_env, timeout=self.config.timeout_s) as client:
-                response = client.post(
-                    self.config.base_url,
-                    headers={"Authorization": "Bearer " + key,
-                             "Content-Type": "application/json"},
-                    json=body,
-                )
-        except Exception as exc:  # a transport failure is an outcome, not a crash
+                for attempt in range(self.config.retries + 1):
+                    response = client.post(self.config.base_url, headers=headers, json=body)
+                    if response.status_code not in RETRYABLE_STATUS or attempt == self.config.retries:
+                        break
+                    wait = min(delay, self.config.retry_max_backoff_s)
+                    retry_after = response.headers.get("Retry-After")
+                    if retry_after and retry_after.isascii() and retry_after.isdecimal():
+                        if int(retry_after) > self.config.retry_max_backoff_s:
+                            break
+                        wait = max(wait, int(retry_after))
+                    time.sleep(wait)
+                    allowed, reason = check_egress_allowed("vision", source_status)
+                    if not allowed:
+                        return EngineResult(self.name, reason, fallback_reason="egress_refused: " + reason)
+                    delay = min(delay * 2, self.config.retry_max_backoff_s)
+        except httpx.RequestError as exc:
             return EngineResult(self.name, "transport_error",
-                                fallback_reason="%s: %s" % (type(exc).__name__, exc))
+                                fallback_reason=type(exc).__name__)
 
         if response.status_code != 200:
-            retryable = response.status_code in RETRYABLE_STATUS
-            if retryable and self.config.retries > 0:
-                attempt = 0
-                delay = self.config.retry_backoff_s
-                if response.status_code == 402:
-                    try:
-                        delay = max(delay, float(response.headers.get("Retry-After") or 0))
-                    except (TypeError, ValueError):
-                        delay = max(delay, self.config.retry_max_backoff_s)
-                while attempt < self.config.retries and retryable:
-                    time.sleep(delay)
-                    attempt += 1
-                    try:
-                        with httpx.Client(trust_env=trust_env,
-                                          timeout=self.config.timeout_s) as client:
-                            response = client.post(
-                                self.config.base_url,
-                                headers={"Authorization": "Bearer " + key,
-                                         "Content-Type": "application/json"},
-                                json=body,
-                            )
-                    except Exception as exc:
-                        return EngineResult(self.name, "transport_error",
-                                            fallback_reason="%s: %s" % (type(exc).__name__, exc))
-                    retryable = response.status_code in RETRYABLE_STATUS
-                    delay = min(delay * 2, self.config.retry_max_backoff_s)
-            if response.status_code != 200:
-                return EngineResult(self.name, "http_%d" % response.status_code,
-                                    fallback_reason="provider returned %d: %s"
-                                    % (response.status_code, response.text[:200]))
+            return EngineResult(self.name, "http_%d" % response.status_code,
+                                fallback_reason="provider returned %d" % response.status_code)
 
         try:
             payload = response.json()
@@ -869,25 +836,11 @@ def resolve_source_status_for_path(pdf_path, registry_path=None):
 
 
 def check_egress_allowed(channel, source_status=None):
-    """Delegate to the one outbound gate shared with text and ChatBI.
-
-    Imported lazily, like the observability helper, so this module still imports
-    on its own.
-
-    Public hardening: this used to answer ``(True, "runtime_unavailable")`` when
-    the runtime package could not be imported, which made the one condition under
-    which the safety module is missing also the one condition under which
-    everything is allowed. An unreachable gate now refuses, and so does any
-    unexpected error raised while loading it -- a gate that cannot be consulted
-    is not a gate that passed.
-    """
+    """Fail closed if the shared outbound gate is unavailable."""
     try:
         from runtime.model_routing import check_egress_allowed as gate
-    except Exception:  # ImportError, or any import-time failure: refuse.
-        return False, "runtime_unavailable"
-    try:
         return gate(channel, source_status)
-    except Exception:  # the gate itself failed; never turn that into consent
+    except Exception:
         return False, "runtime_unavailable"
 
 
