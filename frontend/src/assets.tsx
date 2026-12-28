@@ -1,6 +1,7 @@
+import { FieldTable as Table } from "./FieldTable";
 import { StockStatusTag } from "./business-status";
 import { useState, type FormEvent } from "react";
-import { Alert, Button, Descriptions, Input, InputNumber, Table, Tag } from "antd";
+import { Alert, Button, Descriptions, Input, InputNumber, Tag } from "antd";
 import { Link, useParams } from "react-router-dom";
 import { drawingUrl, isCitable, useResource, type Row } from "./api";
 import { LoadState, Title, usePrincipal } from "./shared";
@@ -65,7 +66,7 @@ export function Assets() {
     <Title name="设备与备件" description="核对设备配置、改装记录和备件库存。" />
     <section className="surface business-panel">
       <div className="panel-head"><h2>设备资产</h2><Tag color="blue">演示资产</Tag></div>
-      <Input className="business-search" aria-label="搜索设备" placeholder="搜索设备编号、序列号或名称" value={filter} onChange={event => setFilter(event.target.value)} />
+      <Input allowClear className="business-search" aria-label="搜索设备" placeholder="搜索设备编号、序列号或名称" value={filter} onChange={event => setFilter(event.target.value)} />
       <LoadState {...assets} />
       {assets.data && <Table<Asset> rowKey="asset_id" size="small" pagination={false} scroll={{ x: 580 }}
         locale={{ emptyText: "没有符合条件的资产" }}

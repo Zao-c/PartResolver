@@ -1,5 +1,6 @@
+import { FieldTable as Table } from "./FieldTable";
 import { useState, type FormEvent } from "react";
-import { Alert, Button, Empty, Input, Table, Tag, Timeline } from "antd";
+import { Alert, Button, Empty, Input, Tag, Timeline } from "antd";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useResource } from "./api";
 import { LoadState, Title, usePrincipal } from "./shared";
@@ -58,7 +59,7 @@ export function AuditCatalogue() {
     <Title name="审计中心" description="按维修单、需求或工单编号回查操作和证据。" />
     <section className="surface business-panel">
       <AuditSearchForm key={reference} reference={reference} onSearch={search} />
-      <LoadState {...rows} />
+      {rows.error && "status" in rows.error && rows.error.status===403 ? <Alert showIcon type="warning" title="当前身份无权读取维修审计" description="如需演示，请在顶部身份菜单选择审计员。服务端会重新核验权限。" /> : <LoadState {...rows} />}
       {rows.data && <Table<CaseRow> size="small" rowKey="case_id" dataSource={rows.data.items} scroll={{ x: 600 }}
         locale={{ emptyText: reference ? "没有匹配的业务编号" : "暂无维修审计记录" }}
         pagination={{ current: rows.data.page, total: rows.data.total, pageSize: rows.data.page_size,

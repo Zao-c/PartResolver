@@ -7,6 +7,7 @@ const artifacts = resolve("../.artifacts/pr-fullstack-pr2");
 const output = resolve("../output/playwright");
 async function upload(page: Page, title: string, edition: string, filename: string) {
   await page.goto("/documents");
+  await page.locator(".upload-card summary").click();
   await page.getByLabel("文档标题").fill(title);
   await page.getByLabel("版次", { exact: true }).fill(edition);
   await page.getByLabel("PDF 文件").setInputFiles(resolve(artifacts, "fixture", filename));

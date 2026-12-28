@@ -128,7 +128,7 @@ function ChatPanel() {
   const draftEdited = Boolean(snapshot && question.trim() !== snapshot.submittedQuestion);
   const modeEdited = Boolean(snapshot && dryRun !== snapshot.submittedDryRun);
 
-  return <section className="surface chatbi-panel">
+  return <section id="chat-input" className="surface chatbi-panel">
     <div className="panel-head"><h2>受控 ChatBI</h2><span className="meta">站点范围由服务端角色决定</span></div>
     <div className="p4-actions" aria-label="问数示例">
       {chatExamples.map(example => <Button key={example.label} disabled={request.loading}
@@ -184,7 +184,7 @@ function RagPanel() {
   // 引用只认「作答」状态：拒答/依据不足一律渲染 0 条，不残留上一条的引用。
   const citations = request.data && request.data.status === "answered" ? request.data.citations.filter(Boolean) : [];
 
-  return <section className="surface selection-panel">
+  return <section id="selection-input" className="surface selection-panel">
     <div className="panel-head"><h2>选型追问</h2></div>
     <div className="p4-actions" aria-label="选型示例">
       {ragExamples.map(example => <Button key={example.label} disabled={request.loading}
@@ -229,6 +229,7 @@ function RagPanel() {
 export function ControlledQuestions() {
   return <div className="page p4-demo questions-workbench">
     <Title name="受控问数与选型" description="SQL 审计 / 选型证据" />
+    <nav className="question-jump" aria-label="问数与选型导航"><a href="#chat-input">库存问数</a><a href="#selection-input">选型追问</a></nav>
     <div className="questions-layout"><ChatPanel /><RagPanel /></div>
   </div>;
 }

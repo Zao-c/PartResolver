@@ -28,7 +28,7 @@ if str(APP_DIR.parent) not in sys.path:
 
 from workbench import adapters, audit_api, p3_api, product_audit  # noqa: E402
 from partresolver import config as pr_config  # noqa: E402
-from partresolver import document_import  # noqa: E402
+from partresolver import catalogue, document_import  # noqa: E402
 from runtime import model_routing, observability  # noqa: E402
 
 STATIC_DIR = HERE / "static"
@@ -354,6 +354,11 @@ class Handler(BaseHTTPRequestHandler):
         adapters.require_permission(principal, permission)
         return principal
 
+    def _catalogue_role(self, query):
+        if runtime_mode() != RUNTIME_AUTHORIZED or not self._is_local_request():
+            raise document_import.Problem("local_only", "受控图册仅在授权本机模式开放", 403)
+        self._document_role(query, "check:approve")
+
     def _document_get(self, path, query):
         principal = self._document_role(query)
         service = self.server.state.imports
@@ -608,10 +613,36 @@ class Handler(BaseHTTPRequestHandler):
                 query.get("version"), principal)})
 
         if path == "/api/search":
+            if query.get("scope") == "local_catalogue":
+                self._catalogue_role(query)
+                result = catalogue.lookup(query.get("text", ""), query.get("version"),
+                                          query.get("configuration"), query.get("offset", "0"),
+                                          assembly=query.get("assembly", ""),
+                                          parent_group=query.get("parent_group", ""),
+                                          parent_position=query.get("parent_position", ""),
+                                          drawing=query.get("drawing", ""),
+                                          section_mode=query.get("section_mode", "exact"),
+                                          section=query.get("section", ""),
+                                          position=query.get("position", ""), pdf_page=query.get("pdf_page", ""))
+                return self._send(200, {"ok": True, "result": result})
             return self._send(200, {"ok": True, "result": adapters.search_candidates(
                 query.get("text", ""), query.get("configuration"),
                 query.get("version"), principal,
                 asset_id=query.get("asset_id"), store_path=store)})
+
+        if path == "/api/product/local-catalogues":
+            self._catalogue_role(query)
+            return self._send(200, {"ok": True, "result": catalogue.versions()})
+
+        if path == "/api/product/local-catalogues/compare":
+            self._catalogue_role(query)
+            from partresolver.compare_sheets import compare
+            return self._send(200, {"ok": True, "result": compare(query.get("version"), query.get("rows", ""))})
+
+        if path == "/api/product/local-catalogues/page":
+            self._catalogue_role(query)
+            png = catalogue.evidence(query.get("version"), query.get("row"))
+            return self._send(200, png, "image/png")
 
         if path == "/api/bom":
             return self._send(200, {"ok": True, "result": adapters.bom_rows(

@@ -1,5 +1,6 @@
+import { FieldTable as Table } from "./FieldTable";
 import { useRef, useState } from "react";
-import { Alert, Button, Descriptions, Input, Modal, Select, Table, Tag } from "antd";
+import { Alert, Button, Descriptions, Input, Modal, Select, Tag } from "antd";
 import { Link, useParams } from "react-router-dom";
 import { api, useResource, type Identity, type RequestDetail, type RequestRecord } from "./api";
 import { LoadState, Title, usePrincipal } from "./shared";
@@ -26,17 +27,17 @@ export function WorkOrders() {
   const principal = usePrincipal();
   const [selection, setSelection] = useState({ status: "", page: 1 });
   const queue = useResource<Queue>("product/requests", { ...selection, principal });
-  return <div className="page">
+  return <div className="page business-page">
     <Title name="业务工单" description={principal === "auditor:demo" ? "查看演示申请及回执。" : "处理和查看当前身份创建的备件申请。"} />
     <section className="surface business-panel">
-      <div className="panel-head"><h2>备件申请队列</h2>
+      <div className="panel-head"><h2>备件申请队列 {queue.data && <span className="count">{queue.data.total}</span>}</h2>
         <Select aria-label="申请状态" style={{ minWidth: 128 }} value={selection.status}
           options={[{ value: "", label: "全部状态" }, ...Object.entries(requestStatuses).map(([value, [label]]) => ({ value, label }))]}
           onChange={status => setSelection({ status, page: 1 })} />
       </div>
       <LoadState {...queue} />
       {queue.data && <Table<QueueItem> rowKey="request_id" size="small" dataSource={queue.data.items}
-        locale={{ emptyText: "此状态下暂无备件申请" }} scroll={{ x: 690 }}
+        locale={{ emptyText: selection.status ? <Button type="link" onClick={()=>setSelection({status:"",page:1})}>此状态下暂无申请，查看全部</Button> : <span>此状态下暂无备件申请　<Link to="/assistant">查找备件</Link></span> }} scroll={{ x: 690 }}
         pagination={{ current: queue.data.page, total: queue.data.total, pageSize: queue.data.page_size,
           showSizeChanger: false, onChange: page => setSelection(old => ({ ...old, page })) }}
         columns={[

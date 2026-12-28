@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { api, citesRow, useResource, type AssemblyLink, type Catalogue, type Draft, type Drawing, type Preview, type Row, type Scope, type Sheet } from "./api";
 import { AssemblyHierarchy, BatchDrawingCheck, DrawingCandidates } from "./drawing-review";
 import { LoadState, Title, usePrincipal } from "./shared";
+import "./lookup.css";
 
 const editions = [{ value: "issue-B", label: "Issue B" }, { value: "2003", label: "2003" }];
 const BOM_PAGE_SIZE = 60;
@@ -31,6 +32,18 @@ function Viewport({ sheet, layer, position, pick }: { sheet: Sheet; layer?: Laye
   const box = layer?.box;
   const canDraw = decoded && layer;
   const fittedWidth = Math.min(size.width, size.height * sheet.width / sheet.height);
+  function focusPosition() {
+    if (!box) return;
+    const scale = 3;
+    const cx = (box[0] + box[2]) / 2;
+    const cy = (box[1] + box[3]) / 2;
+    // Map the verified PDF rectangle into the centered, fitted image.
+    setZoom(scale);
+    setPan({
+      x: (0.5 - (cx-x)/(right-x)) * fittedWidth * scale,
+      y: (0.5 - (cy-y)/(bottom-y)) * fittedWidth * sheet.height / sheet.width * scale,
+    });
+  }
   return <>
     <div className="canvas" ref={element} data-testid="canvas" tabIndex={0} aria-label="图纸画布，方向键平移"
       onKeyDown={event => {
@@ -67,6 +80,7 @@ function Viewport({ sheet, layer, position, pick }: { sheet: Sheet; layer?: Laye
       <output aria-label="缩放比例">{Math.round(zoom * 100)}%</output>
       <Button aria-label="放大" icon={<PlusOutlined />} onClick={() => updateZoom(0.25)} />
       <Button icon={<AimOutlined />} onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>适合窗口</Button>
+      {decoded && box && <Button onClick={focusPosition}>聚焦位号</Button>}
     </div>
   </>;
 }
@@ -129,6 +143,7 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
   const principal = usePrincipal();
   const navigate = useNavigate();
   const { assembly } = useParams();
+  useEffect(() => { window.scrollTo(0, 0); }, [assembly]);
   const [params, setParams] = useSearchParams();
   const version = params.get("version") || "issue-B";
   const configuration = params.get("configuration") || "630451-0200";
@@ -248,8 +263,11 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
       {assembly && <span className="version-chip">装配 {assembly}</span>}
     </div>
     <LoadState {...catalog} /><LoadState {...list} />
-    <div className="review-grid">
-      <aside className="surface assemblies">
+    {assembly && <nav className="drawing-jumps" aria-label="审图快捷入口">
+      <a href="#sheet">看图</a><a href="#part-info">物料详情</a><a href="#bom-lines">BOM 明细</a><a href="#assembly-list">换装配</a>
+    </nav>}
+    <div className={"review-grid"+(assembly ? " has-assembly" : "")}>
+      <aside id="assembly-list" className="surface assemblies">
         <div className="panel-head"><h2>装配与物料</h2>
           <BatchDrawingCheck key={[principal, version, configuration].join("/")} scope={scope}
             assemblies={visibleAssemblies.map(item => item.assembly_number)} openAssembly={chooseAssembly} />
@@ -274,7 +292,7 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
         </div>
       </aside>
       <div className="review-center">
-        <section className="surface sheet-panel">
+        <section id="sheet" className="surface sheet-panel">
           <div className="panel-head"><h2>原厂资料</h2>{sheetReady && <Tag color="green" className="mono">第 {sheet?.page} 页 · 版次已核验</Tag>}</div>
           {assembly && list.data && !inConfig && <Alert type="warning" title="此装配不在当前配置与版次中" />}
           {entry && bom.data && !row && <Alert type="warning" title="旧引用不在当前范围，请从装配和 BOM 重新选位。" />}
@@ -290,6 +308,8 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
                 setPreview(previous => ({ key: previewKey, sequence: (previous?.sequence ?? 0) + 1 }));
               }}>预览引线</Button>}
             </div>
+            {row && <div className="active-part"><strong>位号 {row.bom_position || "—"}</strong><span>{row.part_number}</span>
+              <a href="#bom-lines">核对明细 ↓</a></div>}
             <DrawingCandidates drawing={drawing.data} selected={candidatePage}
               inspect={value => update({ sheet: "drawing", candidate: String(value) })} />
             {!page || !canRender ? <Alert type="warning" title="无法唯一核验该图面，请回查证据并人工核对。" /> : null}
@@ -305,7 +325,7 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
             </div>}
           </>}
         </section>
-        <section className="surface bom-panel" ref={table} data-testid="bom-panel">
+        <section id="bom-lines" className="surface bom-panel" ref={table} data-testid="bom-panel">
           <div className="panel-head"><h2>BOM 明细</h2><span>{bom.data?.row_count ?? 0} 行</span></div>
           <Input aria-label="筛选 BOM" placeholder="筛选位号、料号或描述" value={bomFilter} onChange={event => setBomFilter(event.target.value)} />
           <LoadState {...bom} />
@@ -323,7 +343,7 @@ export function DrawingWorkspace({ canApprove }: { canApprove: boolean }) {
             ]} />
         </section>
       </div>
-      <aside className="surface inspector">
+      <aside id="part-info" className="surface inspector">
         <div className="panel-head"><h2>物料详情</h2></div>
         {!row ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择一条 BOM 行查看证据" /> :
           <><div className="part-card"><span className="meta">当前定位料号</span><h3>{row.part_number}</h3><span>{row.bom_position} · {version}</span></div>

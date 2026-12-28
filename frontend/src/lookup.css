@@ -1,0 +1,52 @@
+.product .compact-history, .drawing-jumps { display:none }
+.product .chat-intro .lookup-symbol { justify-self:start; padding:12px; border-radius:14px; background:#e4f2ff; color:#1262af; font-size:24px }
+.product .chat-intro .ant-btn { justify-content:flex-start; border-radius:9px }
+.product .chat-main .messages { background:linear-gradient(#f6f9fe,#fff 55%); gap:24px }
+.product .messages .turn { margin-inline:auto; width:min(100%,740px); flex:none }
+.product .turn > .ant-bubble .ant-bubble-content { background:#164d87; color:white; border-radius:15px 15px 3px 15px }
+.product .answer .ant-bubble-content { color:#142339; background:none; padding:0; font-size:15px; font-weight:600 }
+.product .answer { margin-top:20px }
+.product .answer-body { max-width:540px; display:grid; grid-template-columns:minmax(0,1fr); margin-top:9px }
+.answer-body .tools { order:1; color:#51657b; font-size:12px; cursor:pointer }
+.lookup-choice { width:100%; min-height:56px; display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:14px; padding:9px 14px;
+  font:13px/1.5 var(--mono); text-align:left; color:#364f69; background:#fff; border:1px solid #d2dfea; border-radius:10px; overflow-wrap:anywhere }
+.lookup-choice strong { background:#eaf3ff; color:#114f91; padding:4px 8px; border-radius:6px; font-weight:650 }
+.lookup-choice small { display:block; color:#5b6d81; font-size:12px }
+.lookup-choice:not(:disabled):is(:hover,:focus-visible) { background:#f4f9ff; border-color:#4389d0; cursor:pointer }
+.lookup-choice:disabled { opacity:.62 }
+.product .review-grid { gap:12px }
+.product .review-center { grid-template-columns:minmax(0,1fr) }
+.review-grid .surface { min-width:0; scroll-margin-top:72px }
+.review-grid .surface > .panel-head { border-radius:12px 12px 0 0; background:white; padding:9px 10px }
+.review-grid .part-card { padding:12px; border-radius:8px; color:#0d4677; border:0; background:#eaf3ff }
+.review-grid .part-card h3 { font-size:18px }
+.review-grid .canvas { border-radius:8px; height:clamp(320px,52vh,800px); background-color:#eaf0f7 }
+.active-part { display:flex; flex-wrap:wrap; align-items:center; gap:10px; background:#142f50; color:#fff; padding:8px 12px; border-radius:7px; margin-bottom:6px; font:13px var(--mono) }
+.active-part strong { color:#ffcc91 }
+.active-part a { color:#bee3ff; margin-left:auto }
+.review-grid .canvas-tools { flex-wrap:wrap }
+.review-grid .canvas-tools .ant-btn { height:34px }
+@media(max-width:680px) {
+  .product .chat-history { display:flex; gap:8px; align-items:center }
+  .product .chat-history > button { width:auto }
+  .product .chat-history :is(h2,.ant-conversations) { display:none }
+  .product .compact-history { display:inline-flex; min-width:0; flex:1 }
+  .product .chat-scope { display:grid; grid-template-columns:auto minmax(0,1fr); padding:8px 10px }
+  .product .chat-scope .ant-select:last-child { grid-column:1/-1 }
+  .product .chat-main .messages { padding:12px; max-height:48dvh }
+  .lookup-choice { gap:8px; padding-inline:8px }
+  .lookup-choice strong { padding-inline:6px }
+  .drawing-jumps { display:flex; justify-content:space-between; gap:4px; margin-bottom:6px }
+  .drawing-jumps a { padding:9px 6px; color:#125087; font-weight:600 }
+  .drawing-page .drawing-scope { margin-bottom:0; gap:6px; justify-content:space-between }
+  .drawing-page .drawing-scope label { flex-direction:column; align-items:start; font-size:12px }
+  .drawing-page .drawing-scope .version-chip { flex-basis:100%; text-align:center }
+  .has-assembly .review-center { display:contents }
+  .has-assembly .sheet-panel { order:-3 }
+  .has-assembly .inspector { order:-2 }
+  .has-assembly .bom-panel { order:-1 }
+  .review-grid .canvas { height:clamp(240px,33dvh,350px) }
+  .review-grid .canvas-tools .ant-btn { height:40px; min-width:40px; padding-inline:8px }
+  .active-part { font-size:12px; gap:6px; padding:8px }
+  .sheet-tabs .ant-btn { min-height:38px; padding-inline:10px }
+}

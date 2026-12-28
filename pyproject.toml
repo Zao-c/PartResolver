@@ -32,7 +32,7 @@ postgres = [
 ]
 # Compatibility names for existing installation commands.
 eval = []
-vision = []
+vision = ["numpy>=1.23", "scipy>=1.10"]
 
 [tool.setuptools.packages.find]
 # The packages live one level down, so `where` is backend/ and the discovered

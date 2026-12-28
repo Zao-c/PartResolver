@@ -135,7 +135,42 @@ def _cell(row, column):
 
 def _looks_like_bom_page(text: str) -> bool:
     """A BOM sheet prints the ruled table headers; a drawing sheet does not."""
-    return all(marker in text for marker in BOM_HEADER_MARKERS)
+    flat = " ".join(text.split())
+    return all(marker in flat for marker in BOM_HEADER_MARKERS)
+
+
+def _table_rows(sheet):
+    """Split parallel tables before grouping by baseline; keep original page boxes."""
+    lines = _page_lines(sheet)
+    words = sheet.get_text("words")
+    for pos in sorted((w for w in words if w[4] == "Pos"), key=lambda w: w[1]):
+        header = sorted((w[0], w[4]) for w in words if abs(w[1] - pos[1]) <= ROW_TOLERANCE)
+        starts = [x for x, label in header if label == "Pos"]
+        tables = []
+        for left, right in zip(starts, starts[1:] + [float("inf")]):
+            fields = {label: x for x, label in header if left <= x < right}
+            required = ("Part", "UN", "Qty", "Description")
+            if not all(k in fields for k in required):
+                break
+            if not left < fields["Part"] < fields["UN"] < fields["Qty"] < fields["Description"]:
+                break
+            anchors = [(left, "pos"), (fields["Part"], "part_number"),
+                       (fields["UN"], "unit"), (fields["Qty"], "quantity"),
+                       (fields["Description"], "description")]
+            if "SP" in fields:
+                anchors.append((fields["SP"], "sp"))
+            if "Page" in fields:
+                anchors.append((fields["Page"], "page_no"))
+            cells = []
+            for line in lines:
+                x, y = line["bbox"][:2]
+                if left - 4 <= x < right - 4 and y > pos[1] + ROW_TOLERANCE:
+                    column = min(anchors, key=lambda a: abs(x - a[0]))[1]
+                    cells.append(dict(line, column=column))
+            tables.extend(_group_rows(cells))
+        else:
+            return tables
+    return _group_rows(lines)
 
 
 def _row_record(row, page_number: int, notes: list) -> dict | None:
@@ -197,7 +232,7 @@ def extract_sheet(sheet, page_number):
                     reason="page does not print the BOM table headers %s" % (BOM_HEADER_MARKERS,))
     notes = []
     lines = []
-    for row in _group_rows(_page_lines(sheet)):
+    for row in _table_rows(sheet):
         record = _row_record(row, page_number, notes)
         if record is not None:
             lines.append(record)

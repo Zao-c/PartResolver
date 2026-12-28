@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from . import config
@@ -18,6 +19,7 @@ from . import config
 _ALLOWED = ("authorized",)
 
 REGISTRY_PATH = config.FIXTURES / "source_registry.synthetic.json"
+LOCAL_CATALOGUES = config.ROOT / "data/private/local_catalogues.json"
 
 
 class SourceNotAuthorized(PermissionError):
@@ -33,6 +35,26 @@ def load_registry(path=None) -> dict:
         for item in registry["entries"]:
             if item.get("kind") == "industrial_manual_pdf":
                 item["path"] = config.manual_path(item["path"]).relative_to(config.ROOT).as_posix()
+        if (os.environ.get("PR_RUNTIME_MODE","").strip().lower() == "authorized"
+                and LOCAL_CATALOGUES.is_file()):
+            entries = registry["entries"]
+            for item in json.loads(LOCAL_CATALOGUES.read_text(encoding="utf-8-sig"))["entries"]:
+                local_path = (config.ROOT / item["path"]).resolve()
+                if (item.get("kind") != "industrial_manual_pdf"
+                        or not item.get("catalogue_version") or not item.get("sha256")
+                        or not local_path.is_relative_to(config.ROOT / "data/private")
+                        or local_path.suffix.lower() != ".pdf"
+                        or any(e["source_id"] == item["source_id"]
+                               or e.get("catalogue_version") == item["catalogue_version"]
+                               or e.get("sha256") == item["sha256"]
+                               or (config.ROOT / (e.get("path") or "")).resolve() == local_path
+                               for e in entries)):
+                    raise SourceNotAuthorized("invalid or duplicate local catalogue")
+                # Local opt-in can never grant redistribution, demo or model access.
+                permissions = {k:item.get("permissions",{}).get(k,"denied")
+                               for k in ("read_local","index")}
+                entries.append(dict(item, permissions=dict(permissions, public_demo="denied",
+                                    redistribution="denied",model_processing="denied")))
     return registry
 
 

@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Select, Spin } from "antd";
 import { Bubble, Conversations, Sender } from "@ant-design/x";
-import { FileTextOutlined, PlusOutlined } from "@ant-design/icons";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { FileTextOutlined, PlusOutlined, RightOutlined, SearchOutlined } from "@ant-design/icons";
+import "./lookup.css";
+import {conversationKey, readSessions} from "./conversation-store";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, drawingUrl, citesRow, useResource, type Catalogue, type Choice, type Row, type Scope, type Search } from "./api";
 import { LoadState, ReadinessNotice, Title, usePrincipal, useReadiness } from "./shared";
 
@@ -10,9 +12,7 @@ type Turn = { id: string; text: string; scope: Scope; quantity?: number; answer?
 type Conversation = { id: string; title: string; turns: Turn[] };
 const options = [{ value: "issue-B", label: "Issue B" }, { value: "2003", label: "2003" }];
 const starters = ["帮我查一下料号 359241-0228，在哪些位置使用？", "进料机构更换垫圈 495765-0000 位号 100"];
-function saved(key: string): Conversation[] {
-  try { return JSON.parse(sessionStorage.getItem(key) || "[]"); } catch { return []; }
-}
+
 function summary(turn: Turn) {
   if (turn.error) return turn.error;
   if (turn.chosen) return "已核对该物料的版次和原页证据。";
@@ -49,12 +49,18 @@ function parseRequestedQuantity(text: string): { quantity?: number; invalid?: st
 }
 export function Assistant() {
   const principal = usePrincipal();
-  const storage = "pr-conversations:" + principal;
+  const storage = conversationKey(principal);
   const { sessionId } = useParams();
   const navigate = useNavigate();
-  const [sessions, setSessions] = useState(() => saved(storage));
+  const [sessions, setSessions] = useState(() => readSessions<Conversation>(storage));
   const active = sessions.find(session => session.id === sessionId);
-  const [input, setInput] = useState("");
+  const messages = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const feed = messages.current;
+    if (feed) feed.scrollTop = feed.scrollHeight;
+  }, [active?.turns]);
+  const { state } = useLocation();
+  const [input, setInput] = useState((): string => !sessionId && state?.principal === principal && typeof state.draft === "string" ? state.draft : "");
   const [version, setVersion] = useState("issue-B");
   const [configuration, setConfiguration] = useState("630451-0200");
   const [asset, setAsset] = useState("");
@@ -93,9 +99,9 @@ export function Assistant() {
   // `held`. The field itself keeps showing the same value, which is what makes
   // "草稿保留" observable while recovery offers a one-click send.
   useEffect(() => {
-    if (!disabledSend || !input.trim()) return;
+    if (!disabledSend || !input.trim() || (readiness.loading && !catalog.error) || catalog.loading) return;
     setHeld(input.trim());
-  }, [disabledSend, input]);
+  }, [disabledSend, input, readiness.loading, catalog.loading, catalog.error]);
   const activeScope = scopeOf(scope);
   const lastAnswer = [...(active?.turns || [])].reverse().find(turn => turn.answer && scopeOf(turn.scope) === activeScope);
   const candidates = lastAnswer?.answer?.candidates || [];
@@ -157,7 +163,18 @@ export function Assistant() {
   function openConfirm(row: Row, turn: Turn) {
     navigate(confirmUrl(row, turn));
   }
-  async function ask(text: string) {
+  // Only consume an explicit home search once. Never send an edited or recovered draft.
+  const pendingSearch = useRef(Boolean(state?.search && input && !sessionId));
+  useEffect(() => {
+    if (!pendingSearch.current) return;
+    if (input !== state?.draft || configuration !== "630451-0200" || version !== "issue-B" || asset || held || catalog.error || catalogueMissing || readiness.readiness?.ok === false) {
+      pendingSearch.current = false;
+    } else if (canSearch) {
+      pendingSearch.current = false;
+      void ask(input, true);
+    }
+  }, [input, canSearch, version, configuration, asset, held, catalog.error, catalogueMissing, readiness.readiness, state]);
+  async function ask(text: string, replace = false) {
     if (!text.trim() || busy) return;
     // A missing directory used to make this a silent return: the composer looked
     // usable, Enter did nothing, and the typed text vanished. Hold the draft and
@@ -180,7 +197,7 @@ export function Assistant() {
     setInput(""); setHeld("");
     setSessions(list => active ? list.map(item => item.id === id ? { ...item, turns: [...item.turns, turn] } : item)
       : [{ id, title: text.trim().slice(0, 26), turns: [turn] }, ...list]);
-    if (!active) navigate("/assistant/" + id);
+    if (!active) navigate("/assistant/" + id, {replace});
     if (follow || parsedQty.invalid) return;
     if (picked) {
       // Typed position: run the same selection the button runs, then prefill.
@@ -213,11 +230,14 @@ export function Assistant() {
         onRetry={() => { readiness.retry(); catalog.retry(); }}
         note={held ? "已保留草稿：「" + held.slice(0, 26) + "」，恢复后可由“发送草稿”一键发出。" : undefined} />
     : null;
-  return <div className="page assistant-page"><Title name="AI 助手" description="查找备件、澄清位号并回到原厂资料。" />
+  return <div className="page assistant-page"><Title name="查件助手" />
     <div className="chat-layout surface">
       <aside className="chat-history">
         <Button icon={<PlusOutlined />} block onClick={() => changeSession()}>新建会话</Button>
-        <h2>会话</h2>
+        {!!sessions.length && <Select className="compact-history" aria-label="切换会话" placeholder="历史会话"
+          value={active?.id} onChange={changeSession}
+          options={sessions.map(item => ({value:item.id,label:item.title}))} />}
+        {sessions.length>0 && <h2>会话</h2>}
         <Conversations items={sessions.map(item => ({ key: item.id, label: <span className="mono">{item.title}</span> }))}
           activeKey={sessionId} onActiveChange={changeSession} />
       </aside>
@@ -232,9 +252,9 @@ export function Assistant() {
         </div>
         <LoadState {...catalog} />
         {notice}
-        <div className="messages" aria-live="polite">
-          {!active?.turns.length && <div className="chat-intro"><h2>今天要查哪件备件？</h2>
-            <p>输入料号或维修描述。遇到多个位号时，助手会先请你选定位置。</p>
+        <div className="messages" ref={messages} aria-live="polite">
+          {!active?.turns.length && <div className="chat-intro"><SearchOutlined className="lookup-symbol"/><h2>按料号或故障描述查找</h2>
+            <p>请先核对上方版次和配置。也可以直接试查以下示例。</p>
             {starters.map(text => <Button className="mono" key={text} disabled={!canSearch} onClick={() => ask(text)}>{text}</Button>)}
             {disabledSend && <p className="meta">备件目录未就绪，示例按钮已停用；已输入的文本会原样保留。</p>}
           </div>}
@@ -248,10 +268,14 @@ export function Assistant() {
                 {turn.answer?.tool_calls?.length ? <details className="tools"><summary>工具调用状态</summary>
                   {turn.answer.tool_calls.map((tool, i) => <div key={i}>{tool.tool === "search_candidates" ? "检索备件候选" : tool.tool} · {tool.ok ? "完成" : "失败"}</div>)}
                 </details> : null}
-                {turn.answer?.position_options?.map(choice => <Button className="mono" key={choice.assembly_number + choice.bom_position}
-                  disabled={busy || disabledSend} onClick={() => select(turn, choice)}>{choice.bom_position} · 装配 {choice.assembly_number}</Button>)}
-                {turn.answer?.candidates?.map(row => <Button className="mono" key={row.occurrence_id} disabled={busy || disabledSend}
-                  onClick={() => select(turn, row, row)}>{row.part_number} · 位号 {row.bom_position}</Button>)}
+                {turn.answer?.position_options?.map(choice => <button className="lookup-choice" key={choice.assembly_number + choice.bom_position}
+                  aria-label={choice.bom_position+" · 装配 "+choice.assembly_number}
+                  disabled={busy || disabledSend} onClick={() => select(turn, choice)}>
+                  <strong>{choice.bom_position}</strong><span>装配 {choice.assembly_number}</span><RightOutlined aria-hidden/></button>)}
+                {turn.answer?.candidates?.map(row => <button className="lookup-choice" key={row.occurrence_id} disabled={busy || disabledSend}
+                  aria-label={row.part_number+" · 位号 "+row.bom_position}
+                  onClick={() => select(turn, row, row)}><strong>{row.part_number}</strong>
+                  <span>位号 {row.bom_position}<small>装配 {row.assembly_number} · BOM 第 {row.pdf_page} 页</small></span><RightOutlined aria-hidden/></button>)}
                 {turn.chosen && <div className="citation">
                   <FileTextOutlined /><div><strong className="mono">{turn.chosen.part_number} · {turn.chosen.bom_position}</strong>
                     <div><Link to={confirmUrl(turn.chosen, turn)}>打开装配图</Link><Link className="mono" to={confirmUrl(turn.chosen, turn, "bom")}>BOM 第 {turn.chosen.pdf_page} 页</Link></div>
@@ -268,7 +292,7 @@ export function Assistant() {
           action={<Button size="small" onClick={() => ask(held)}>发送草稿</Button>} />}
         <div className="composer">{/* A disabled Sender is still controlled: the value stays
            rendered, so a draft typed before the outage remains visible while sending is refused. */}
-        <Sender value={input} onChange={setInput} disabled={disabledSend}
+        <Sender value={input} onChange={value=>{setInput(value); if(!disabledSend) setHeld("");}} disabled={disabledSend}
           onSubmit={(message) => ask(typeof message === "string" && message ? message : input)}
           placeholder={disabledSend ? "备件目录未就绪：已输入内容会保留，恢复后可发送" : "输入料号、位号或维修描述"} loading={busy} onCancel={cancelPending} /></div>
       </section>

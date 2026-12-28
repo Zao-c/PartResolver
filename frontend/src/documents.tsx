@@ -1,11 +1,13 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { Alert, Button, Empty, Input, Pagination, Select, Table, Tag } from "antd";
+import { FieldTable as Table } from "./FieldTable";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Alert, Button, Input, Pagination, Select, Tag } from "antd";
 import { FilePdfOutlined, SearchOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, useResource, type Catalogue, type Overview, type Row } from "./api";
 import { bomUrl, documentPath, documentUrl, parseErrors, states, uploadDocument, type DocumentDetail,
   type ImportedVersion, type ParsedRow } from "./document-api";
 import { LoadState, Title, usePrincipal } from "./shared";
+import { CatalogueLookup } from "./catalogue-lookup";
 
 const PdfViewer = lazy(() => import("./pdf-viewer"));
 const active = (item?: ImportedVersion) => item?.status === "queued" || item?.status === "running";
@@ -49,8 +51,15 @@ export function DocumentCenter() {
   }
   return <div className="page docs-page">
     <Title name="文档中心" description="管理授权资料的版本、解析任务与原页证据。" />
-    {profile.data?.current.permissions.includes("check:approve") && <section className="surface docs-card upload-card">
-      <div><h2><UploadOutlined /> 导入 PDF</h2><p>每份最多 20 MiB、100 页。同一标题下用不同版次登记修订资料。</p></div>
+    <section className="surface docs-card manual-rack"><div className="panel-head"><h2>受控手册</h2></div>
+      <LoadState {...catalogue} />
+      {catalogue.data?.documents.map(doc => <Link className="list-row" key={doc.document_version_id} to={"/drawings?version=" + doc.issue}>
+        <span><FilePdfOutlined /> {doc.document_id}</span><span className="version-chip">{doc.issue} · 授权单页</span>
+      </Link>)}
+    </section>
+    {profile.data?.current.permissions.includes("check:approve") && <CatalogueLookup key={principal} principal={principal} />}
+    {profile.data?.current.permissions.includes("check:approve") && <details className="surface docs-card upload-card"><summary><UploadOutlined /> 导入 PDF</summary>
+      <div><p>每份最多 20 MiB、100 页。同一标题下用不同版次登记修订资料。</p></div>
       <form onSubmit={submit} className="document-form">
         <label>文档标题<Input value={title} onChange={event => setTitle(event.target.value)} maxLength={100} required /></label>
         <label>版次<Input className="mono" value={edition} onChange={event => setEdition(event.target.value)} maxLength={32} required /></label>
@@ -62,9 +71,9 @@ export function DocumentCenter() {
         <Button htmlType="submit" type="primary" loading={uploading} disabled={!file}>上传并解析</Button>
       </form>
       {error && <Alert type="error" title={error} showIcon />}
-    </section>}
+    </details>}
     <section className="surface docs-card">
-      <div className="panel-head"><h2>我的导入</h2><Input aria-label="搜索导入文档" placeholder="搜索标题" prefix={<SearchOutlined />}
+      <div className="panel-head"><h2>我的导入</h2><Input aria-label="搜索导入文档" allowClear placeholder="搜索标题" prefix={<SearchOutlined />}
         value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} /></div>
       <LoadState {...docs} />
       {docs.data && <><Table<ImportedVersion> size="small" rowKey="version_id" dataSource={docs.data.items} pagination={false} scroll={{ x: 630 }}
@@ -77,12 +86,7 @@ export function DocumentCenter() {
         ]} />
         {docs.data.total > 25 && <Pagination pageSize={25} current={page} total={docs.data.total} onChange={setPage} />}</>}
     </section>
-    <section className="surface docs-card"><div className="panel-head"><h2>受控手册</h2></div>
-      <LoadState {...catalogue} />
-      {catalogue.data?.documents.map(doc => <Link className="list-row" key={doc.document_version_id} to={"/drawings?version=" + doc.issue}>
-        <span><FilePdfOutlined /> {doc.document_id}</span><span className="version-chip">{doc.issue} · 授权单页</span>
-      </Link>)}
-    </section>
+
   </div>;
 }
 
@@ -113,7 +117,14 @@ function ImportedDetail({ document, version, onBom = false }: { document: string
   const activeSelected = selection?.version === version && allRows.length > 0
     ? visibleRows.find(row => row.row_id === selection.row_id) ?? null
     : null;
-  function locateRow(row: ParsedRow) {
+  const previewPanel = useRef<HTMLElement>(null);
+  const lastSourceButton = useRef<HTMLElement | null>(null);
+  function locateRow(row: ParsedRow, button: HTMLElement) {
+    lastSourceButton.current = button;
+    if (window.matchMedia("(max-width:840px)").matches) {
+      previewPanel.current?.focus({preventScroll:true});
+      previewPanel.current?.scrollIntoView({block:"start"});
+    }
     setPage(row.pdf_page); setSelection({ version, row_id: row.row_id }); setDroppedSelection(false);
   }
   function changeFilter(value: string) {
@@ -168,14 +179,15 @@ function ImportedDetail({ document, version, onBom = false }: { document: string
               { title: "料号", dataIndex: "part_number", className: "mono", width: 116 },
               { title: "描述", dataIndex: "description" }, { title: "用量", width: 60,
                 render: (_, row) => row.quantity ?? "待核对" },
-              { title: "依据", width: 85, render: (_, row) => <Button className="mono" type="link" size="small" onClick={() => {
-                locateRow(row);
+              { title: "依据", width: 85, render: (_, row) => <Button className="mono" type="link" size="small" onClick={event => {
+                locateRow(row,event.currentTarget);
               }}>第 {row.pdf_page} 页</Button> },
             ]} />
         </section>
-        <section className="surface docs-card">
+        <section ref={previewPanel} tabIndex={-1} aria-label="PDF 原文" className="surface docs-card origin-sheet">
           <div className="panel-head"><h2>PDF 原文</h2><span className="mono">{page} / {item.page_count}</span></div>
           <div className="pdf-controls">
+            {activeSelected && <Button className="source-return" onClick={()=>lastSourceButton.current?.focus()}>回到候选行</Button>}
             <Button disabled={page === 1} onClick={() => { setPage(page - 1); setSelection(undefined); setDroppedSelection(false); }}>上一页</Button>
             <Button disabled={page === item.page_count} onClick={() => { setPage(page + 1); setSelection(undefined); setDroppedSelection(false); }}>下一页</Button>
             {activeSelected && <span className="meta mono">{source?.rotation ? "旋转页仅定位到原页" : "位号 " + activeSelected.position + " · 原文行框"}</span>}
@@ -199,35 +211,48 @@ export function BomManager() {
 
 function CatalogueBom() {
   const principal = usePrincipal();
-  const [version, setVersion] = useState("issue-B");
-  const [configuration, setConfiguration] = useState("630451-0200");
-  const [assembly, setAssembly] = useState("");
-  const [filter, setFilter] = useState("");
+  const [params, update] = useSearchParams();
+  const version = params.get("version") || "issue-B";
+  const configuration = params.get("configuration") || "630451-0200";
+  const assembly = params.get("assembly") || "";
+  const filter = params.get("filter") || "";
+  const selectAssembly = (value:string) => update({version,configuration,assembly:value},{replace:true});
   const options = useResource<Catalogue>("product/catalogue", { version, principal });
   const includes = options.data?.configurations.includes(configuration);
   const catalogue = useResource<Catalogue>(includes ? "product/catalogue" : null, { version, configuration, principal });
-  const data = useResource<{ lines: Row[] }>(assembly ? "product/bom" : null, { version, configuration, assembly, principal });
+  const data = useResource<{ lines: Row[] }>(catalogue.data?.assemblies.some(a=>a.assembly_number===assembly) ? "product/bom" : null, { version, configuration, assembly, principal });
   const rows = (data.data?.lines || []).filter(row =>
-    [row.part_number, row.bom_position, row.description].join(" ").toLowerCase().includes(filter.toLowerCase()));
+    [row.part_number, row.bom_position, row.description].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   return <div className="page docs-page"><Title name="BOM 管理" description="按版次和设备配置浏览受控装配清单。"
     ><Link to="/documents">查看导入候选</Link></Title>
     <section className="surface docs-card">
-      <div className="bom-toolbar">
-        <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="BOM 资料版次" value={version} options={[{ value: "issue-B" }, { value: "2003" }]} onChange={value => { setAssembly(""); setVersion(value); }} />
+      <div className="bom-toolbar scoped-bom">
+        <label>资料版次
+        <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="BOM 资料版次" value={version} options={[{ value: "issue-B" }, { value: "2003" }]} onChange={value => update({version:value,configuration},{replace:true})} /></label>
+        <label>设备配置
         <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="BOM 设备配置" value={includes ? configuration : undefined} placeholder="选择配置"
-          options={options.data?.configurations.map(value => ({ value }))} onChange={value => { setAssembly(""); setConfiguration(value); }} />
+          options={options.data?.configurations.map(value => ({ value }))} onChange={value => update({version,configuration:value},{replace:true})} /></label>
+        <label>装配号
         <Select className="mono" classNames={{ popup: { root: "mono" } }} aria-label="BOM 装配" placeholder="选择装配" showSearch value={assembly || undefined}
-          options={catalogue.data?.assemblies.map(item => ({ value: item.assembly_number }))} onChange={setAssembly} />
-        <Input aria-label="搜索物料" placeholder="搜索料号、位号或描述" value={filter} onChange={event => setFilter(event.target.value)} />
+          options={catalogue.data?.assemblies.map(item => ({ value: item.assembly_number }))} onChange={selectAssembly} /></label>
+        <label>物料筛选<Input allowClear disabled={!assembly} aria-label="搜索物料" placeholder="料号、位号或描述" value={filter} onChange={event => update({version,configuration,assembly,filter:event.target.value},{replace:true})} /></label>
       </div>
       <LoadState {...options} /><LoadState {...catalogue} /><LoadState {...data} />
-      {assembly ? <Table<Row> rowKey="occurrence_id" dataSource={rows} size="small" scroll={{ x: 530 }}
+      {catalogue.data && assembly && !catalogue.data.assemblies.some(a=>a.assembly_number===assembly) && <Alert type="warning" title="当前配置不含所选装配，请重新选择。" />}
+      {data.data && <div className="bom-summary"><span role="status">显示 {rows.length} / {data.data.lines.length} 行</span>
+        <Link to={"/drawings/"+encodeURIComponent(assembly)+"?"+new URLSearchParams({version,configuration})}>查看装配图 →</Link></div>}
+      {assembly ? data.data && <Table<Row> locale={{emptyText:"未找到物料，请清除筛选或切换装配"}} rowKey="occurrence_id" dataSource={rows} size="small" scroll={{ x: 530 }}
         pagination={{ pageSize: 20, hideOnSinglePage: true }} columns={[
-          { title: "位号", dataIndex: "bom_position", className: "mono", width: 85 }, { title: "料号", dataIndex: "part_number", className: "mono" },
+          { title: "位号", dataIndex: "bom_position", className: "mono", width: 85, render: value => value?.trim() || "未标注" }, { title: "料号", dataIndex: "part_number", className: "mono" },
           { title: "描述", dataIndex: "description" }, { title: "用量", dataIndex: "quantity", width: 80 },
           { title: "证据", width: 110, render: (_, row) => <Link className="mono" to={"/drawings/" + encodeURIComponent(assembly) + "?" +
             new URLSearchParams({ version, configuration, occurrence: row.occurrence_id, sheet: "bom" })}>BOM {row.pdf_page} 页</Link> },
-        ]} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先选择装配，再搜索清单中的物料" />}
+        ]} /> : catalogue.data && <div className="assembly-picker">
+        <h2>按装配浏览 · {catalogue.data.assemblies.length} 套</h2>
+        <p>选择装配查看物料，或在上方输入装配号检索。</p>
+        <div>{catalogue.data.assemblies.map(item=><button key={item.assembly_number} onClick={()=>selectAssembly(item.assembly_number)}>
+          <strong>{item.assembly_number}</strong> <span>{item.rows} 行</span></button>)}</div>
+      </div>}
     </section>
   </div>;
 }

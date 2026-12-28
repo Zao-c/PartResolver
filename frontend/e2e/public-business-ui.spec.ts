@@ -34,16 +34,21 @@ test("business UI supports keyboard skip link and responsive navigation captions
   await page.keyboard.press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
 
-  const nav = page.getByRole("navigation", { name: "产品导航" });
-  const audit = nav.getByRole("link", { name: "审计中心" });
-  await expect(audit.locator(".nav-caption")).toBeVisible();
-  await audit.focus();
-  await expect(audit).toBeInViewport({ ratio: 0.95 });
+  const menuButton = page.getByRole("button", { name: "打开导航" });
+  await menuButton.click();
+  const drawerAudit = page.locator(".parts-sheet").getByRole("navigation", { name: "产品导航" }).getByRole("link", { name: "审计中心" });
+  await expect(drawerAudit).toBeVisible();
+  await drawerAudit.focus();
+  await expect(drawerAudit).toBeInViewport({ ratio: 0.95 });
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/audit$/);
-  await expect(audit).toHaveAttribute("aria-current", "page");
+
+  await page.setViewportSize({ width: 768, height: 844 });
+  const railAudit = page.locator(".sidebar").getByRole("navigation", { name: "产品导航" }).getByRole("link", { name: "审计中心" });
+  await expect(railAudit).toHaveAttribute("aria-current", "page");
+  await expect(railAudit.locator(".nav-caption")).toBeVisible();
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(audit.locator(".nav-caption")).toBeHidden();
-  await expect(audit).toBeVisible();
+  await expect(railAudit.locator(".nav-caption")).toBeHidden();
+  await expect(railAudit).toBeVisible();
 });

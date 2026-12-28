@@ -1,6 +1,7 @@
+import { FieldTable as Table } from "./FieldTable";
 import { StockStatusTag } from "./business-status";
 import { useState, type FormEvent } from "react";
-import { Alert, Button, Input, Select, Table, Tabs, Tag } from "antd";
+import { Alert, Button, Input, Select, Tabs, Tag } from "antd";
 import { Link } from "react-router-dom";
 import { useResource } from "./api";
 import { LoadState, Title, usePrincipal } from "./shared";
@@ -144,6 +145,6 @@ export function Analytics({ canObserve, canInspectOrders }: { canObserve: boolea
     { key: "change", label: "工程变更", children: <ChangeQuery canObserve={canObserve} /> });
   return <div className="page business-page">
     <Title name="企业问数" description="按库存快照、工单回执和 BOM 版次核对业务。" />
-    <section className="surface business-panel"><Tag color="blue">本地模拟库存与工单</Tag><Tabs destroyOnHidden items={tabs} /></section>
+    <section className="surface business-panel"><Tag color="blue">本地模拟库存与工单</Tag><Tabs items={tabs} /></section>
   </div>;
 }

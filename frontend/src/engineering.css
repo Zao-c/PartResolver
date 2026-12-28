@@ -1,0 +1,45 @@
+.product {--worktop:#eef0f1;--edge:#ced3d6;--ink:#1f282f}
+.product .topbar {background:#20282e;color:white;border:0}
+.product .topbar :is(.brand,.product-area,.synthetic-principal) {color:#f3f5f6}
+.product .brand-icon {color:#161d22;background:#ffb536;border-radius:2px}
+.product .topbar .demo-tag {color:#ffcb76;border-color:#6a5635;background:transparent;border-radius:2px}
+.product .sidebar {background:#e3e7e9}
+.product .sidebar a,.product .surface,.product .sidebar a.active {border-radius:2px;box-shadow:none}
+.product .sidebar a.active {background:#fff;color:#151e25;border-color:#df8710}
+.product .home {display:grid;grid-template-columns:minmax(300px,35%) minmax(0,1fr);max-width:1740px;padding:0;gap:0;align-items:start}
+.bench-index {grid-column:1;grid-row:1;min-height:calc(100dvh - 54px);background:white;border-right:1px solid var(--edge);padding:24px}
+.bench-index .parts-search {margin:0 0 16px}
+.bench-index .parts-search h1 {font-size:22px;margin:0 0 24px}
+.bench-index label {font-weight:600;display:block;margin-bottom:8px}
+.bench-index .parts-search form {padding:0;border-radius:2px}
+.bench-index .parts-search form input {font-size:14px;padding:0 8px}
+.bench-index .parts-search form button {background:#ffb83e;color:#222;border-radius:0;padding:0 14px}
+.bench-index .parts-search form button:disabled {background:#fbe4bc;color:#65440d}
+.bench-index .scope-hint {font:12px/1.6 var(--mono);gap:6px}
+.product .home .bench-index .home-grid {grid-template-columns:1fr;gap:14px}
+.product .home .bench-index .panel-head h2,.bench-index .recent-lookup h2 {font-size:15px}
+.product .home .bench-index .list-row {padding:10px 0}
+.assembly-bench {grid-column:2;grid-row:1;margin:22px;min-width:0;background:white;border:1px solid #c3c9ce}
+.bench-tools,.assembly-bench footer {display:flex;align-items:center;gap:12px;padding:12px 16px;flex-wrap:wrap}
+.bench-tools .ant-select {width:min(180px,60%);font-family:var(--mono)}
+.bench-tools>span,.assembly-bench footer span {font:13px var(--mono);color:#54606b}
+.bench-tools>span,.assembly-bench footer a {margin-left:auto}
+.assembly-bench footer a {background:#20282e;color:white;padding:11px 18px}
+.drawing-bed {display:grid;place-items:center;min-height:clamp(360px,calc(100dvh - 242px),900px);padding:4%;background:linear-gradient(#bcc5cd55 1px,transparent 1px),linear-gradient(90deg,#bcc5cd55 1px,transparent 1px),#e5eaed;background-size:20px 20px}
+.drawing-bed img {display:block;width:100%;box-shadow:0 4px 14px #27313b26}
+.drawing-bed a {width:100%;cursor:zoom-in}
+.product .answer .lookup-choice strong {color:#824500;border-left:3px solid #ed9d24;padding-left:9px}
+.product .review-grid .surface>.panel-head {border-radius:0}
+.product .review-grid .part-card {background:#fff3d7;color:#694008;border-radius:1px}
+@media(max-width:980px){
+ .product .home {display:flex;flex-direction:column;padding:14px;gap:16px}
+ .bench-index {display:contents}
+ .bench-index .parts-search,.product .home .bench-index .home-grid,.recent-lookup,.assembly-bench {width:100%;margin:0}
+ .bench-index .parts-search {order:-1}
+ .bench-index .parts-search h1 {margin-bottom:10px}
+ .bench-index label {display:none}
+ .drawing-bed {min-height:200px}
+ .product .home .bench-index .home-grid .surface {background:white;padding:0 14px}
+ .bench-tools,.assembly-bench footer {padding:8px;gap:6px}
+ .parts-menu {color:white}
+}

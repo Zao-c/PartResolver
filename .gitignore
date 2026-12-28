@@ -71,3 +71,7 @@ experiments/w6_finalization/w6jsonrpc/**/*.pyc
 /.playwright-cli/
 /.vscode/
 /.claude/
+/.agents/
+/skills-lock.json
+/docs/course/
+/docs/textbook/

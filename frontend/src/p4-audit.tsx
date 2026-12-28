@@ -115,11 +115,14 @@ export function CrossDocumentAudit() {
       <div className="p4-form">
         {scopes.data?.synthetic && <Alert type="info" title="原创合成工业资料 · 仅用于演示与测试" showIcon />}
         <label htmlFor="audit-scope">审查范围（目录 / 当前版次 / 配置）</label>
-        <select id="audit-scope" value={selected ? scopeKey(selected) : ""} disabled={request.loading || scopes.loading}
-          onChange={event => setSelectedKey(event.target.value)}>
-          <option value="">请选择审查范围</option>
-          {options.map(option => <option key={scopeKey(option)} value={scopeKey(option)}>{scopeLabel(option)}</option>)}
-        </select>
+        <div className="scope-picker">
+          <select id="audit-scope" value={selected ? scopeKey(selected) : ""} disabled={request.loading || scopes.loading}
+            onChange={event => setSelectedKey(event.target.value)}>
+            <option value="">请选择审查范围</option>
+            {options.map(option => <option key={scopeKey(option)} value={scopeKey(option)}>{scopeLabel(option)}</option>)}
+          </select>
+          <span aria-hidden="true">{selected ? scopeLabel(selected) : "请选择审查范围"}</span>
+        </div>
         {scopes.loading && <p role="status">正在读取可用审查范围…</p>}
         {scopes.error && <Alert type="warning" title={scopes.error.message}
           action={<Button size="small" onClick={scopes.retry}>重试范围检查</Button>} />}
@@ -169,16 +172,16 @@ export function CrossDocumentAudit() {
           <tbody>{report.issues.map((finding, index) => <tr key={index}
             className={finding.trace_status === "no_counterpart" ? "p4-no-counterpart" : undefined}
             data-expanded={expanded === index || undefined}>
-            <td><strong className="mono">{finding.message}</strong><small className="mono">{finding.code}</small></td>
-            <td><button type="button" className="excel-locator" aria-expanded={expanded === index} aria-controls={`excel-row-${index}`}
+            <td data-field="异常"><strong className="mono">{finding.message}</strong><small className="mono">{finding.code}</small></td>
+            <td data-field="原始行"><button type="button" className="excel-locator" aria-expanded={expanded === index} aria-controls={`excel-row-${index}`}
               onClick={() => setExpanded(expanded === index ? null : index)}>
               <span aria-hidden="true">{expanded === index ? "▾" : "▸"}</span> {finding.excel.sheet} · 第 {finding.excel.row} 行
             </button>
               <dl className="p4-raw" id={`excel-row-${index}`} hidden={expanded !== index}>{Object.entries(finding.excel.raw_values).map(([column, value]) =>
                 <div key={column}><dt>{column}</dt><dd className="mono">{value == null ? "—" : String(value)}</dd></div>)}</dl>
             </td>
-            <td><PdfEvidence finding={finding} synthetic={report.scope?.synthetic} /></td>
-            <td>{finding.needs_human_review && <Tag color="gold">待人工复核</Tag>}</td>
+            <td data-field="PDF 证据"><PdfEvidence finding={finding} synthetic={report.scope?.synthetic} /></td>
+            <td data-field="状态">{finding.needs_human_review && <Tag color="gold">待人工复核</Tag>}</td>
           </tr>)}</tbody>
         </table></div> : <p>{report.coverage?.status === "COMPLETE" ? "完整审查范围内未发现规则异常。" : "当前审查范围内暂无规则异常，请核对完整性提示。"}</p>}
       </section>

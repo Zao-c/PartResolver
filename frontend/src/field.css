@@ -1,0 +1,116 @@
+/* Field sheets share an amber datum, graphite controls and ruled records. */
+.product :is(.business-page,.docs-page,.p4-demo) {
+  --datum:#ec9d17;
+  --graphite:#273139;
+  --rule:#d6dbde;
+  --secondary:#52616b;
+  --paper:#fff;
+  --inset:#f2f4f5;
+  --hit:36px;
+  width:100%;max-width:1500px;margin-inline:auto;padding:22px;
+  font-variant-numeric:tabular-nums;
+  min-width:0;
+}
+.product :is(.business-page,.p4-demo) {grid-template-columns:minmax(0,1fr)}
+.product :is(.business-page,.docs-page,.p4-demo) .page-title {
+  padding:3px 0 3px 14px;border-inline-start:5px solid var(--datum);align-items:center;flex-wrap:wrap;gap:6px 14px;
+}
+.product :is(.business-page,.docs-page,.p4-demo) .page-title p {color:var(--secondary);margin-top:5px}
+.product :is(.business-page,.docs-page,.p4-demo) :is(.surface,.panel-head,.list-row,.stock-form,.analytics-form,.p4-actions,.p4-form,.questions-layout) {min-width:0;overflow-wrap:anywhere}
+.product :is(.business-page,.docs-page,.p4-demo) .surface {padding:18px;border-color:var(--rule);border-radius:2px;box-shadow:none}
+.product :is(.business-page,.docs-page,.p4-demo) .panel-head {
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--inset);border-bottom:1px solid var(--rule);
+  padding:11px 16px;margin:-18px -18px 16px;border-radius:0
+}
+.product :is(.business-page,.docs-page,.p4-demo) .panel-head h2 {font-size:16px;font-weight:650}
+.product :is(.business-page,.docs-page,.p4-demo) :is(.ant-btn,.ant-select,.ant-input-affix-wrapper,.ant-input-number,select,input.ant-input:not(.ant-input-affix-wrapper input)) {
+  min-height:var(--hit);border-radius:3px;max-width:100%;
+}
+.product :is(.business-page,.docs-page,.p4-demo) .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous) {background:var(--graphite);color:#fff;box-shadow:none}
+.product :is(.business-page,.docs-page,.p4-demo) .ant-btn-primary:not(:disabled):hover {background:#435766}
+.product :is(.business-page,.docs-page,.p4-demo) .ant-table-cell {font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.product .field-table th.ant-table-cell {background:#e9edef;color:#334047}
+.product .field-table .ant-table-row:hover td {background:#fff7e5}
+.product .field-table .ant-table-row td:first-child {font-weight:600}
+.product .field-table .ant-table-row td a {text-underline-offset:3px;text-decoration:underline}
+.product .manual-rack .list-row {padding:15px 10px;gap:10px;flex-wrap:wrap}
+.product .manual-rack .list-row:hover {background:#fff6e5}
+.product .manual-rack .version-chip {color:#6c460a;background:#fff4d8;border-color:#e7c585}
+.product .upload-card summary {font-weight:600;cursor:pointer;line-height:28px}
+.product .upload-card[open] summary {margin-bottom:10px}
+.scoped-bom {display:grid;grid-template-columns:1fr 1.35fr 1.5fr 2fr;gap:12px;margin-bottom:16px}
+.scoped-bom label {display:grid;gap:6px;min-width:0;color:var(--secondary);font-size:13px}
+.scoped-bom label .ant-select {width:100%;min-width:0}
+.bom-summary {display:flex;gap:14px;align-items:center;justify-content:space-between;padding:12px 0;font-size:14px}
+.assembly-picker {border-top:1px solid var(--rule);padding-top:15px}
+.assembly-picker h2 {font-size:16px}
+.assembly-picker p {color:var(--secondary);margin:6px 0 14px}
+.assembly-picker>div {display:grid;grid-template-columns:repeat(auto-fill,minmax(188px,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);max-height:54dvh;overflow:auto}
+.assembly-picker button {cursor:pointer;border:0;display:flex;align-items:center;justify-content:space-between;background:white;color:#243a48;padding:12px;min-height:44px;font:14px var(--mono)}
+.assembly-picker button:hover,.assembly-picker button:focus-visible {box-shadow:inset 4px 0 var(--datum);background:#fff7e5}
+.assembly-picker button span {color:var(--secondary);font-size:12px}
+.product .request-line {background:var(--inset);padding:14px;font-size:14px}
+.product .audit-observation,.product .audit-request,.product .edition-review {border-left:3px solid var(--datum);padding:15px}
+.product .audit-intake :is(input,select,.p4-actions>*,.p4-form>*) {max-width:100%;min-width:0}
+.product .audit-intake .p4-form {grid-template-columns:minmax(0,1fr)}
+.scope-picker {position:relative;min-width:0}
+.scope-picker select {width:100%}
+.scope-picker span {display:none}
+@media(max-width:840px){
+  /* Keep the platform picker while allowing long configuration IDs to wrap. */
+  .scope-picker select {position:absolute;inset:0;height:100%;opacity:0;cursor:pointer}
+  .scope-picker span {display:block;min-height:44px;padding:12px 36px 12px 10px;background:white;
+    border:1px solid #94a1ad;overflow-wrap:anywhere;font:14px/1.6 var(--mono);pointer-events:none}
+  .scope-picker span:after {content:"▾";position:absolute;right:12px;top:calc(50% - 12px)}
+  .scope-picker select:focus-visible + span {outline:3px solid #145c9a}
+  .scope-picker select:disabled + span {color:var(--secondary);background:var(--inset)}
+}
+.product .p4-demo .p4-actions {gap:8px}
+.product .p4-demo .p4-actions button {white-space:normal;height:auto}
+.question-jump {display:none}
+@media(max-width:1010px){
+  .scoped-bom {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .question-jump {display:flex;gap:18px}
+  .question-jump a {display:inline-flex;align-items:center;min-height:44px}
+  .questions-layout>section {scroll-margin-top:74px}
+}
+@media(max-width:680px){
+  .product :is(.business-page,.docs-page,.p4-demo) {padding:14px 10px;--hit:44px}
+  .product :is(.business-page,.docs-page,.p4-demo) .surface {padding:12px}
+  .product :is(.business-page,.docs-page,.p4-demo) .panel-head {padding:10px 12px;margin:-12px -12px 12px;gap:7px}
+  .product :is(.business-page,.docs-page,.p4-demo) .page-title a,.product .field-table td a,.product .upload-card summary {display:inline-flex;align-items:center;min-height:44px;gap:6px}
+  .product :is(.business-page,.docs-page,.p4-demo) .ant-descriptions-item-container {flex-wrap:wrap}
+  .product .docs-card .panel-head>.ant-input-affix-wrapper {width:100%}
+  .scoped-bom {grid-template-columns:minmax(85px,2fr) minmax(0,3fr);gap:10px}
+  .scoped-bom label:nth-child(n+3) {grid-column:span 2}
+  .product .field-table table,.product .audit-table {min-width:0!important;width:100%!important;display:block}
+  .product :is(.field-table,.audit-table) colgroup,.product .field-table .ant-table-measure-row {display:none}
+  .product :is(.field-table,.audit-table) thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .product :is(.field-table,.audit-table) tbody {display:block}
+  .product .field-table tr.ant-table-row,.product .audit-table tbody tr {display:block;border:1px solid var(--rule);margin-bottom:12px}
+  .product .field-table tr.ant-table-row td,.product .audit-table tbody tr td {
+    display:grid;grid-template-columns:78px minmax(0,1fr);gap:6px;align-items:center;padding:7px 10px;
+    font-size:14px;white-space:normal;overflow-wrap:anywhere;line-height:1.5;
+  }
+  .product :is(.field-table,.audit-table) td[data-field]::before {content:attr(data-field);font:13px/1.5 system-ui;color:var(--secondary);grid-column:1;grid-row:1}
+  .product :is(.field-table,.audit-table) td[data-field]>* {min-width:0;grid-column:2;justify-self:start;max-width:100%}
+  .product .field-table tr.ant-table-row td:first-child,.product .audit-table tbody tr td:first-child {background:#edf1f2;border-inline-start:3px solid var(--datum);padding-inline-start:7px}
+  .product .field-table .ant-table-placeholder,.product .field-table .ant-table-placeholder td {display:block;width:100%}
+  .product .audit-table tbody td:empty {display:none}
+  .product .audit-table button.excel-locator {min-height:44px}
+  .product .audit-table .p4-raw {width:100%}
+  .product .p4-demo .p4-metrics .surface {display:grid;gap:5px}
+  .product .analytics-form label,.product .stock-form label {width:100%;min-width:0}
+  .product .analytics-form .ant-btn-primary,.product .stock-form .ant-btn-primary {width:100%}
+}
+.origin-sheet {scroll-margin-top:66px}
+.product .origin-sheet .source-return {display:none}
+@media(max-width:840px){
+  .product .origin-sheet .source-return {display:inline-flex}
+  .product .version-summary>div:first-child {min-width:0;overflow-wrap:anywhere}
+}
+@media(max-width:680px){
+  .product .business-page .ant-descriptions-item-content {overflow-wrap:anywhere;min-width:0}
+  .product .request-line {display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+  .product .audit-table td[data-field]::before {align-self:start}
+}

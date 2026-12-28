@@ -1,13 +1,19 @@
 import { lazy, Suspense, useState, type FocusEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { ConfigProvider, Empty, Select } from "antd";
+import { Drawer, ConfigProvider, Empty, Select } from "antd";
 import { XProvider } from "@ant-design/x";
-import { ApartmentOutlined, AppstoreOutlined, AuditOutlined, BarChartOutlined, CodeOutlined, ExportOutlined, FileSearchOutlined, FileExcelOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined, ToolOutlined, UnorderedListOutlined } from "@ant-design/icons";
-import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router-dom";
+import { MenuOutlined, ApartmentOutlined, AppstoreOutlined, AuditOutlined, BarChartOutlined, CodeOutlined, ExportOutlined, FileSearchOutlined, FileExcelOutlined, FolderOpenOutlined, MessageOutlined, TableOutlined, ToolOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { BrowserRouter, Link, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { useResource, type Identity, type Overview } from "./api";
-import { LoadState, Principal, Title, usePrincipal } from "./shared";
+import { LoadState, Principal, usePrincipal } from "./shared";
 import { RequestStatusTag } from "./business-status";
 import "./style.css";
+import "./workbench.css";
+import "./parts-shell.css";
+import {AssemblyBench} from "./AssemblyBench";
+import "./engineering.css";
+import "./field.css";
+import {conversationKey, readSessions} from "./conversation-store";
 
 const Assistant = lazy(() => import("./assistant").then(module => ({ default: module.Assistant })));
 const DrawingWorkspace = lazy(() => import("./drawing").then(module => ({ default: module.DrawingWorkspace })));
@@ -48,59 +54,50 @@ function NavItem({ to, end, title, icon, label }: {
 }
 function Workspace() {
   const principal = usePrincipal();
+  const navigate = useNavigate();
+  const recent = readSessions(conversationKey(principal)).slice(0, 4);
+  const [draft, setDraft] = useState("");
   const result = useResource<Overview>("product/overview", { version: "issue-B", principal });
   return <div className="page home">
-    <Title name="工程工作台" />
-    <section className="home-hero">
-      <div><h2>从维修需求找到备件依据</h2><p>按设备配置和资料版次定位装配图与 BOM 原页。</p></div>
-      <div className="home-actions">
-        <Link className="hero-action" to="/assistant"><MessageOutlined /> 打开 AI 助手</Link>
-        <Link className="secondary-action" to="/drawings">进入智能审图 →</Link>
+    <AssemblyBench />
+    <div className="bench-index"><section className="parts-search">
+      <h1>工程工作台</h1><label htmlFor="part-query">零件检索</label>
+      <form onSubmit={e=>{e.preventDefault();if(draft.trim()) navigate("/assistant",{state:{draft:draft.trim(),principal,search:true}});}}>
+        <input id="part-query" aria-label="备件查询草稿" value={draft} onChange={e=>setDraft(e.target.value)} placeholder="输入料号、位号或维修描述" />
+        <button disabled={!draft.trim()}>查件</button>
+      </form>
+      <div className="scope-hint">Issue B · 配置 630451-0200 <Link to="/assistant" state={{draft,principal}} aria-label="打开 AI 助手，更换配置">更换配置</Link></div>
+      <div className="samples">试查
+        {["料号 359241-0228","进料机构更换垫圈 495765-0000 位号 100"].map((s,i)=>
+          <button key={s} onClick={()=>setDraft(s)}>{i?"更换垫圈":"359241-0228"}</button>)}
       </div>
     </section>
+    {!!recent.length && <section className="recent-lookup">
+      <h2>本页查件记录</h2>
+      {recent.map(session=><Link key={session.id} to={"/assistant/"+encodeURIComponent(session.id)}><MessageOutlined/>{session.title}</Link>)}
+    </section>}
     <LoadState {...result} />
     {result.data && <div className="home-grid">
       <section className="surface"><div className="panel-head"><h2>我的待处理申请</h2><span className="count">{result.data.pending_count}</span></div>
         {result.data.tasks.length ? result.data.tasks.map(task => <Link className="list-row" key={task.request_id}
           to={"/requests/" + encodeURIComponent(task.request_id)}><span>{task.request_id}</span><RequestStatusTag value={task.status} /></Link>)
-          : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待处理申请" />}
+          : <p className="done-line">暂无待处理申请　<Link to="/work-orders">查看工单 →</Link></p>}
       </section>
       <section className="surface"><div className="panel-head"><h2>已登记文档</h2><FileSearchOutlined /></div>
         {result.data.documents.length ? result.data.documents.map(doc => <Link className="list-row"
           key={doc.document_version_id} to={"/drawings?version=" + encodeURIComponent(doc.issue)}>
-          <span><strong>备件目录</strong><small>{doc.document_id}</small></span><span className="version-chip">{doc.issue}</span>
+          <span><strong>备件目录 · {doc.issue}</strong><small>{doc.document_id}</small></span><span>看图 →</span>
         </Link>) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前身份无可浏览文档" />}
       </section>
     </div>}
+    </div>
   </div>;
 }
-function App() {
-  const [principal, setPrincipal] = useState(() => roles.some(role => role.value === sessionStorage.getItem("pr-role"))
-    ? sessionStorage.getItem("pr-role")! : "eng:demo");
-  const profile = useResource<{ current: Identity }>("identity", { principal });
-  const permissions = profile.data?.current.permissions || [];
-  return <Principal.Provider value={principal}><div className="product">
-    <a className="skip-link" href="#main-content" onClick={event => {
-      event.preventDefault(); document.getElementById("main-content")?.focus();
-    }}>跳至主要内容</a>
-    <header className="topbar">
-      <div><Link className="brand" to="/"><span className="brand-icon"><ApartmentOutlined /></span>PartResolver</Link>
-        <span className="product-area">备件工程</span></div>
-      <div><span className="demo-tag">本地演示</span>
-        <Select aria-label="演示身份" value={principal} options={roles} onChange={(value) => {
-          sessionStorage.setItem("pr-role", value); setPrincipal(value);
-        }} />
-        {/* The switcher is a permission SIMULATION, not a login. Saying so next
-            to it keeps a demo from being mistaken for an authenticated session. */}
-        <span className="synthetic-principal" title="仅为本地演示模拟角色权限，不替代生产登录与鉴权">
-          Synthetic Demo Principal
-        </span>
-      </div>
-    </header>
-    <aside className="sidebar">
+function WorkspaceLinks() {
+  return <>
       <nav aria-label="产品导航">
         <NavItem end to="/" title="工程工作台" icon={<AppstoreOutlined aria-hidden="true" />} label="工作台" />
-        <NavItem to="/assistant" title="AI 助手" icon={<MessageOutlined aria-hidden="true" />} label="助手" />
+        <NavItem to="/assistant" title="查件助手" icon={<MessageOutlined aria-hidden="true" />} label="助手" />
         <NavItem to="/drawings" title="智能审图" icon={<FileSearchOutlined aria-hidden="true" />} label="审图" />
         <NavItem to="/documents" title="文档中心" icon={<FolderOpenOutlined aria-hidden="true" />} label="文档" />
         <NavItem to="/bom" title="BOM 管理" icon={<TableOutlined aria-hidden="true" />} label="BOM" />
@@ -113,6 +110,38 @@ function App() {
       </nav>
       <a className="legacy" href="/legacy/" target="_blank" rel="noreferrer" title="旧调试工作台" onFocus={revealOnFocus}>
         <ExportOutlined aria-hidden="true" /><span className="nav-label">旧版调试工作台</span><span aria-hidden="true" className="nav-caption">旧版</span></a>
+  </>;
+}
+
+function App() {
+  const [menu, setMenu] = useState(false);
+  const [principal, setPrincipal] = useState(() => roles.some(role => role.value === sessionStorage.getItem("pr-role"))
+    ? sessionStorage.getItem("pr-role")! : "eng:demo");
+  const profile = useResource<{ current: Identity }>("identity", { principal });
+  const permissions = profile.data?.current.permissions || [];
+  return <Principal.Provider value={principal}><div className="product">
+    <a className="skip-link" href="#main-content" onClick={event => {
+      event.preventDefault(); document.getElementById("main-content")?.focus();
+    }}>跳至主要内容</a>
+    <header className="topbar">
+      <div><button className="parts-menu" aria-label="打开导航" aria-expanded={menu} onClick={()=>setMenu(true)}><MenuOutlined /></button><Link className="brand" to="/"><span className="brand-icon"><ApartmentOutlined /></span>PartResolver</Link>
+        <span className="product-area">备件工程</span></div>
+      <div><span className="demo-tag">本地演示</span>
+        <Select aria-label="演示身份" value={principal} options={roles} onChange={(value) => {
+          sessionStorage.setItem("pr-role", value); setPrincipal(value);
+        }} />
+        {/* The switcher is a permission SIMULATION, not a login. Saying so next
+            to it keeps a demo from being mistaken for an authenticated session. */}
+        <span className="synthetic-principal" title="仅为本地演示模拟角色权限，不替代生产登录与鉴权">
+          模拟权限
+        </span>
+      </div>
+    </header>
+    <Drawer title="备件工程" placement="left" size="min(300px,90vw)" open={menu} onClose={()=>setMenu(false)}>
+      <div className="parts-sheet" onClick={e=>{if((e.target as Element).closest("a"))setMenu(false);}}><WorkspaceLinks /></div>
+    </Drawer>
+    <aside className="sidebar">
+      <WorkspaceLinks />
     </aside>
     <div className="main-frame">
       {profile.error && <LoadState {...profile} />}
@@ -142,7 +171,7 @@ function App() {
 createRoot(document.getElementById("root")!).render(
   <ConfigProvider theme={{
     token: { colorPrimary: "#0369a1", colorLink: "#075985", colorText: "#0f172a", colorBorder: "#cbd5e1",
-      borderRadius: 4, fontSize: 13, fontFamily: '"Segoe UI", "Microsoft YaHei", sans-serif' },
+      borderRadius: 7, fontSize: 14, fontFamily: '"Segoe UI", "Microsoft YaHei", sans-serif' },
     components: { Table: { headerBg: "#f1f5f9", headerColor: "#334155", cellPaddingBlockSM: 6, cellPaddingInlineSM: 9 } },
   }}>
     <XProvider><BrowserRouter><App /></BrowserRouter></XProvider>

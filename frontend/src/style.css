@@ -512,3 +512,4 @@ h3 { font-size: 16px; }
   /* 窄屏滚动锚点要让开顶部导航，结果区滚到首屏顶部时不被遮住。 */
   .p4-result-region { scroll-margin-top: 96px; }
 }
+@media(min-width:1071px){.document-form.catalogue-form{grid-template-columns:2fr 1.35fr 1fr 1.6fr 1fr auto}}
